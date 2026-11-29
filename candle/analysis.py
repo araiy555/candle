@@ -216,6 +216,7 @@ SIGNAL_KINDS = [
     ("sweep", SWEEP_TAG(side="high", liquidity="external"), "　└ 外部流動性（当日高値・大きな波の高値・前日高値）", -1),
     ("sweep", SWEEP_TAG(side="high", liquidity="internal"), "　└ 内部流動性 ", -1),
     ("open", None, "寄り付き押し目", 1),
+    ("va", None, "バリューエリア上抜け（15分足）", 1),
     ("fvg", SWEEP_TAG(outcome="hold"), "FVG反発", 1),
     ("fvg", SWEEP_TAG(outcome="break"), "FVG割れ（下がれば見込みどおり）", -1),
     ("wall", SWEEP_TAG(outcome="break"), "売り板突破（吸収して突破）", 1),
@@ -327,9 +328,19 @@ def analyze_signals(db_path, date_from: str | None = None, date_to: str | None =
                     sim=sim, verdict=_verdict(len(sims), sim["avg"], col["300"]["avg"]),
                     hours=[] if label.startswith("　") else
                     [dict(hour=h, n=len(v), avg=sum(v) / len(v)) for h, v in sorted(hours.items())])
-        if kind == "open":      # 寄り付き押し目は、目標（+7ティック）と損切りのどちらに先に届いたかも出す
+        if kind in ("open", "va"):   # 目標と損切りのどちらに先に届いたかも出す
             oc = [r["m"].get("outcome") for r in rows]
             item["open"] = {k: oc.count(k) for k in ("target", "stop", "timeout")}
+            # 実際の結果を、損切り幅を1としたときの平均（R）で出す。届かなかった分は、そのときの株価で
+            rs = []
+            for r in rows:
+                m = r["m"]
+                risk = (m.get("entry") or 0) - (m.get("stop") or 0)
+                if m.get("outcome") and risk > 0:
+                    end = m["target"] if m["outcome"] == "target" else m["stop"] if m["outcome"] == "stop" \
+                        else m.get("result_price") or m["entry"]
+                    rs.append((end - m["entry"]) / risk)
+            item["avg_r"] = sum(rs) / len(rs) if rs else None
         out.append(item)
     return dict(kinds=out, days=days, take=take, cut=cut, min_n=MIN_N, skipped=skipped)
 
@@ -375,7 +386,7 @@ async function loadSignals(day){
   const V={'見込みあり':'pos','見込み薄':'neg'};
   $('signote').innerHTML=`騰落率は検知したときの株価からの変化で、<b>見込む方向にそろえています</b>（FVG割れは下がればプラス）。「試算」は、検知の株価で入り、+${d.take}% か −${d.cut}% のどちらかに先に届いたら手じまい、届かなければ5分後に手じまう場合の1回あたりの平均です。手数料・すべり・実際にその値段で買えたかは含みません。判定は、試算できた件数が${d.min_n}件以上のときだけ出す目安です。流動性タッチの「└」の行は、場面ごとの内訳です（場面の記録を始める前の検知は、内訳には入りません）。`+(d.skipped?`<br>昼休み（11:30〜12:30）と引け前（15:25以降）に出ていた検知 ${d.skipped}件は、売買が成立しない時間の気配によるものなので、集計から除いています。`:'');
   $('sigs').innerHTML='<table><thead><tr><th>種類</th><th>件数</th><th>1分後</th><th>3分後</th><th>5分後</th><th>5分後に上／下</th><th>最大の伸び</th><th>最大の逆行</th><th>試算：1回あたり</th><th>利確／損切り</th><th>判定（目安）</th></tr></thead><tbody>'+
-    d.kinds.map(k=>k.n?`<tr${k.sim.n<d.min_n?' class="few"':''}><td>${esc(k.label)}${k.open?`<br><span class="mut" style="font-size:12px">目標に到達 ${k.open.target}／損切り ${k.open.stop}／届かず ${k.open.timeout}</span>`:''}</td><td>${k.n}</td><td>${pc(k.h60.avg)}</td><td>${pc(k.h180.avg)}</td><td>${pc(k.h300.avg)}</td><td>${sh(k.h300.win)}／${sh(k.h300.lose)}</td><td>${pc(k.max_fav)}</td><td>${pc(k.max_adv)}</td><td><b>${pc(k.sim.avg)}</b> <span class="mut">(${k.sim.n})</span></td><td>${sh(k.sim.take)}／${sh(k.sim.cut)}</td><td class="${V[k.verdict]||'mut'}">${esc(k.verdict)}</td></tr>`
+    d.kinds.map(k=>k.n?`<tr${k.sim.n<d.min_n?' class="few"':''}><td>${esc(k.label)}${k.open?`<br><span class="mut" style="font-size:12px">目標に到達 ${k.open.target}／損切り ${k.open.stop}／届かず ${k.open.timeout}${k.avg_r==null?'':'　1回あたり '+(k.avg_r>0?'+':'')+n(k.avg_r,2)+'R'}</span>`:''}</td><td>${k.n}</td><td>${pc(k.h60.avg)}</td><td>${pc(k.h180.avg)}</td><td>${pc(k.h300.avg)}</td><td>${sh(k.h300.win)}／${sh(k.h300.lose)}</td><td>${pc(k.max_fav)}</td><td>${pc(k.max_adv)}</td><td><b>${pc(k.sim.avg)}</b> <span class="mut">(${k.sim.n})</span></td><td>${sh(k.sim.take)}／${sh(k.sim.cut)}</td><td class="${V[k.verdict]||'mut'}">${esc(k.verdict)}</td></tr>`
       :`<tr class="few"><td>${esc(k.label)}</td><td>0</td><td colspan="8" style="text-align:left" class="mut">まだ記録がありません</td><td class="mut">データ不足</td></tr>`).join('')+'</tbody></table>';
   $('sighours').innerHTML=d.kinds.filter(k=>k.n&&k.hours.length).map(k=>`<section><h2>${esc(k.label)}：検知した時間帯別（5分後の平均）</h2><table><thead><tr><th>時間帯</th><th>件数</th><th>5分後の平均</th></tr></thead><tbody>`+
     k.hours.map(h=>`<tr${h.n<FEW?' class="few"':''}><td>${h.hour}時台</td><td>${h.n}</td><td>${pc(h.avg)}</td></tr>`).join('')+'</tbody></table></section>').join('');

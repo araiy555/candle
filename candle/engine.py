@@ -13,10 +13,10 @@ from datetime import datetime, time
 from .bars import JST, SESSIONS, Bar, in_continuous
 from types import SimpleNamespace
 
-from . import fvg, mtf, opening, sweep
+from . import fvg, mtf, opening, sweep, vabreak
 from .flow import FlowDetector, FlowParams
 from .market import MarketMonitor
-from .patterns import (BOS_STRATEGY, EXT_STRATEGY, FLOW_STRATEGY, FVG_STRATEGIES, OPEN_STRATEGY, STRATEGIES, STRATEGY_BY_ID, SWEEP_STRATEGY,
+from .patterns import (BOS_STRATEGY, EXT_STRATEGY, FLOW_STRATEGY, VA_STRATEGY, FVG_STRATEGIES, OPEN_STRATEGY, STRATEGIES, STRATEGY_BY_ID, SWEEP_STRATEGY,
                        WALL_STRATEGIES, Params, contiguous_tail, decline)
 from .wall import WallTracker
 from .risk import RiskManager
@@ -66,6 +66,13 @@ class PaperEngine:
         # 寄り付き後の押し目買い（厚い買い板を背に、数ティック上を狙う）。通知と記録のみ
         self.opening = opening.OpenTracker() if OPEN_STRATEGY in wanted else None
         self.prev_days: dict[str, dict] = {}
+        # バリューエリア上抜け（15分足）。前日の足・最後に判定した15分足・結果を見ている検知
+        self.va_on = VA_STRATEGY in wanted
+        self.va_params = vabreak.VaParams()
+        self.prev_bars: dict[str, list[Bar]] = {}
+        self._va_bucket: dict[str, datetime] = {}
+        self.va_active: list[dict] = []
+        self._va_done: set = set()
         self.pocs: dict[str, list[dict]] = {}   # 銘柄ごとの、過去の日のPOC
         self._range_stats: dict[str, tuple] = {}
         self.bias: dict[str, dict] = {}     # 銘柄ごとの目線（当日、最後にタッチした流動性から決める）
@@ -77,7 +84,7 @@ class PaperEngine:
         self._hourly_ext: dict[str, tuple] = {}
         self._frames: dict[str, tuple] = {}
         self.open_active: list[dict] = []                  # 目標・損切りのどちらに先に届くかを見ている検知
-        want_flow = (FLOW_STRATEGY in wanted or self.walls is not None or self.sweep_on
+        want_flow = (self.va_on or FLOW_STRATEGY in wanted or self.walls is not None or self.sweep_on
                      or self.opening is not None or bool(wanted & set(FVG_STRATEGIES.values())))
         self.flow_notify = FLOW_STRATEGY in wanted   # スクイーズそのものを通知・記録するか
         self.flow = FlowDetector(flow_params) if want_flow else None
@@ -137,6 +144,9 @@ class PaperEngine:
                 past = [b for b in past if b.start.date() != last]
                 ref = last.isoformat()
             self._own_past[sym] = mtf.aggregate(past, 60) if past else []   # 自分で受信した分の1時間足
+            if past:                                   # 前日の足（バリューエリアの計算と、出来高の平均に使う）
+                d = past[-1].start.date()
+                self.prev_bars[sym] = [b for b in past if b.start.date() == d]
             self.pocs[sym] = self._day_pocs(past)       # 過去の日ごとのPOC（チャートはPOCからPOCへ動く）
             self._history_ref[sym] = ref
             self.rebuild_history(sym)
@@ -187,6 +197,8 @@ class PaperEngine:
             return
         self.hourly_past[symbol] = self.hourly_past.get(symbol, []) + mtf.aggregate(old, 60)
         self.pocs[symbol] = (self.pocs.get(symbol, []) + self._day_pocs(old))[-10:]
+        self.prev_bars[symbol] = list(old)
+        self._va_bucket.pop(symbol, None)
         self.prev_days[symbol] = dict(day=old[0].start.date().isoformat(), high=max(b.high for b in old),
                                       low=min(b.low for b in old), close=old[-1].close)
 
@@ -221,6 +233,7 @@ class PaperEngine:
         window = contiguous_tail(list(h)[-80:])
         self._check_fvg(bar, h)
         self._check_sweep(bar, h)
+        self._check_va(bar, h)
         params = replace(self.params, min_drop=self.settings.min_drop_pct / 100)
         drop = decline(window, 2, params)
         drop_pct = None if drop is None else round(drop * 100, 3)
@@ -560,6 +573,62 @@ class PaperEngine:
         self._signal(self.mode, sid, bar.symbol, bar.end, bar.close, sig.low,
                      "通知のみ", sig.note, self.vwap(bar.symbol))
 
+    def _check_va(self, bar: Bar, history) -> None:
+        """15分足が1本確定するたびに、バリューエリア上抜けを判定して通知・記録する（売買はしない）。
+
+        新しい15分の区切りに入った足が来たら、その前までの足で、直前の15分足を判定する。
+        """
+        if not self.va_on or bar.minutes > 15 or 15 % bar.minutes:
+            return
+        bucket = bar.start.replace(minute=bar.start.minute - bar.start.minute % 15, second=0, microsecond=0)
+        last = self._va_bucket.get(bar.symbol)
+        self._va_bucket[bar.symbol] = bucket
+        prev = self.prev_bars.get(bar.symbol)
+        if last is None or last == bucket or not prev:
+            return
+        base = [b for b in history if b.start < bucket]
+        if len(base) < 2:
+            return
+        sig = vabreak.detect(mtf.aggregate(prev, 15), mtf.aggregate(base, 15), base, prev, self.va_params)
+        key = (VA_STRATEGY, bar.symbol, bucket.isoformat())
+        if sig is None or key in self.seen or any(a["symbol"] == bar.symbol for a in self.va_active) \
+                or (bar.symbol, bar.start.date()) in self._va_done:
+            return                      # 1銘柄につき1日1回（2回目以降の買い増しは扱わない）
+        self.seen.add(key)
+        self._va_done.add((bar.symbol, bar.start.date()))
+        name = STRATEGY_BY_ID[VA_STRATEGY].name
+        log.info("サイン %s %s %s", name, bar.symbol, sig.note)
+        if self.squeeze_log is not None:
+            event_id = self.squeeze_log.on_signal(sig, self.last_msg.get(bar.symbol, {}), self.names.get(bar.symbol),
+                                                  kind="va")
+            self.va_active.append(dict(id=event_id, symbol=bar.symbol, time=sig.time, metrics=sig.metrics))
+        if not self._wants(VA_STRATEGY):
+            return
+        if self.notify:
+            label = f"{bar.symbol} {self.names.get(bar.symbol) or ''}".strip()
+            self._notify(f"{name}  {label}", f"{sig.time:%H:%M} {sig.note}", bar.symbol)
+        if self.auto_chart and self.on_auto_chart:
+            self.on_auto_chart(bar.symbol)
+        self._signal(self.mode, VA_STRATEGY, bar.symbol, sig.time, sig.price, sig.low, "通知のみ",
+                     sig.note, self.vwap(bar.symbol))
+
+    def _resolve_va(self, now: datetime) -> None:
+        """バリューエリア上抜けの検知が、利確と損切りのどちらに先に届いたか（引けまで）を記録する。"""
+        late = now.astimezone(JST).time() >= self.exit_after
+        for a in list(self.va_active):
+            px = self.prices.get(a["symbol"])
+            m = a["metrics"]
+            result = None if px is None else "target" if px >= m["target"] else "stop" if px <= m["stop"] else None
+            if result is None and late:
+                result = "timeout"
+            if result:
+                self.va_active.remove(a)
+                m.update(outcome=result, outcome_label=vabreak.RESULTS[result],
+                         result_seconds=round((now.astimezone(JST) - a["time"]).total_seconds(), 1),
+                         result_price=px)
+                if self.squeeze_log is not None:
+                    self.squeeze_log.set_metrics(a["id"], m)
+
     def _check_fvg(self, bar: Bar, history) -> None:
         """足の確定ごとに、FVGの反発・割れを判定して通知する（売買はしない）。"""
         if not self.fvg_kinds:
@@ -692,6 +761,7 @@ class PaperEngine:
         late = now.time() >= self.exit_after
         if late:
             self.pending.clear()
+        self._resolve_va(now)
         for t in list(self.open):
             price = self.prices.get(t.symbol)
             stale = t.entry_time.astimezone(JST).date() < now.date()  # 停止中に持ち越した分
