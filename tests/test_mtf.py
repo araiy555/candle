@@ -187,3 +187,33 @@ def test_imported_history_gives_upper_external_liquidity(tmp_path):
         "open": [100, None], "high": [110, 1], "low": [95, 1], "close": [105, 1], "volume": [1000, 0]}]}}]}}
     (bar,) = parse_history("T", payload, 1440)                         # 値の欠けた日は捨てる
     assert (bar.minutes, bar.high, bar.start.hour) == (1440, 110, 9)
+
+
+def test_average_daily_range_and_risk_reward(tmp_path):
+    from datetime import datetime, timedelta
+    from candle.bars import JST, Bar
+    from candle.engine import PaperEngine
+    from candle.risk import RiskLimits, RiskManager
+    from candle.store import Store
+    import sys
+    from test_sweep import BASE, bars_from
+    store, sent = Store(tmp_path / "c.sqlite"), []
+    e = PaperEngine(store, RiskManager(RiskLimits()), enabled={"tweezer_bottom"}, trade_enabled=False,
+                    notify=lambda *a: sent.append(a), notify_ids={"liq_sweep"})
+    # 過去の日足：毎日、前日終値 5,000円に対して 250円（5%）動く。5日に1回だけ 500円（10%）
+    d0 = datetime(2026, 9, 1, 9, 0, tzinfo=JST)
+    e.daily["5803"] = [Bar("5803", d0 + timedelta(days=i), 1440, 5000, 5000 + (500 if i % 5 == 0 else 250), 5000,
+                           5000, 1e6, 0, True) for i in range(60)]
+    assert e.daily_range("5803")["today"] is None                       # 当日の値がまだ無い
+    e.on_board("5803", {"CurrentPrice": 4944, "HighPrice": 4977, "LowPrice": 4915, "PreviousClose": 5000,
+                        "TradingVolume": 1000}, datetime(2026, 11, 24, 9, 50, tzinfo=JST))
+    d = e.daily_range("5803")
+    assert (round(d["avg"], 2), d["p95"], d["days"]) == (5.93, 10.0, 59)   # 59日のうち 11日が10%、48日が5%
+    assert round(d["today"], 2) == 1.24 and round(d["used"]) == 21      # (4,977−4,915)÷5,000。平均の21%
+    assert e.range_used("5803") == round(d["used"], 1) and e.chart_data("5803")["daily_range"]["p95"] == 10.0
+    e.update_settings({"touch_zone": "all"})
+    for b in bars_from(BASE + [(4942, 4945, 4915, 4944, 12000)], symbol="5803"):
+        e.on_bar(b)
+    body = sent[0][1]                                                   # 損切り 4,915、目標 4,977 → (33÷29)
+    assert "リスクリワード 1:1.1（損切り 4,915.0）※2未満" in body and "1日の値幅 1.2%（平均 5.9% の 21%）" in body
+    assert e.daily_range("9999") is None                                # 日足の無い銘柄

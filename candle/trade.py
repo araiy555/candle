@@ -62,6 +62,7 @@ class Trade:
 
     range_pct: float | None = None   # 買った時点の、その銘柄の足の平均値幅率（%）。記録用
     htf: str = ""                    # 買った時点の上位足の向き（例 '5:up,15:range'）。記録用
+    range_used: float | None = None  # 買った時点で、当日の値幅が1日の平均値幅の何%まで来ていたか。記録用
 
     def hold_list(self) -> list[tuple[str, int]]:
         return [(a, int(b)) for a, b in (x.split(":") for x in self.holds.split(",") if ":" in x)]

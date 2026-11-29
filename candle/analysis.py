@@ -55,6 +55,7 @@ def analyze(db_path, mode: str = "paper", date_from: str | None = None, date_to:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(trades)")}
             extra = ", t.range_pct" if "range_pct" in cols else ", NULL AS range_pct"
             htf = ", t.htf" if "htf" in cols else ", '' AS htf"
+            htf += ", t.range_used" if "range_used" in cols else ", NULL AS range_used"
             trades = conn.execute(
                 f"SELECT t.id, t.strategy_id, t.symbol, t.signal_time, t.entry_time, t.entry_price, t.qty, "
                 f"t.initial_stop, t.high, t.exit_time, t.exit_price, t.exit_reason{extra}{htf} FROM trades t "
@@ -86,6 +87,7 @@ def analyze(db_path, mode: str = "paper", date_from: str | None = None, date_to:
             hold=(xt - et).total_seconds() / 60, symbol=t["symbol"], name=names.get(t["symbol"]),
             price=t["entry_price"], reason=t["exit_reason"] or "不明", strategy=t["strategy_id"],
             htf=dict(x.split(":") for x in (t["htf"] or "").split(",") if ":" in x),
+            range_used=t["range_used"],
             stop_pct=stop_pct, range_pct=rng, stop_per_range=stop_pct / rng if rng else None,
             drop_pct=sig["drop_pct"] if sig else None,
             vwap_diff=(t["entry_price"] - sig["vwap"]) / sig["vwap"] * 100 if sig and sig["vwap"] else None,
@@ -107,6 +109,8 @@ def analyze(db_path, mode: str = "paper", date_from: str | None = None, date_to:
                "買値から最初の損切りラインまでの幅。狭すぎると少しの揺れで切られやすい。"),
         _group(rows, lambda r: _bucket(r["stop_per_range"], [1, 2, 3, 5], "倍"), "損切り幅÷足の平均値幅率",
                "損切り幅が、ふだんの足1本の値幅の何倍か。"),
+        _group(rows, lambda r: _bucket(r["range_used"], [50, 80, 100, 150], "%"), "1日の平均値幅の消化率別",
+               "買った時点で、当日の値幅が、その銘柄の1日の平均値幅の何%まで来ていたか。使い切った後は動きが鈍りやすい。"),
         _group(rows, lambda r: HTF.get(r["htf"].get("5"), (99, "記録なし")), "上位足（5分足）の向き別",
                "買った時点の5分足の向き。波の高値・安値が切り上がっていれば上昇、切り下がっていれば下降。"),
         _group(rows, lambda r: HTF.get(r["htf"].get("15"), (99, "記録なし")), "上位足（15分足）の向き別",

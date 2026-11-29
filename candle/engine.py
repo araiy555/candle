@@ -66,6 +66,7 @@ class PaperEngine:
         # 寄り付き後の押し目買い（厚い買い板を背に、数ティック上を狙う）。通知と記録のみ
         self.opening = opening.OpenTracker() if OPEN_STRATEGY in wanted else None
         self.prev_days: dict[str, dict] = {}
+        self._range_stats: dict[str, tuple] = {}
         self.bias: dict[str, dict] = {}     # 銘柄ごとの目線（当日、最後にタッチした流動性から決める）
         self.hourly_past: dict[str, list[Bar]] = {}
         self.daily: dict[str, list[Bar]] = {}        # 過去の日足（取り込んだ過去データ。遠い高値・安値を見る）
@@ -316,6 +317,11 @@ class PaperEngine:
         return [x for x in hit[1] if not ((x["side"] == "high" and hi is not None and hi > x["level"])
                                           or (x["side"] == "low" and lo is not None and lo < x["level"]))]
 
+    def range_used(self, symbol: str) -> float | None:
+        """当日の値幅が、その銘柄の1日の平均値幅の何%まで来ているか。取引の記録用。"""
+        d = self.daily_range(symbol)
+        return round(d["used"], 1) if d and d.get("used") is not None else None
+
     def htf(self, symbol: str) -> str:
         """上位足（5分足・15分足）の向き。取引の記録用。"""
         bars = list(self.history.get(symbol, ()))
@@ -331,6 +337,32 @@ class PaperEngine:
         q = self.quotes.get(symbol) or {}
         hi, lo, op = q.get("HighPrice"), q.get("LowPrice"), q.get("OpeningPrice")
         return (hi - lo) / op * 100 if hi and lo and op else None
+
+    def daily_range(self, symbol: str) -> dict | None:
+        """1日の値幅率（当日高値−当日安値）÷前日終値 の、過去の平均と95%点、当日の値。
+
+        銘柄ごとに「1日にどれくらい動くか」の目安。平均を使い切った後は、動きが鈍りやすい。
+        過去の日足（取り込んだ過去データ）から計算する。日足が無ければ None。
+        """
+        days = self.daily.get(symbol) or []
+        hit = self._range_stats.get(symbol)
+        if hit is None or hit[0] != len(days):
+            last = days[-251:]                  # 直近およそ1年。前日終値に対する、その日の高値−安値
+            vals = sorted((b.high - b.low) / a.close * 100 for a, b in zip(last, last[1:]) if a.close > 0)
+            stats = None if len(vals) < 20 else dict(
+                avg=sum(vals) / len(vals), p95=vals[min(len(vals) - 1, int(len(vals) * 0.95))], days=len(vals))
+            hit = (len(days), stats)
+            self._range_stats[symbol] = hit
+        if hit[1] is None:
+            return None
+        q = self.quotes.get(symbol) or {}
+        hi, lo, pc = q.get("HighPrice"), q.get("LowPrice"), q.get("PreviousClose")
+        today = (hi - lo) / pc * 100 if hi and lo and pc else None
+        if today is None:                       # 受信した値が無いとき（休日など）は、表示中の足と前日終値から
+            bars, prev = self.day_bars(symbol), self.prev_days.get(symbol)
+            if bars and prev and prev.get("close"):
+                today = (max(b.high for b in bars) - min(b.low for b in bars)) / prev["close"] * 100
+        return dict(hit[1], today=today, used=today / hit[1]["avg"] * 100 if today is not None else None)
 
     def vwap(self, symbol: str) -> float | None:
         v = (self.quotes.get(symbol) or {}).get("VWAP")
@@ -446,6 +478,15 @@ class PaperEngine:
                 m.update(target=goal, target_pct=(goal / bar.close - 1) * 100, target_kind=kind,
                          waypoints=[v for v in m.get("waypoints", []) if abs(v - bar.close) < abs(goal - bar.close)])
                 sig.note = sig.note.replace(old_target, sweep.target_text(m) + f"（{kind}）")
+        # リスクリワード：損切りを「行き過ぎた価格」に置き、次のオーダーブロックを目標にした場合
+        risk = abs(bar.close - sig.low)
+        if m.get("target") is not None and risk > 0:
+            m["rr"] = round(abs(m["target"] - bar.close) / risk, 2)
+            sig.note += f"　リスクリワード 1:{m['rr']:.1f}（損切り {sig.low:,.1f}）" + ("" if m["rr"] >= 2 else "※2未満")
+        dr = self.daily_range(bar.symbol)
+        if dr and dr.get("used") is not None:
+            m["range_used"] = round(dr["used"], 1)
+            sig.note += f"　1日の値幅 {dr['today']:.1f}%（平均 {dr['avg']:.1f}% の {dr['used']:.0f}%）"
         # 1時間足（数日分）の外部流動性にもタッチしたか。タッチした側にもう流動性が残っていなければ、より強い場面
         hx = [x for x in self.hourly_external(bar.symbol) if x["side"] == ("high" if up else "low")]
         hit = [x["level"] for x in hx if ((bar.close <= x["level"] < sig.low) if up else (sig.low < x["level"] <= bar.close))]
@@ -650,7 +691,7 @@ class PaperEngine:
             return
         t = Trade(self.mode, strategy_id, symbol, sig_time, ts, entry, qty, stop, stop, high=entry,
                   trail_mode=st.trail_mode, trail_value=st.trail_value, pattern_low=low,
-                  range_pct=self.range_pct(symbol), htf=self.htf(symbol))
+                  range_pct=self.range_pct(symbol), htf=self.htf(symbol), range_used=self.range_used(symbol))
         self.store.save_trade(t)
         self.open.append(t)
         log.info("仮想買い %s %s %d株 @%.1f 損切り%.1f", strategy_id, symbol, qty, entry, stop)
@@ -724,6 +765,7 @@ class PaperEngine:
         return dict(symbol=symbol, name=self.names.get(symbol), minutes=minutes,
                     base_minutes=base[0].minutes if base else None, frames=frames,
                     prev_day=self.prev_days.get(symbol),
+                    daily_range=self.daily_range(symbol),
                     htf_external=self.hourly_external(symbol),
                     bias=self.bias.get(symbol),
                     shown_day=base[0].start.date().isoformat() if base else None,
