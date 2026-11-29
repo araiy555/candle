@@ -28,6 +28,7 @@ class SweepParams:
     max_depth: float = 0.01      # 割り込みがこれより深い場合は対象外（急落であって、狩りではない）
     vol_avg: int = 10
     vol_mult: float = 2.0        # 平均の何倍で「出来高が増えた」とみなすか
+    breakout_vol: float = 1.5    # ブレイクアウトの足の出来高が、平均の何倍以上なら「買いが入った」とみなすか
     major: int = 10              # 外部流動性とみなす大きな波：左右この本数の中で一番安い（高い）
     bos_lookback: int = 330      # 高値ブレイクと、上昇（安値→高値）を探す本数。当日すべて
     min_leg: float = 0.004       # 上昇とみなす最小の値幅（安値比）
@@ -95,9 +96,52 @@ def liquidity_levels(bars: Sequence[Bar], p: SweepParams | None = None, major: i
             edge = lv == (day_high if side == "high" else day_low)
             found.append(dict(side=side, t=bars[i].start.isoformat(), level=lv,
                               kind="external" if (big and n - 1 - i >= major) or edge else "internal"))
+        if side == "low":
+            # ブレイクアウトでできた内部流動性には印を付ける（波の安値として拾えていなければ足す）
+            for bp in breakout_pools(bars, p):
+                hit = next((f for f in found if f["level"] == bp["level"]), None)
+                if hit is None:
+                    hit = dict(side="low", t=bp["t"], level=bp["level"], kind="internal")
+                    found.append(hit)
+                hit["breakout"] = True
         ext = [f for f in found if f["kind"] == "external"]
-        inner = sorted((f for f in found if f["kind"] == "internal"), key=lambda f: abs(f["level"] - last))
+        inner = sorted((f for f in found if f["kind"] == "internal"),
+                       key=lambda f: (not f.get("breakout"), abs(f["level"] - last)))    # ブレイクアウトのものを優先
         out += ext + inner[:max_internal]
+    return out
+
+
+def breakout_pools(bars: Sequence[Bar], p: SweepParams | None = None, upto: int | None = None) -> list[dict]:
+    """ブレイクアウトでできた内部流動性。
+
+    高値を終値で上に抜けた足が、陽線の連続で、出来高も急増していれば「買いが入った」とみなす。
+    その買いの損切りは、ブレイクアウトの起点の安値（抜かれた高値から、抜けた足までの間の最安値）の下に
+    たまる。その安値が、まだ割られていなければ内部流動性として返す。
+    """
+    p = p or SweepParams()
+    n = len(bars) if upto is None else upto
+    out, seen = [], set()
+    for k in range(0, n - p.pivot):
+        level = bars[k].high
+        if any(bars[j].high > level for j in range(max(0, k - p.pivot), min(n, k + p.pivot + 1)) if j != k):
+            continue
+        j = next((j for j in range(k + 1, n) if bars[j].close > level), None)     # 最初に終値で抜けた足
+        if j is None or j - k < 2:
+            continue
+        prev = bars[max(0, j - p.vol_avg):j]
+        avg = sum(b.volume for b in prev) / len(prev) if prev else 0.0
+        ratio = bars[j].volume / avg if avg > 0 else 0.0
+        bull = bars[j].close > bars[j].open and (bars[j - 1].close > bars[j - 1].open
+                                                  or (j + 1 < n and bars[j + 1].close > bars[j + 1].open))
+        if ratio < p.breakout_vol or not bull:
+            continue
+        o = min(range(k + 1, j + 1), key=lambda i: (bars[i].low, -i))                # 起点の安値
+        low = bars[o].low
+        if any(bars[i].low < low for i in range(o + 1, n)) or (o, low) in seen:
+            continue                                                             # すでに割られた
+        seen.add((o, low))
+        out.append(dict(index=o, t=bars[o].start.isoformat(), level=low, breakout_t=bars[j].start.isoformat(),
+                        broke=level, volume_ratio=ratio))
     return out
 
 
@@ -253,6 +297,15 @@ def _detect_low(bars: Sequence[Bar], p: SweepParams | None = None) -> SweepSigna
         metrics.update(targets(bars, cur.close, p))
         kind = f"下の外部流動性（{ctx['ext_kind']}）" if ctx["liquidity"] == "external" else "下の内部流動性"
         metrics["side"] = "low"
+        bp = next((x for x in breakout_pools(bars, p, upto=s) if x["level"] == level), None)
+        metrics["breakout_pool"] = bp is not None
+        if bp:
+            metrics.update(breakout_time=bp["breakout_t"], breakout_volume_ratio=bp["volume_ratio"])
+            kind += "（ブレイクアウトの起点）"
+            conditions.append(dict(key="breakout", label="ブレイクアウトでできた流動性", ok=True,
+                                   text=f"{bp['breakout_t'][11:16]} の足が、高値 {bp['broke']:,.1f}円を陽線の連続・"
+                                        f"出来高 平均の{bp['volume_ratio']:.1f}倍で上に抜けた。その起点の安値 {level:,.1f}円の下に、"
+                                        "そこで買った人の損切りがたまっている。"))
         # このタッチで、下の流動性がすべて無くなったか（＝流動性が上にしか残っていない＝片側に偏った）
         left = _clusters([lv for _, lv in pools(bars, p, upto=s) if lv < low])
         metrics["cleared"], metrics["left_same_side"] = not left, len(left)

@@ -66,6 +66,7 @@ class PaperEngine:
         # 寄り付き後の押し目買い（厚い買い板を背に、数ティック上を狙う）。通知と記録のみ
         self.opening = opening.OpenTracker() if OPEN_STRATEGY in wanted else None
         self.prev_days: dict[str, dict] = {}
+        self.pocs: dict[str, list[dict]] = {}   # 銘柄ごとの、過去の日のPOC
         self._range_stats: dict[str, tuple] = {}
         self.bias: dict[str, dict] = {}     # 銘柄ごとの目線（当日、最後にタッチした流動性から決める）
         self.hourly_past: dict[str, list[Bar]] = {}
@@ -136,6 +137,7 @@ class PaperEngine:
                 past = [b for b in past if b.start.date() != last]
                 ref = last.isoformat()
             self._own_past[sym] = mtf.aggregate(past, 60) if past else []   # 自分で受信した分の1時間足
+            self.pocs[sym] = self._day_pocs(past)       # 過去の日ごとのPOC（チャートはPOCからPOCへ動く）
             self._history_ref[sym] = ref
             self.rebuild_history(sym)
             prev = self.store.prev_day(sym, minutes, ref)
@@ -157,11 +159,34 @@ class PaperEngine:
         self._hourly_ext.pop(symbol, None)
         self._frames.pop(symbol, None)
 
+    def _day_pocs(self, bars: list[Bar], keep: int = 10) -> list[dict]:
+        """日ごとのPOC（その日、出来高が一番多かった価格）。直近 keep 日分。"""
+        days: dict = {}
+        for b in bars:
+            days.setdefault(b.start.date(), []).append(b)
+        out = []
+        for d in sorted(days)[-keep:]:
+            v = fvg.poc(days[d], self.fvg_params.bin_pct)
+            if v is not None:
+                out.append(dict(day=d.isoformat(), level=round(v, 1)))
+        return out
+
+    def poc_levels(self, symbol: str) -> list[dict]:
+        """過去の日のPOCと、当日ここまでのPOC（当日の足が無いときは、表示中の直近営業日のPOC）。"""
+        out = list(self.pocs.get(symbol, []))
+        today = self.day_bars(symbol)
+        if len(today) >= 10:
+            v = fvg.poc(today, self.fvg_params.bin_pct)
+            if v is not None:
+                out.append(dict(day=today[0].start.date().isoformat(), level=round(v, 1), today=True))
+        return out
+
     def _roll_day(self, symbol: str, old: list[Bar]) -> None:
         """日が変わった。前の日の足を1時間足にまとめて過去分に足し、前日の高値・安値を入れ替える。"""
         if not old:
             return
         self.hourly_past[symbol] = self.hourly_past.get(symbol, []) + mtf.aggregate(old, 60)
+        self.pocs[symbol] = (self.pocs.get(symbol, []) + self._day_pocs(old))[-10:]
         self.prev_days[symbol] = dict(day=old[0].start.date().isoformat(), high=max(b.high for b in old),
                                       low=min(b.low for b in old), close=old[-1].close)
 
@@ -478,6 +503,13 @@ class PaperEngine:
                 m.update(target=goal, target_pct=(goal / bar.close - 1) * 100, target_kind=kind,
                          waypoints=[v for v in m.get("waypoints", []) if abs(v - bar.close) < abs(goal - bar.close)])
                 sig.note = sig.note.replace(old_target, sweep.target_text(m) + f"（{kind}）")
+        # 向かう方向にある、いちばん近い過去のPOC（チャートはPOCからPOCへ動く、という見方）
+        ahead = [x for x in self.poc_levels(bar.symbol) if not x.get("today")
+                 and ((x["level"] < bar.close) if up else (x["level"] > bar.close))]
+        if ahead:
+            near = min(ahead, key=lambda x: abs(x["level"] - bar.close))
+            m["poc_target"], m["poc_day"] = near["level"], near["day"]
+            sig.note += f"　近い過去のPOC {near['level']:,.1f}（{near['day'][5:]}。{(near['level'] / bar.close - 1) * 100:+.2f}%）"
         # リスクリワード：損切りを「行き過ぎた価格」に置き、次のオーダーブロックを目標にした場合
         risk = abs(bar.close - sig.low)
         if m.get("target") is not None and risk > 0:
@@ -766,6 +798,7 @@ class PaperEngine:
                     base_minutes=base[0].minutes if base else None, frames=frames,
                     prev_day=self.prev_days.get(symbol),
                     daily_range=self.daily_range(symbol),
+                    pocs=self.poc_levels(symbol),
                     htf_external=self.hourly_external(symbol),
                     bias=self.bias.get(symbol),
                     shown_day=base[0].start.date().isoformat() if base else None,

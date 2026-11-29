@@ -234,3 +234,34 @@ def test_bias_follows_the_last_liquidity_touch_and_resets_next_day(tmp_path):
     nxt = make_bars([(4950, 4952, 4948, 4951)], "5803", start=(9, 0), day=25, minutes=1)[0]
     e.on_bar(nxt)
     assert e.chart_data("5803")["bias"] is None                         # 日をまたいだら数え直す
+
+
+def test_breakout_pool_and_past_poc(tmp_path):
+    from candle.engine import PaperEngine
+    from candle.risk import RiskLimits, RiskManager
+    from candle.store import Store
+    from candle.sweep import breakout_pools, liquidity_levels
+    # 高値 1,010 を、陽線の連続・出来高3倍で上に抜けた。起点の安値は、抜かれた高値の後の最安値 1,002
+    bars = bars_from(BOS)
+    (bp,) = [x for x in breakout_pools(bars) if x["broke"] == 1010]
+    assert (bp["level"], bp["volume_ratio"], bp["breakout_t"][11:16]) == (1002, 3.0, "09:46")
+    assert any(x.get("breakout") and x["level"] == 1002 for x in liquidity_levels(bars, max_internal=99))
+    quiet = [list(r) for r in BOS]
+    quiet[16][4] = 3000                                               # 出来高が増えていない抜け方は、数えない
+    assert [x for x in breakout_pools(bars_from([tuple(r) for r in quiet])) if x["broke"] == 1010] == []
+    broken = bars_from(BOS + [(1022, 1023, 1000, 1001, 3000)])        # 起点の安値を割ったら、流動性ではなくなる
+    assert [x for x in breakout_pools(broken) if x["broke"] == 1010] == []
+
+    store, sent = Store(tmp_path / "c.sqlite"), []
+    store.save_bars(make_bars([(1030, 1032, 1028, 1031)] * 40, "5803", start=(9, 0), day=20, minutes=1))   # POC 1,030付近
+    store.save_bars(make_bars([(990, 992, 988, 991)] * 40, "5803", start=(9, 0), day=23, minutes=1))       # POC 990付近
+    e = PaperEngine(store, RiskManager(RiskLimits()), enabled={"tweezer_bottom"}, trade_enabled=False,
+                    notify=lambda *a: sent.append(a), notify_ids={"liq_sweep"})
+    today = bars_from(BOS + SWEEP, symbol="5803")
+    e.load_history(["5803"], 1, today=today[0].start.date())
+    for b in today:
+        e.on_bar(b)
+    pocs = e.chart_data("5803")["pocs"]
+    assert [x["day"] for x in pocs] == ["2026-11-20", "2026-11-23", "2026-11-24"] and pocs[-1].get("today")
+    assert abs(pocs[0]["level"] - 1030) < 2 and abs(pocs[1]["level"] - 990) < 2
+    assert "近い過去のPOC 1,0" in sent[0][1] and "（11-20。+" in sent[0][1]      # 上に向かうので、上にあるPOC
