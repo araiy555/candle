@@ -113,3 +113,29 @@ def test_board_signals_only_in_continuous_trading_hours(tmp_path):
     e.on_board("7203", board(1000, 1000), at(12, 40))
     e.on_board("7203", board(1000, 1000), at(12, 40) + timedelta(seconds=5))
     assert len(sent) == 1
+
+
+def test_what_if_replays_trades_with_tighter_stop_and_fixed_target(tmp_path):
+    from candle.bars import Bar
+    assert analysis._replay([(105, 99, 104), (131, 104, 130)], 100, 10, 3) == 30      # 損切り90に届かず、利確130へ
+    assert analysis._replay([(105, 99, 104), (131, 104, 130)], 100, 0.5, 3) == -0.5   # 狭くすると、押しで切られる
+    assert analysis._replay([(131, 89, 100)], 100, 10, 3) == -10                      # 同じ足で両方 → 損切りが先
+    assert analysis._replay([(104, 99, 103)], 100, 10, 3) == 3                        # 届かなければ最後の終値
+    assert analysis._replay([], 100, 10, 3) is None
+    db = tmp_path / "c.sqlite"
+    store = Store(db)
+    trade(store, "7011", 9, 40, 2700, 2705, 2690, 0.25)                  # 実際は +500円（+0.5R）で手じまい
+    t0 = datetime(2026, 11, 26, 9, 41, tzinfo=JST)                       # 買った足の次の足から。押して 2,696 → 2,731 まで上昇
+    path = [(2703, 2696, 2702), (2712, 2701, 2711), (2722, 2710, 2721), (2731, 2720, 2730)]
+    store.save_bars([Bar("7011", t0 + timedelta(minutes=i), 1, h - 1, h, l, c, 1000, 5, True) for i, (h, l, c) in enumerate(path)])
+    trade(store, "8766", 10, 10, 600, 598, 596, 0.09, day=27)             # 足が残っていない取引
+    store.conn.commit()
+    w = analysis.analyze(db)["whatif"]
+    assert (w["n"], w["skipped"]) == (1, 1)
+    rows = {r["label"]: r for r in w["rows"]}
+    full = rows["実際の損切り幅・利確は損切り幅の3倍（1:3）"]              # 損切り 2,690・利確 2,730 → 届く
+    assert (full["total"], full["hit"], full["stopped"]) == (3000, 1.0, 0.0)
+    half = rows["損切り幅を半分・利確は損切り幅の3倍（1:3）"]              # 損切り 2,695・利確 2,715 → 届く
+    assert half["total"] == 1500 and round(half["avg_r"], 2) == 3.0
+    quarter = rows["損切り幅を4分の1・利確は損切り幅の2倍（1:2）"]         # 損切り 2,697.5 → 最初の押し 2,696 で切られる
+    assert (quarter["total"], quarter["stopped"]) == (-250, 1.0)

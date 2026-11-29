@@ -45,6 +45,60 @@ def _group(rows: list[dict], key, title: str, note: str = "", by_total: bool = F
     return dict(title=title, note=note, rows=items)
 
 
+WHATIF_STOPS = ((1.0, "実際の損切り幅"), (0.5, "損切り幅を半分"), (0.25, "損切り幅を4分の1"))
+WHATIF_RR = (2, 3)
+
+
+def _replay(bars: list, entry: float, width: float, rr: float) -> float | None:
+    """買値 entry から、損切り entry−width・利確 entry+width×rr を置いたときの、1株あたりの損益。
+
+    bars は買った後の足（高値, 安値, 終値）。同じ足で両方に届いた場合は、損切りが先だったとみなす
+    （不利な側に倒す）。どちらにも届かなければ、最後の足の終値で手じまう。足が無ければ None。
+    """
+    if not bars or width <= 0:
+        return None
+    stop, target = entry - width, entry + width * rr
+    for high, low, _ in bars:
+        if low <= stop:
+            return -width
+        if high >= target:
+            return width * rr
+    return bars[-1][2] - entry
+
+
+def what_if(conn, trades: list, exit_after: str = "15:20") -> dict:
+    """「損切りを狭くして、リスクリワードを固定したら」の試算。保存してある足で、取引を1件ずつやり直す。
+
+    買った足の次の足から、その日の exit_after までを使う（買った足の中の順番は分からないため）。
+    足が残っていない取引は除く。手数料・すべりは含まない。
+    """
+    paths, skipped = [], 0
+    for t in trades:
+        day = t["entry_time"][:10]
+        rows = conn.execute(
+            "SELECT start, high, low, close FROM bars WHERE symbol=? AND substr(start,1,10)=? AND start>? "
+            "AND minutes=(SELECT MIN(minutes) FROM bars WHERE symbol=? AND substr(start,1,10)=?) ORDER BY start",
+            (t["symbol"], day, t["entry_time"][:19], t["symbol"], day)).fetchall()
+        bars = [(r[1], r[2], r[3]) for r in rows if r[0][11:16] < exit_after]
+        risk = t["entry_price"] - t["initial_stop"]
+        if not bars or risk <= 0:
+            skipped += 1
+            continue
+        paths.append((bars, t["entry_price"], risk, t["qty"]))
+    out = []
+    for frac, label in WHATIF_STOPS:
+        for rr in WHATIF_RR:
+            res = [dict(pnl=_replay(b, e, risk * frac, rr) * q, r=_replay(b, e, risk * frac, rr) / (risk * frac))
+                   for b, e, risk, q in paths]
+            if res:
+                st = _stats(res)
+                st.update(label=f"{label}・利確は損切り幅の{rr}倍（1:{rr}）",
+                          stopped=sum(1 for x in res if x["r"] <= -0.999) / len(res),
+                          hit=sum(1 for x in res if x["r"] >= rr - 0.001) / len(res))
+                out.append(st)
+    return dict(rows=out, n=len(paths), skipped=skipped)
+
+
 def analyze(db_path, mode: str = "paper", date_from: str | None = None, date_to: str | None = None) -> dict:
     if not db_path:
         return dict(error="この起動方法では分析を表示できません", total=None, groups=[], days=[])
@@ -64,6 +118,9 @@ def analyze(db_path, mode: str = "paper", date_from: str | None = None, date_to:
                 "SELECT strategy_id, symbol, time, price, vwap, drop_pct FROM signals WHERE mode=?", (mode,))}
             names = {r[0]: r[1] for r in conn.execute(
                 "SELECT symbol, name FROM watchlist WHERE name IS NOT NULL")}
+            picked = [t for t in trades if not ((date_from and t["entry_time"][:10] < date_from)
+                                                or (date_to and t["entry_time"][:10] > date_to))]
+            whatif = what_if(conn, picked)
         finally:
             conn.close()
     except sqlite3.Error as e:
@@ -136,7 +193,7 @@ def analyze(db_path, mode: str = "paper", date_from: str | None = None, date_to:
     total.update(max_losing_streak=worst, days=len({r["day"] for r in rows}),
                  best=max(r["pnl"] for r in rows), worst=min(r["pnl"] for r in rows),
                  avg_hold=sum(r["hold"] for r in rows) / len(rows))
-    return dict(total=total, groups=groups, days=sorted(days, reverse=True), mode=mode)
+    return dict(total=total, groups=groups, days=sorted(days, reverse=True), mode=mode, whatif=whatif)
 
 
 # 通知の種類（検知履歴の kind と、その中の結果）→ (表示名, 見込む方向)。方向 -1 は「下がれば見込みどおり」
@@ -301,6 +358,7 @@ td.bar{width:120px;padding-left:0}td.bar i{display:block;height:10px;border-radi
 <section id="sigsec" hidden><h2>通知の種類ごとの比較</h2><div class="note" id="signote"></div><div id="sigs" style="overflow:auto"></div></section>
 <div class="two" id="sighours"></div>
 <section id="allsec"><h2>全体</h2><div class="kpis" id="kpis"></div><div class="note" id="knote" style="margin-top:8px"></div></section>
+<section id="wsec" hidden><h2>試算：損切りを狭くして、利確を固定していたら</h2><div class="note" id="wnote"></div><div id="whatif" style="overflow:auto"></div></section>
 <div class="two" id="groups"></div>
 </main>
 <script>
@@ -324,16 +382,21 @@ async function loadSignals(day){
 }
 async function load(){
   const sig=$('mode').value==='signals';$('sigsec').hidden=!sig;$('sighours').hidden=!sig;$('allsec').hidden=sig;$('groups').hidden=sig;
-  if(sig)return loadSignals($('day').value);
+  if(sig){$('wsec').hidden=true;return loadSignals($('day').value)}
   const day=$('day').value;let q='?mode='+$('mode').value;if(day&&day!=='all')q+=`&from=${day}&to=${day}`;
   let d;try{d=await (await fetch('/api/analysis'+q)).json()}catch(e){$('msg').textContent='読み込めませんでした';return}
   if(!daysLoaded){$('day').innerHTML='<option value="all">すべての日</option>'+(d.days||[]).map(x=>`<option>${x}</option>`).join('');daysLoaded=true}
   $('msg').textContent=d.error||'';const t=d.total;
-  if(!t){$('kpis').innerHTML='<span class="mut">決済済みの取引がまだありません。</span>';$('knote').textContent='';$('groups').innerHTML='';return}
+  if(!t){$('kpis').innerHTML='<span class="mut">決済済みの取引がまだありません。</span>';$('knote').textContent='';$('groups').innerHTML='';$('wsec').hidden=true;return}
   $('kpis').innerHTML=[['取引数',n(t.n)+'回（'+t.days+'日）'],['勝率',n(t.win_rate*100,1)+'%（'+t.wins+'勝）'],['合計損益',yen(t.total)+' 円'],['1回あたり',yen(t.avg)+' 円'],['期待値',rr(t.avg_r)],['PF',t.pf==null?'-':n(t.pf,2)],
     ['平均の勝ち',yen(t.avg_win)+' 円'],['平均の負け',yen(t.avg_loss)+' 円'],['最大の勝ち',yen(t.best)+' 円'],['最大の負け',yen(t.worst)+' 円'],['最大連敗',t.max_losing_streak+'回'],['平均保有',n(t.avg_hold,0)+'分']]
     .map(([k,v])=>`<div><span>${k}</span><b>${v}</b></div>`).join('');
   $('knote').textContent=`PFは「勝ちの合計÷負けの合計」で、1より大きければ利益が出ています。件数が${FEW}件未満の行は薄く表示しています（偶然のぶれが大きく、判断材料にしにくいため）。`;
+  const w=d.whatif;$('wsec').hidden=!(w&&w.rows.length);
+  if(w&&w.rows.length){$('wnote').textContent=`同じ場所で買い、損切りと利確だけを変えた場合を、保存してある足でやり直した試算です（${w.n}件`+(w.skipped?`。足が残っていない ${w.skipped}件は除外`:'')+`）。同じ足で損切りと利確の両方に届いたときは、損切りが先とみなしています。どちらにも届かなければ15:20の手前で手じまい。手数料・すべりは含みません。損切り幅が狭いほど、実際にはすべりの影響が大きくなります。`;
+    $('whatif').innerHTML='<table><thead><tr><th>条件</th><th>件数</th><th>勝率</th><th>損切りにかかった</th><th>利確に届いた</th><th>合計損益</th><th>1回あたり</th><th>期待値</th><th>PF</th></tr></thead><tbody>'+
+      `<tr><td><b>実際の成績</b>（今の損切り・トレーリング）</td><td>${t.n}</td><td>${n(t.win_rate*100,0)}%</td><td class="mut">-</td><td class="mut">-</td><td>${yen(t.total)}</td><td>${yen(t.avg)}</td><td>${rr(t.avg_r)}</td><td>${t.pf==null?'-':n(t.pf,2)}</td></tr>`+
+      w.rows.map(r=>`<tr><td>${esc(r.label)}</td><td>${r.n}</td><td>${n(r.win_rate*100,0)}%</td><td>${n(r.stopped*100,0)}%</td><td>${n(r.hit*100,0)}%</td><td>${yen(r.total)}</td><td>${yen(r.avg)}</td><td>${rr(r.avg_r)}</td><td>${r.pf==null?'-':n(r.pf,2)}</td></tr>`).join('')+'</tbody></table>'}
   $('groups').innerHTML=d.groups.map(g=>{const mx=Math.max(...g.rows.map(r=>Math.abs(r.total)),1);
     return `<section><h2>${esc(g.title)}</h2>${g.note?`<div class="note">${esc(g.note)}</div>`:''}<table><thead><tr><th>区分</th><th>件数</th><th>勝率</th><th>合計損益</th><th></th><th>1回あたり</th><th>期待値</th><th>PF</th></tr></thead><tbody>`+
     g.rows.map(r=>`<tr${r.n<FEW?' class="few"':''}><td>${esc(r.label)}</td><td>${r.n}</td><td>${n(r.win_rate*100,0)}%</td><td>${yen(r.total)}</td><td class="bar"><i style="width:${Math.max(2,Math.abs(r.total)/mx*100)}%;background:${r.total>=0?'var(--up)':'var(--down)'}"></i></td><td>${yen(r.avg)}</td><td>${rr(r.avg_r)}</td><td>${r.pf==null?'-':n(r.pf,2)}</td></tr>`).join('')+'</tbody></table></section>'}).join('');
