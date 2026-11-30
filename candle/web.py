@@ -193,7 +193,7 @@ function draw(data){
   if(!bars.length){svg.appendChild(el('text',{x:W/2,y:H/2,'text-anchor':'middle',fill:'var(--mut)','font-size':13},'まだ足がありません（起動後に確定した足から表示します）'));return}
   const many=(data.minutes||0)>=60,bday=dayOf(bars[0].t),marks=many?[]:(state?.signals||[]).filter(s=>s.symbol===data.symbol&&dayOf(s.time)===bday);   // 1時間足では、短い足のサインの印は出さない
   // この銘柄のその日の売買（決済済みと保有中）。どこで買ってどこで売ったかを重ねて描く
-  const trs=[...(state?.history||[]),...(state?.positions||[])].filter(t=>t.symbol===data.symbol&&t.entry_time&&(many||dayOf(t.entry_time)===bday));
+  const trs=[...(state?.history||[]),...(state?.positions||[])].filter(t=>t.symbol===data.symbol&&t.entry_time&&(many?t.id===curTrade:dayOf(t.entry_time)===bday));   // 1時間足（数日分）では、選んだ取引だけ
   const selT=trs.find(t=>t.id===curTrade);
   const vw=bars.map(b=>b.vwap).filter(v=>v);
   let lo=Math.min(...bars.map(b=>b.l),...marks.map(m=>m.pattern_low),...vw,...(selT?[selT.initial_stop]:[])),hi=Math.max(...bars.map(b=>b.h),...vw);
