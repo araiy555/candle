@@ -258,6 +258,7 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
     backoff = 1.0
     errors = 0
     keep_symbols: list[str] = []
+    silent_count = 0
     try:
         while not stop.is_set():
             try:
@@ -326,6 +327,9 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                         try:
                             data = json.loads(raw)
                             if str(data.get("Symbol")) not in market:
+                                if last_stock is None and in_continuous(datetime.now(JST)):
+                                    sink.report("silence", None)      # 取引時間中に株価が届き始めた
+                                    silent_count = 0
                                 last_stock = datetime.now(JST)
                             pipe.handle(data)
                         except Exception as e:
@@ -339,6 +343,10 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                 raise
             except Reconnect as e:
                 log.warning("%s", e)
+                silent_count = silent_count + 1 if "新しい取引日" not in str(e) else 0
+                if silent_count >= 2:
+                    sink.report("silence", "取引時間中なのに、kabuステーションから個別株の株価が届いていません。"
+                                           "登録し直しても直らない場合は、kabuステーションを再起動してログインし直してください。")
                 if "新しい取引日" not in str(e):
                     keep_symbols = list(symbols)
                 sink.report("feed", f"{e}（{datetime.now(JST):%H:%M}）")
