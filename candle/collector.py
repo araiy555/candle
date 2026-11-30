@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import json
 import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .bars import JST, Bar, BarBuilder
+from .bars import JST, Bar, BarBuilder, in_continuous
 from .config import Config
 from .kabu_client import KabuApiError, KabuClient
 from .store import Store
@@ -196,6 +197,35 @@ class _EngineSink:
                 self.engine.warnings.pop(key, None)
 
 
+SILENCE_SEC = 120          # 取引時間中に、個別株の配信がこの秒数届かなければ接続し直す
+REFRESH_AT = (8, 45)       # 日をまたいで動かし続けているときは、この時刻に接続し直す（監視銘柄も選び直す）
+
+
+def reconnect_reason(now: datetime, connected_at: datetime, last_stock: datetime | None) -> str | None:
+    """つながったままでも、接続し直すべきかを判断する。理由を返す（不要なら None）。
+
+    ・取引時間中なのに、個別株の配信が SILENCE_SEC 秒以上届いていない
+      （kabuステーションの再ログインやメンテナンスで、配信の登録が消えていることがある）
+    ・日をまたいで動かし続けていて、新しい日の朝になった（監視銘柄を選び直し、登録し直す）
+    """
+    now, connected_at = now.astimezone(JST), connected_at.astimezone(JST)
+    refresh = now.replace(hour=REFRESH_AT[0], minute=REFRESH_AT[1], second=0, microsecond=0)
+    if connected_at < refresh <= now:
+        return "新しい取引日になったため、監視銘柄を選び直して接続し直します"
+    if not in_continuous(now):
+        return None                                    # 昼休み・引けの後は、届かなくて当たり前
+    session = now.replace(hour=9 if now.hour < 12 else 12, minute=0 if now.hour < 12 else 30,
+                          second=0, microsecond=0)     # 今の場（前場・後場）の始まり
+    since = max(connected_at, session, last_stock.astimezone(JST) if last_stock else session)
+    if (now - since).total_seconds() >= SILENCE_SEC:
+        return f"取引時間中なのに、株価が{SILENCE_SEC // 60}分以上届いていないため、接続し直します"
+    return None
+
+
+class Reconnect(Exception):
+    """つながったままだが、接続し直す必要がある。"""
+
+
 async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                         engine_factory=None, app=None) -> None:
     """トークン取得 → 監視銘柄選定 → 登録 → PUSH受信。切断時は自動で再接続する。
@@ -227,6 +257,7 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
     flush_task = asyncio.create_task(flusher())
     backoff = 1.0
     errors = 0
+    keep_symbols: list[str] = []
     try:
         while not stop.is_set():
             try:
@@ -249,9 +280,13 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                 size = cfg.universe_size
                 cfg.universe_size = max(1, min(size, 50 - len(extras)))
                 try:
-                    symbols = select_universe(cfg, client, store, must=store.open_symbols())
+                    if keep_symbols:            # 取引時間中のつなぎ直しは、同じ銘柄のまま（途中で入れ替えない）
+                        symbols = list(dict.fromkeys(keep_symbols + store.open_symbols()))
+                    else:
+                        symbols = select_universe(cfg, client, store, must=store.open_symbols())
                 finally:
                     cfg.universe_size = size
+                keep_symbols = []
                 await asyncio.to_thread(client.unregister_all)
                 await asyncio.to_thread(client.register, symbols)
                 if extras:
@@ -275,13 +310,24 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                     sink.set_universe(symbols, store.known_names(), cfg.bar_minutes)
                     feed(True)
                     sink.report("feed", None)
+                    connected_at, last_stock, checked = datetime.now(JST), None, 0.0
+                    market = set(mkt_symbols)
                     while not stop.is_set():
+                        now_t = time.monotonic()
+                        if now_t - checked >= 5:
+                            checked = now_t
+                            why = reconnect_reason(datetime.now(JST), connected_at, last_stock)
+                            if why:
+                                raise Reconnect(why)
                         try:
                             raw = await asyncio.wait_for(ws.recv(), timeout=1.0)
                         except asyncio.TimeoutError:
                             continue
                         try:
-                            pipe.handle(json.loads(raw))
+                            data = json.loads(raw)
+                            if str(data.get("Symbol")) not in market:
+                                last_stock = datetime.now(JST)
+                            pipe.handle(data)
                         except Exception as e:
                             # 1件の処理の失敗で受信全体を止めない。原因は画面とログに残す。
                             errors += 1
@@ -291,6 +337,13 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                                                   f"{type(e).__name__}: {e}")
             except asyncio.CancelledError:
                 raise
+            except Reconnect as e:
+                log.warning("%s", e)
+                if "新しい取引日" not in str(e):
+                    keep_symbols = list(symbols)
+                sink.report("feed", f"{e}（{datetime.now(JST):%H:%M}）")
+                pipe.builder.mark_gap()
+                continue                    # すぐに、トークン取得・銘柄選び・登録からやり直す
             except Exception as e:  # 切断・kabuステーション未起動など
                 feed(False)  # 切断中は新規の仮想買いを止める
                 pipe.builder.mark_gap()

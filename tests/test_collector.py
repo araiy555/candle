@@ -227,3 +227,25 @@ def test_app_end_to_end_survives_a_bad_message(tmp_path, monkeypatch):
     assert app.client is not None
     bars = Store(cfg.db_path).load_bars("7203")
     assert [(b.close, b.volume, b.vwap) for b in bars][0] == (3050, 1700, 3005.5)
+
+
+def test_reconnect_reason_detects_silence_and_new_day():
+    from datetime import datetime, timedelta
+    from candle.bars import JST
+    from candle.collector import reconnect_reason
+    at = lambda d, h, m, s=0: datetime(2026, 11, d, h, m, s, tzinfo=JST)
+    # 取引時間中に2分以上、個別株が届かない → つなぎ直す
+    assert reconnect_reason(at(30, 9, 30), at(30, 8, 50), at(30, 9, 27, 50)) is not None
+    assert reconnect_reason(at(30, 9, 30), at(30, 8, 50), at(30, 9, 29)) is None
+    # 昼休み・引けの後は、届かなくて当たり前
+    assert reconnect_reason(at(30, 12, 10), at(30, 8, 50), at(30, 11, 29)) is None
+    assert reconnect_reason(at(30, 17, 57), at(30, 8, 50), at(30, 15, 24)) is None
+    # 後場の始まり：12:30 から2分たっても届かなければ
+    assert reconnect_reason(at(30, 12, 31), at(30, 8, 50), at(30, 11, 29)) is None
+    assert reconnect_reason(at(30, 12, 33), at(30, 8, 50), at(30, 11, 29)) is not None
+    # 先週から付けっぱなし → 新しい日の朝 8:45 に、監視銘柄を選び直してつなぎ直す
+    why = reconnect_reason(at(30, 8, 46), at(27, 8, 50), at(27, 15, 24))
+    assert why and "新しい取引日" in why
+    assert reconnect_reason(at(30, 8, 46), at(30, 8, 45, 30), None) is None    # つなぎ直した直後は何もしない
+    # 朝につないで、寄り付きから届かない
+    assert reconnect_reason(at(30, 9, 3), at(30, 8, 50), None) is not None
