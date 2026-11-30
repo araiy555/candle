@@ -56,14 +56,16 @@ def trend(bars: Sequence[Bar], pivot: int = 2) -> str | None:
             if not (lows and i - lo_at <= pivot and lows[-1] == bars[i].low):
                 lows.append(bars[i].low)
             lo_at = i
+    # 直近の終値が、最後の波の高値を上に抜けていれば上昇、安値を下に抜けていれば下降とみなす
+    # （強いトレンドでは押し・戻りの波が少ないので、波が2つずつそろうのを待たない）
+    last = bars[-1].close
+    if highs and lows:
+        if last > highs[-1]:
+            return "up"
+        if last < lows[-1]:
+            return "down"
     if len(highs) < 2 or len(lows) < 2:
         return None
-    # 直近の終値が、最後の波の高値を上に抜けていれば上昇へ、安値を下に抜けていれば下降へ転換したとみなす
-    last = bars[-1].close
-    if last > highs[-1]:
-        return "up"
-    if last < lows[-1]:
-        return "down"
     if highs[-1] > highs[-2] and lows[-1] > lows[-2]:
         return "up"
     if highs[-1] < highs[-2] and lows[-1] < lows[-2]:

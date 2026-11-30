@@ -217,3 +217,9 @@ def test_average_daily_range_and_risk_reward(tmp_path):
     body = sent[0][1]                                                   # 損切り 4,915、目標 4,977 → (33÷29)
     assert "リスクリワード 1:1.1（損切り 4,915.0）※2未満" in body and "1日の値幅 1.2%（平均 5.9% の 21%）" in body
     assert e.daily_range("9999") is None                                # 日足の無い銘柄
+
+
+def test_strong_trend_is_judged_even_with_few_swings():
+    # 押しが1回しかない強い上昇でも、最後の波の高値を上に抜けていれば「上昇」
+    assert mtf.trend(wave([2040, 2080, 2065, 2150, 2135, 2200], per=4)) == "up"
+    assert mtf.trend(wave([2040, 2080], per=4)) is None                       # 波が1つも無いうちは判定しない
