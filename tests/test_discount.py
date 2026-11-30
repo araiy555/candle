@@ -53,3 +53,20 @@ def test_engine_notifies_once_and_tracks_result(tmp_path):
     e.on_clock(seq[-1].end + timedelta(minutes=1))
     (ev,) = squeeze_web.list_events(tmp_path / "c.sqlite", kind="dip")["events"]
     assert ev["metrics"]["outcome"] == "target" and e.open == []
+
+
+def test_dipcheck_simulates_the_rule_on_saved_bars(tmp_path, capsys):
+    from candle import dipcheck
+    from candle.config import Config
+    from candle.store import Store
+    cfg = Config(data_dir=tmp_path, bar_minutes=1)
+    store = Store(cfg.db_path)
+    store.save_bars(bars(UP + DOWN + TURN + [(1020, 1030, 1019, 1029), (1029, 1041, 1028, 1040)]))
+    store.conn.commit()
+    t = dipcheck.simulate(store.load_bars("5803", 1))
+    assert len(t) == 1 and (t[0]["entry"], t[0]["result"], t[0]["exit"], t[0]["qty"]) == (1020, "利確", 1040, 400)
+    assert t[0]["pnl"] == 8000 and round(t[0]["r"], 2) == 3.33
+    assert dipcheck.run(cfg, "5803", "20261124") == 0
+    out = capsys.readouterr().out
+    assert "09:46 買い 1,020.0 ×400株" in out and "利確 1,040.0" in out and "合計 +8,000円" in out
+    assert dipcheck.run(cfg, "5803", "20261125") == 1
