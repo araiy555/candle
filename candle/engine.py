@@ -936,7 +936,9 @@ class PaperEngine:
                     live=bool(self.history.get(symbol)),
                     quote=self.quotes.get(symbol),
                     range_pct=self.range_pct(symbol), day_range_pct=self.day_range_pct(symbol),
-                    structure=fvg.structure(tail, self.fvg_params) if bars else None,
+                    # 上昇の範囲・割高/割安ゾーンは、その日の大きな上昇で見る（足が途切れていても、当日すべての足から探す）
+                    structure=fvg.structure(bars[-330:], replace(self.fvg_params, leg_lookback=max(60, 330 // max(1, minutes))))
+                    if bars else None,
                     liquidity=self.chart_liquidity(symbol, bars[-330:], minutes, base) if bars else [],
                     pools=[dict(t=tail[i].start.isoformat(), level=lv)
                            for i, lv in sweep.pools(tail, self.sweep_params)] if bars else [],
