@@ -143,8 +143,9 @@ def test_one_notification_for_external_and_internal_with_next_target(tmp_path):
     assert m["liquidity"] == "external" and m["target"] == 4977
     # 前日安値も割って戻した／前日高値のほうが近ければ、それを次の目標にする
     sent, _, m = run("c", BOS + SWEEP, prev=dict(high=1030, low=1017))
-    assert "前日安値 1,017.0 にもタッチ" in sent[0][1]
-    assert "次のオーダーブロック：上の外部流動性 1,040.0（+1.96%）" in sent[0][1]       # 目標は当日の流動性から
+    assert "上の外部流動性（前日高値）1,030.0 にタッチ（抜けたまま）→ 目線 下" in sent[0][1]   # 届いた時点で知らせる
+    assert "前日安値 1,017.0 にもタッチ" in sent[-1][1]
+    assert "次のオーダーブロック：上の外部流動性 1,040.0（+1.96%）" in sent[-1][1]      # 目標は当日の流動性から
     assert (m["liquidity"], m["ext_kind"], m["target"], m["prev_level"]) == ("external", "前日安値", 1040, 1017)
     # 以前に分けていたサインのIDが設定に残っていても問題ない
     old = TradeSettings.from_dict({"notify_on": "tweezer_bottom,liq_sweep,bos_dip,ext_liq"})
@@ -227,7 +228,8 @@ def test_bias_follows_the_last_liquidity_touch_and_resets_next_day(tmp_path):
     bars = bars_from(BASE + [(4942, 4945, 4915, 4944, 12000)], symbol="5803")
     for b in bars[:-1]:
         e.on_bar(b)
-    assert e.chart_data("5803")["bias"] is None                         # 流動性に触れるまでは、目線を決めない
+    b0 = e.chart_data("5803")["bias"]                                   # 当日の高値（大きな波）4,962 を抜けた → 目線 下
+    assert (b0["dir"], b0["level"], b0["held"]) == ("down", 4962, True)
     e.on_bar(bars[-1])
     b = e.chart_data("5803")["bias"]
     assert (b["dir"], b["level"], b["target"], b["cleared"], b["liquidity"]) == ("up", 4930, 4977, True, "external")
@@ -265,3 +267,22 @@ def test_breakout_pool_and_past_poc(tmp_path):
     assert [x["day"] for x in pocs] == ["2026-11-20", "2026-11-23", "2026-11-24"] and pocs[-1].get("today")
     assert abs(pocs[0]["level"] - 1030) < 2 and abs(pocs[1]["level"] - 990) < 2
     assert "近い過去のPOC 1,0" in sent[0][1] and "（11-20。+" in sent[0][1]      # 上に向かうので、上にあるPOC
+
+
+def test_reaching_prev_day_high_counts_as_touch_even_without_coming_back(tmp_path):
+    """前日高値に届いて、そのまま上で引けても「上の流動性にタッチ」とし、目線を下にする（11/27のフジクラの形）。"""
+    from candle.engine import PaperEngine
+    from candle.risk import RiskLimits, RiskManager
+    from candle.store import Store
+    sent = []
+    e = PaperEngine(Store(tmp_path / "c.sqlite"), RiskManager(RiskLimits()), enabled={"tweezer_bottom"},
+                    trade_enabled=False, notify=lambda *a: sent.append(a), notify_ids={"liq_sweep"})
+    e.prev_days["5803"] = dict(day="2026-11-26", high=2187, low=2014.5, close=2077)
+    rows = [(2070, 2072, 2035, 2068, 9000)] + [(2068 + i * 6, 2075 + i * 6, 2066 + i * 6, 2074 + i * 6, 3000) for i in range(19)]
+    rows += [(2182, 2200, 2181, 2199, 5000)]                       # 前日高値 2,187 を抜けて、そのまま高値引け
+    for b in bars_from(rows, symbol="5803"):
+        e.on_bar(b)
+    msgs = [a[1] for a in sent]
+    assert any("上の外部流動性（前日高値）2,187.0 にタッチ（抜けたまま）→ 目線 下" in m for m in msgs)
+    b = e.chart_data("5803")["bias"]
+    assert (b["dir"], b["level"], b["held"]) == ("down", 2187, True) and b["target"] is not None

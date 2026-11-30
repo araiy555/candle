@@ -75,6 +75,7 @@ class PaperEngine:
         self._va_done: set = set()
         self.pocs: dict[str, list[dict]] = {}   # 銘柄ごとの、過去の日のPOC
         self._range_stats: dict[str, tuple] = {}
+        self._reached: set = set()          # その日に届いた外部流動性（同じ線では1回だけ知らせる）
         self.bias: dict[str, dict] = {}     # 銘柄ごとの目線（当日、最後にタッチした流動性から決める）
         self.hourly_past: dict[str, list[Bar]] = {}
         self.daily: dict[str, list[Bar]] = {}        # 過去の日足（取り込んだ過去データ。遠い高値・安値を見る）
@@ -233,6 +234,7 @@ class PaperEngine:
         window = contiguous_tail(list(h)[-80:])
         self._check_fvg(bar, h)
         self._check_sweep(bar, h)
+        self._check_reach(bar, h)
         self._check_va(bar, h)
         params = replace(self.params, min_drop=self.settings.min_drop_pct / 100)
         drop = decline(window, 2, params)
@@ -481,6 +483,65 @@ class PaperEngine:
             self.on_auto_chart(symbol)
         self._signal(self.mode, OPEN_STRATEGY, symbol, now, sig.price, sig.low, "通知のみ",
                      sig.note, self.vwap(symbol))
+
+    def _check_reach(self, bar: Bar, history) -> None:
+        """外部流動性に届いたか（戻したかどうかは問わない）。届いたら目線を切り替えて知らせる。
+
+        note の考え方：流動性に触れたら（抜けたら）その流動性は使われ、反対側の流動性に向かう。
+        対象は、当日の外部流動性・前日の高値と安値・上位足（1時間足・日足）の外部流動性。
+        """
+        if not self.sweep_on:
+            return
+        bars = list(history)
+        before = bars[:-1]
+        if len(before) < 5:
+            return
+        cands = [(x["side"], x["level"], "当日の大きな波") for x in
+                 sweep.liquidity_levels(before[-330:], self.swing_params(bar.minutes)) if x["kind"] == "external"]
+        prev = self.prev_days.get(bar.symbol)
+        if prev:
+            cands += [("high", prev["high"], "前日高値"), ("low", prev["low"], "前日安値")]
+        cands += [(x["side"], x["level"], "上位足") for x in self.hourly_external(bar.symbol)]
+        hi, lo = max(b.high for b in before), min(b.low for b in before)
+        day = bar.start.date()
+        hits = [(sd, lv, k) for sd, lv, k in cands if lv is not None
+                and ((sd == "high" and lv >= hi and bar.high > lv) or (sd == "low" and lv <= lo and bar.low < lv))
+                and (bar.symbol, day, sd, round(lv, 4)) not in self._reached]
+        if not hits:
+            return
+        for sd, lv, _ in hits:
+            self._reached.add((bar.symbol, day, sd, round(lv, 4)))
+        b = self.bias.get(bar.symbol)
+        if b and b.get("time") == bar.end.isoformat():
+            return                    # 同じ足で「タッチして戻した」として、すでに知らせた
+        ups = [h for h in hits if h[0] == "high"]
+        downs = [h for h in hits if h[0] == "low"]
+        if ups and downs:
+            return                    # 上下両方に届いた足（大きく振れた足）は、目線を決めない
+        up = bool(ups)
+        sd, lv, kind = max(ups, key=lambda h: h[1]) if up else min(downs, key=lambda h: h[1])
+        held = (bar.close > lv) if up else (bar.close < lv)
+        # 向かう先：反対側の流動性（当日の足から。無ければ上位足・前日）
+        t = sweep.targets(bars[-330:], bar.close, self.swing_params(bar.minutes), side="high" if up else "low")
+        if t.get("target") is None:
+            other = [lv2 for sd2, lv2, _ in cands if sd2 == ("low" if up else "high")
+                     and ((lv2 < bar.close) if up else (lv2 > bar.close))]
+            if other:
+                goal = max(other) if up else min(other)
+                t.update(target=goal, target_pct=(goal / bar.close - 1) * 100)
+        self.bias[bar.symbol] = dict(dir="down" if up else "up", time=bar.end.isoformat(), level=lv,
+                                     target=t.get("target"), cleared=False, liquidity="external", held=held)
+        where = "上" if up else "下"
+        note = (f"{where}の外部流動性（{kind}）{lv:,.1f} にタッチ（{'抜けたまま' if held else '戻した'}）"
+                f"→ 目線 {'下' if up else '上'}。" + sweep.target_text(t))
+        log.info("流動性に到達 %s %s", bar.symbol, note)
+        if kind == "当日の大きな波":
+            return                    # 当日の波は目線だけ切り替える（数が多いので通知しない）
+        if self.notify and self._wants(SWEEP_STRATEGY):
+            label = f"{bar.symbol} {self.names.get(bar.symbol) or ''}".strip()
+            self._notify(f"{STRATEGY_BY_ID[SWEEP_STRATEGY].name}  {label}", f"{bar.end:%H:%M} {note}", bar.symbol)
+        self._signal(self.mode, SWEEP_STRATEGY, bar.symbol, bar.end, bar.close, lv, "通知のみ",
+                     note, self.vwap(bar.symbol))
 
     def _check_sweep(self, bar: Bar, history) -> None:
         """足の確定ごとに、流動性スイープ（押し安値を割って反転）を判定して通知・記録する。
