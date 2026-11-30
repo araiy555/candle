@@ -217,6 +217,7 @@ SIGNAL_KINDS = [
     ("sweep", SWEEP_TAG(side="high", liquidity="internal"), "　└ 内部流動性 ", -1),
     ("open", None, "寄り付き押し目", 1),
     ("va", None, "バリューエリア上抜け（15分足）", 1),
+    ("dip", None, "割安ゾーンの押し目", 1),
     ("fvg", SWEEP_TAG(outcome="hold"), "FVG反発", 1),
     ("fvg", SWEEP_TAG(outcome="break"), "FVG割れ（下がれば見込みどおり）", -1),
     ("wall", SWEEP_TAG(outcome="break"), "売り板突破（吸収して突破）", 1),
@@ -328,7 +329,7 @@ def analyze_signals(db_path, date_from: str | None = None, date_to: str | None =
                     sim=sim, verdict=_verdict(len(sims), sim["avg"], col["300"]["avg"]),
                     hours=[] if label.startswith("　") else
                     [dict(hour=h, n=len(v), avg=sum(v) / len(v)) for h, v in sorted(hours.items())])
-        if kind in ("open", "va"):   # 目標と損切りのどちらに先に届いたかも出す
+        if kind in ("open", "va", "dip"):   # 目標と損切りのどちらに先に届いたかも出す
             oc = [r["m"].get("outcome") for r in rows]
             item["open"] = {k: oc.count(k) for k in ("target", "stop", "timeout")}
             # 実際の結果を、損切り幅を1としたときの平均（R）で出す。届かなかった分は、そのときの株価で

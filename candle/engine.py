@@ -13,10 +13,10 @@ from datetime import datetime, time
 from .bars import JST, SESSIONS, Bar, in_continuous
 from types import SimpleNamespace
 
-from . import fvg, mtf, opening, sweep, vabreak
+from . import discount, fvg, mtf, opening, sweep, vabreak
 from .flow import FlowDetector, FlowParams
 from .market import MarketMonitor
-from .patterns import (BOS_STRATEGY, EXT_STRATEGY, FLOW_STRATEGY, VA_STRATEGY, FVG_STRATEGIES, OPEN_STRATEGY, STRATEGIES, STRATEGY_BY_ID, SWEEP_STRATEGY,
+from .patterns import (BOS_STRATEGY, DIP_STRATEGY, EXT_STRATEGY, FLOW_STRATEGY, VA_STRATEGY, FVG_STRATEGIES, OPEN_STRATEGY, STRATEGIES, STRATEGY_BY_ID, SWEEP_STRATEGY,
                        WALL_STRATEGIES, Params, contiguous_tail, decline)
 from .wall import WallTracker
 from .risk import RiskManager
@@ -85,7 +85,9 @@ class PaperEngine:
         self._hourly_ext: dict[str, tuple] = {}
         self._frames: dict[str, tuple] = {}
         self.open_active: list[dict] = []                  # 目標・損切りのどちらに先に届くかを見ている検知
-        want_flow = (self.va_on or FLOW_STRATEGY in wanted or self.walls is not None or self.sweep_on
+        self.dip_on = DIP_STRATEGY in wanted
+        self._dip_done: set = set()
+        want_flow = (self.va_on or self.dip_on or FLOW_STRATEGY in wanted or self.walls is not None or self.sweep_on
                      or self.opening is not None or bool(wanted & set(FVG_STRATEGIES.values())))
         self.flow_notify = FLOW_STRATEGY in wanted   # スクイーズそのものを通知・記録するか
         self.flow = FlowDetector(flow_params) if want_flow else None
@@ -236,6 +238,7 @@ class PaperEngine:
         self._check_sweep(bar, h)
         self._check_reach(bar, h)
         self._check_va(bar, h)
+        self._check_dip(bar, h)
         params = replace(self.params, min_drop=self.settings.min_drop_pct / 100)
         drop = decline(window, 2, params)
         drop_pct = None if drop is None else round(drop * 100, 3)
@@ -671,6 +674,34 @@ class PaperEngine:
         if self.auto_chart and self.on_auto_chart:
             self.on_auto_chart(bar.symbol)
         self._signal(self.mode, VA_STRATEGY, bar.symbol, sig.time, sig.price, sig.low, "通知のみ",
+                     sig.note, self.vwap(bar.symbol))
+
+    def _check_dip(self, bar: Bar, history) -> None:
+        """足の確定ごとに、割安ゾーンの押し目から戻し始めたかを判定して通知・記録する（売買はしない）。"""
+        if not self.dip_on:
+            return
+        sig = discount.detect(list(history)[-330:])
+        if sig is None:
+            return
+        key = (bar.symbol, sig.metrics["leg_time"])           # 同じ上昇については1回だけ
+        if key in self._dip_done:
+            return
+        self._dip_done.add(key)
+        self.seen.add((DIP_STRATEGY, bar.symbol, bar.end.isoformat()))
+        name = STRATEGY_BY_ID[DIP_STRATEGY].name
+        log.info("サイン %s %s %s", name, bar.symbol, sig.note)
+        if self.squeeze_log is not None:
+            event_id = self.squeeze_log.on_signal(sig, self.last_msg.get(bar.symbol, {}), self.names.get(bar.symbol),
+                                                  kind="dip")
+            self.va_active.append(dict(id=event_id, symbol=bar.symbol, time=sig.time, metrics=sig.metrics))
+        if not self._wants(DIP_STRATEGY):
+            return
+        if self.notify:
+            label = f"{bar.symbol} {self.names.get(bar.symbol) or ''}".strip()
+            self._notify(f"{name}  {label}", f"{bar.end:%H:%M} {sig.note}", bar.symbol)
+        if self.auto_chart and self.on_auto_chart:
+            self.on_auto_chart(bar.symbol)
+        self._signal(self.mode, DIP_STRATEGY, bar.symbol, sig.time, sig.price, sig.low, "通知のみ",
                      sig.note, self.vwap(bar.symbol))
 
     def _resolve_va(self, now: datetime) -> None:

@@ -1,0 +1,55 @@
+from candle import discount
+
+from helpers import make_bars
+
+
+def bars(rows):
+    out = make_bars([r[:4] for r in rows], "5803", start=(9, 30), minutes=1)
+    for b, r in zip(out, rows):
+        b.volume = r[4] if len(r) > 4 else 3000
+    return out
+
+
+# 1,000 から 1,040 まで上昇（途中 1,016 に押し安値＝内部流動性）。その後 1,040 → 1,014 まで押す
+UP = ([(1000, 1001, 999, 1000)] * 3 + [(1000, 1006, 1000, 1005), (1005, 1012, 1004, 1011), (1011, 1020, 1010, 1019),
+      (1019, 1020, 1016, 1017), (1017, 1018, 1016, 1017), (1017, 1026, 1017, 1025), (1025, 1033, 1024, 1032),
+      (1032, 1040, 1031, 1039)])
+DOWN = [(1039, 1039, 1030, 1031), (1031, 1032, 1022, 1023), (1023, 1024, 1017, 1018), (1018, 1019, 1014, 1015)]
+TURN = [(1015, 1021, 1015, 1020)]                       # 直前の足の高値 1,019 より上で終わった
+
+
+def test_signal_after_drop_into_discount_and_touch_of_internal_liquidity():
+    sig = discount.detect(bars(UP + DOWN + TURN))
+    m = sig.metrics
+    assert (m["leg_low"], m["leg_high"], m["mid"]) == (1000, 1040, 1020)
+    assert (sig.price, sig.low, sig.target, m["pool"]) == (1020, 1014, 1040, 1016)
+    assert m["rr"] == round(20 / 6, 2) and "割安ゾーン（1,020.0以下）" in sig.note and "内部流動性 1,016.0" in sig.note
+
+
+def test_no_signal_cases():
+    shallow = DOWN[:2] + [(1023, 1025, 1021, 1022), (1022, 1028, 1022, 1027)]
+    assert discount.detect(bars(UP + shallow)) is None                       # 割高ゾーンで止まった（真ん中まで来ていない）
+    assert discount.detect(bars(UP + DOWN + [(1015, 1018, 1014, 1016)])) is None   # まだ戻し始めていない
+    broke = DOWN + [(1015, 1016, 997, 998), (998, 1004, 998, 1003)]
+    assert discount.detect(bars(UP + broke)) is None                         # 上昇の起点を割った
+    assert discount.detect(bars(UP + DOWN + TURN + [(1020, 1026, 1020, 1025)])) is None   # 2本目の戻りでは出さない
+
+
+def test_engine_notifies_once_and_tracks_result(tmp_path):
+    from datetime import timedelta
+    from candle import squeeze_web
+    from candle.engine import PaperEngine
+    from candle.risk import RiskLimits, RiskManager
+    from candle.store import Store
+    store, sent = Store(tmp_path / "c.sqlite"), []
+    e = PaperEngine(store, RiskManager(RiskLimits()), enabled={"tweezer_bottom"}, trade_enabled=False,
+                    notify=lambda *a: sent.append(a), notify_ids={"dip_buy"})
+    e.update_settings({"min_range_pct": 0})
+    seq = bars(UP + DOWN + TURN + [(1020, 1026, 1020, 1025)])
+    for b in seq:
+        e.on_bar(b)
+    assert [a[0] for a in sent] == ["割安ゾーンの押し目  5803"] and "リスクリワード 1:3.3" in sent[0][1]
+    e.prices["5803"] = 1041
+    e.on_clock(seq[-1].end + timedelta(minutes=1))
+    (ev,) = squeeze_web.list_events(tmp_path / "c.sqlite", kind="dip")["events"]
+    assert ev["metrics"]["outcome"] == "target" and e.open == []
