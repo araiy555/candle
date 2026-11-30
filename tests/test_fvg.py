@@ -99,10 +99,11 @@ def test_engine_notifies_fvg_once_and_never_trades_it():
     assert [a[0] for a in sent] == ["FVG反発  T テスト"] and "上昇継続" in sent[0][1]   # 次の足では再通知しない
     (row,) = store.recent_signals("paper")
     assert row["strategy_id"] == "fvg_hold" and row["action"] == "通知のみ" and row["pattern_low"] == 1003
-    assert e.open == [] and not e.pending
+    assert e.open == [] and not [x for x in e.pending.get("T", []) if x[0].startswith("fvg")]   # FVGでは売買しない
     assert e.chart_data("T")["structure"]["fvgs"][0]["bottom"] == 1003
     import json
-    ((kind, metrics, price),) = store.conn.execute("SELECT kind, metrics, price FROM squeeze_events").fetchall()
+    ((kind, metrics, price),) = store.conn.execute(
+        "SELECT kind, metrics, price FROM squeeze_events WHERE kind='fvg'").fetchall()
     m = json.loads(metrics)                                            # 検知履歴にも残り、その後を追う
     assert kind == "fvg" and m["outcome"] == "hold" and m["bottom"] == 1003 and price == 1013
 

@@ -70,3 +70,32 @@ def test_dipcheck_simulates_the_rule_on_saved_bars(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "09:46 買い 1,020.0 ×400株" in out and "利確 1,040.0" in out and "合計 +8,000円" in out
     assert dipcheck.run(cfg, "5803", "20261125") == 1
+
+
+def test_test_mode_buys_the_dip_and_takes_profit_at_the_leg_high():
+    from datetime import timedelta
+    from candle.engine import PaperEngine
+    from candle.risk import RiskLimits, RiskManager
+    from candle.store import Store
+    rm = RiskManager(RiskLimits())
+    rm.feed_ok = True
+    e = PaperEngine(Store(":memory:"), rm, enabled={"tweezer_bottom"}, slippage=0.0, notify=lambda *a: None)
+    e.update_settings({"min_range_pct": 0, "vwap_rule": "off"})
+    seq = bars(UP + DOWN + TURN)
+    for b in seq:
+        e.on_bar(b)
+    e.on_price("5803", 1020, seq[-1].end + timedelta(seconds=1))             # 次に届いた株価で買う
+    (t,) = e.open
+    assert (t.strategy_id, t.entry_price, t.initial_stop, t.take_profit, t.trail_mode) == ("dip_buy", 1020, 1014, 1040, "none")
+    e.on_price("5803", 1030, seq[-1].end + timedelta(minutes=1))
+    assert e.open                                                            # まだ途中
+    e.on_price("5803", 1040, seq[-1].end + timedelta(minutes=2))
+    assert e.open == []
+    (done,) = e.store.load_trades("paper")
+    assert (done.exit_reason, done.exit_price, done.pnl()) == ("利確", 1040, 20 * done.qty)
+    e2 = PaperEngine(Store(":memory:"), rm, enabled={"tweezer_bottom"}, slippage=0.0, notify=lambda *a: None)
+    e2.update_settings({"min_range_pct": 0, "vwap_rule": "off", "dip_trade": "off"})
+    for b in seq:
+        e2.on_bar(b)
+    e2.on_price("5803", 1020, seq[-1].end + timedelta(seconds=1))
+    assert e2.open == []                                                     # 「しない」にすれば買わない

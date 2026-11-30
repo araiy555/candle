@@ -64,7 +64,8 @@ class Store:
                           ("exit_qty", "INTEGER NOT NULL DEFAULT 0"),
                           ("exit_value", "REAL NOT NULL DEFAULT 0"),
                           ("holds", "TEXT NOT NULL DEFAULT ''"), ("range_pct", "REAL"),
-                          ("htf", "TEXT NOT NULL DEFAULT ''"), ("range_used", "REAL")):
+                          ("htf", "TEXT NOT NULL DEFAULT ''"), ("range_used", "REAL"),
+                          ("take_profit", "REAL")):
             if col not in have:
                 self.conn.execute(f"ALTER TABLE trades ADD COLUMN {col} {decl}")
         if "vwap" not in {r[1] for r in self.conn.execute("PRAGMA table_info(bars)")}:
@@ -191,7 +192,7 @@ class Store:
                    "qty", "initial_stop", "stop", "high", "exit_time", "exit_price", "exit_reason",
                    "trail_mode", "trail_value", "pattern_low", "state", "entry_order",
                    "stop_order", "exit_order", "server_stop", "tick_group", "exit_qty",
-                   "exit_value", "holds", "range_pct", "htf", "range_used")
+                   "exit_value", "holds", "range_pct", "htf", "range_used", "take_profit")
     _TIME_COLS = ("signal_time", "entry_time", "exit_time")
 
     def save_trade(self, t: Trade) -> None:

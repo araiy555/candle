@@ -85,16 +85,17 @@ class PaperEngine:
         self._hourly_ext: dict[str, tuple] = {}
         self._frames: dict[str, tuple] = {}
         self.open_active: list[dict] = []                  # 目標・損切りのどちらに先に届くかを見ている検知
-        self.dip_on = DIP_STRATEGY in wanted
+        self.dip_on = True        # 通知をオフにしていても、自動売買に使うので、いつも判定する
+        self.targets: dict = {}
         self._dip_done: set = set()
-        want_flow = (self.va_on or self.dip_on or FLOW_STRATEGY in wanted or self.walls is not None or self.sweep_on
+        want_flow = (self.va_on or FLOW_STRATEGY in wanted or self.walls is not None or self.sweep_on
                      or self.opening is not None or bool(wanted & set(FVG_STRATEGIES.values())))
         self.flow_notify = FLOW_STRATEGY in wanted   # スクイーズそのものを通知・記録するか
         self.flow = FlowDetector(flow_params) if want_flow else None
         self.flow_trades = FLOW_STRATEGY in ids      # スクイーズで売買もするか（通知だけなら False）
         # 検知の記録と、その後の値動きの追跡（モードを切り替えても同じものを使い続ける）
         self.squeeze_log = squeeze_log if squeeze_log is not None else (
-            SqueezeLog(store, tape_fetcher) if self.flow is not None else None)
+            SqueezeLog(store, tape_fetcher) if self.flow is not None or self.dip_on else None)
         self.notes: dict[tuple[str, str, str], str] = {}
         self.drops: dict[tuple[str, str, str], float | None] = {}
         # FVGの通知（対象の戦略IDが、有効な戦略か通知対象に入っているものだけ）
@@ -655,7 +656,7 @@ class PaperEngine:
             return
         sig = vabreak.detect(mtf.aggregate(prev, 15), mtf.aggregate(base, 15), base, prev, self.va_params)
         key = (VA_STRATEGY, bar.symbol, bucket.isoformat())
-        if sig is None or key in self.seen or any(a["symbol"] == bar.symbol for a in self.va_active) \
+        if sig is None or key in self.seen or any(a["symbol"] == bar.symbol and a.get("kind") != "dip" for a in self.va_active) \
                 or (bar.symbol, bar.start.date()) in self._va_done:
             return                      # 1銘柄につき1日1回（2回目以降の買い増しは扱わない）
         self.seen.add(key)
@@ -693,16 +694,22 @@ class PaperEngine:
         if self.squeeze_log is not None:
             event_id = self.squeeze_log.on_signal(sig, self.last_msg.get(bar.symbol, {}), self.names.get(bar.symbol),
                                                   kind="dip")
-            self.va_active.append(dict(id=event_id, symbol=bar.symbol, time=sig.time, metrics=sig.metrics))
-        if not self._wants(DIP_STRATEGY):
-            return
-        if self.notify:
-            label = f"{bar.symbol} {self.names.get(bar.symbol) or ''}".strip()
-            self._notify(f"{name}  {label}", f"{bar.end:%H:%M} {sig.note}", bar.symbol)
-        if self.auto_chart and self.on_auto_chart:
-            self.on_auto_chart(bar.symbol)
-        self._signal(self.mode, DIP_STRATEGY, bar.symbol, sig.time, sig.price, sig.low, "通知のみ",
-                     sig.note, self.vwap(bar.symbol))
+            self.va_active.append(dict(id=event_id, symbol=bar.symbol, time=sig.time, metrics=sig.metrics, kind="dip"))
+        trade = self.trade_enabled and self.settings.dip_trade == "on"
+        if self._wants(DIP_STRATEGY):
+            if self.notify:
+                label = f"{bar.symbol} {self.names.get(bar.symbol) or ''}".strip()
+                self._notify(f"{name}  {label}", f"{bar.end:%H:%M} {sig.note}", bar.symbol)
+            if self.auto_chart and self.on_auto_chart:
+                self.on_auto_chart(bar.symbol)
+        if trade:
+            # 次に届いた株価で買う。損切りは押しの安値、利確は上昇の高値
+            k = (DIP_STRATEGY, bar.symbol, sig.time.isoformat())
+            self.notes[k], self.targets[k] = sig.note, sig.target
+            self.pending[bar.symbol].append((DIP_STRATEGY, sig.time, sig.low))
+        elif self._wants(DIP_STRATEGY):
+            self._signal(self.mode, DIP_STRATEGY, bar.symbol, sig.time, sig.price, sig.low, "通知のみ",
+                         sig.note, self.vwap(bar.symbol))
 
     def _resolve_va(self, now: datetime) -> None:
         """バリューエリア上抜けの検知が、利確と損切りのどちらに先に届いたか（引けまで）を記録する。"""
@@ -842,6 +849,8 @@ class PaperEngine:
             if price < t.stop:
                 reason = "初期損切り" if t.stop == t.initial_stop else "トレーリング"
                 self._close(t, ts, price, reason)
+            elif t.take_profit is not None and price >= t.take_profit:
+                self._close(t, ts, price, "利確")
             elif t.trail(price):
                 self.store.save_trade(t)
                 log.info("損切り引き上げ %s %s → %s", t.strategy_id, symbol, t.stop)
@@ -871,10 +880,22 @@ class PaperEngine:
         self.snapshot = self.build_snapshot(now)
 
     # --- 売買 ---------------------------------------------------------------
+    def _plan(self, strategy_id, symbol, sig_time, entry, low) -> tuple[float, float | None, str]:
+        """損切り・利確・トレーリングの決め方。割安ゾーンの押し目は、押しの安値で切り、上昇の高値で利確する。"""
+        st = self.settings
+        target = self.targets.pop((strategy_id, symbol, sig_time.isoformat()), None)
+        if strategy_id == DIP_STRATEGY:
+            return low, target, "none"
+        return st.initial_stop(entry, low), target, st.trail_mode
+
     def _enter(self, strategy_id, symbol, sig_time, low, price, ts) -> None:
         entry = price * (1 + self.slippage)
         st = self.settings
-        stop = st.initial_stop(entry, low)
+        stop, target, trail_mode = self._plan(strategy_id, symbol, sig_time, entry, low)
+        if target is not None and price >= target:
+            self._signal(self.mode, strategy_id, symbol, sig_time, price, low, "利確の価格を超えていた",
+                         self.notes.pop((strategy_id, symbol, sig_time.isoformat()), ""), self.vwap(symbol))
+            return
         qty, why = self._check(strategy_id, symbol, entry, stop, ts)
         self._signal(self.mode, strategy_id, symbol, sig_time, price, low, why,
                               self.notes.pop((strategy_id, symbol, sig_time.isoformat()), ""),
@@ -884,8 +905,9 @@ class PaperEngine:
             log.info("見送り %s %s: %s", strategy_id, symbol, why)
             return
         t = Trade(self.mode, strategy_id, symbol, sig_time, ts, entry, qty, stop, stop, high=entry,
-                  trail_mode=st.trail_mode, trail_value=st.trail_value, pattern_low=low,
-                  range_pct=self.range_pct(symbol), htf=self.htf(symbol), range_used=self.range_used(symbol))
+                  trail_mode=trail_mode, trail_value=st.trail_value, pattern_low=low,
+                  range_pct=self.range_pct(symbol), htf=self.htf(symbol), range_used=self.range_used(symbol),
+                  take_profit=target)
         self.store.save_trade(t)
         self.open.append(t)
         log.info("仮想買い %s %s %d株 @%.1f 損切り%.1f", strategy_id, symbol, qty, entry, stop)

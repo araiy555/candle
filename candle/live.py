@@ -78,6 +78,9 @@ class LiveEngine(PaperEngine):
             self.day = ts.date()
             self.risk.new_day()
         for t in [t for t in self.open if t.symbol == symbol and t.state in ("open", "replacing")]:
+            if t.take_profit is not None and price >= t.take_profit:
+                self._begin_exit(t, ts.astimezone(JST), "利確")
+                continue
             if t.trail(price):
                 self.store.save_trade(t)
                 log.info("損切りライン引き上げ %s → %.1f", self._label(t), t.stop)
@@ -114,7 +117,7 @@ class LiveEngine(PaperEngine):
 
     # --- 新規の買い -------------------------------------------------------------
     def _enter(self, strategy_id, symbol, sig_time, low, price, ts) -> None:
-        stop = self.settings.initial_stop(price, low)
+        stop, target, trail_mode = self._plan(strategy_id, symbol, sig_time, price, low)
         if any(t.symbol == symbol for t in self.open):
             qty, why = 0, "同じ銘柄を保有中"
         else:
@@ -138,9 +141,9 @@ class LiveEngine(PaperEngine):
             return
         st = self.settings
         t = Trade(self.mode, strategy_id, symbol, sig_time, ts, price, qty, stop, stop, high=price,
-                  trail_mode=st.trail_mode, trail_value=st.trail_value, pattern_low=low,
+                  trail_mode=trail_mode, trail_value=st.trail_value, pattern_low=low,
                   state="entering", entry_order=order_id, range_pct=self.range_pct(symbol),
-                  htf=self.htf(symbol), range_used=self.range_used(symbol))
+                  htf=self.htf(symbol), range_used=self.range_used(symbol), take_profit=target)
         self.store.save_trade(t)
         self.open.append(t)
         self._since[t.id] = ts.astimezone(JST)
