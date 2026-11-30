@@ -172,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("symbols", nargs="*", help="銘柄コード（省略時は保存済みの監視銘柄）")
     p = sub.add_parser("replay", help="記録したJSONLから足を作り直す")
     p.add_argument("files", nargs="+")
+    p = sub.add_parser("diag", help="その日の受信記録と保存された足を調べる")
+    p.add_argument("day", nargs="?", help="日付（例 20261130）。省略で今日")
     p = sub.add_parser("bars", help="保存済みの足を表示する")
     p.add_argument("symbol")
     p.add_argument("-n", type=int, default=20)
@@ -359,6 +361,9 @@ def main(argv: list[str] | None = None) -> int:
             with open(f, encoding="utf-8") as fh:
                 pipe = replay(fh, store, cfg.bar_minutes)
             print(f"{f}: {pipe.messages} 件を再生しました")
+    elif args.cmd == "diag":
+        from .diag import run as diag
+        return diag(cfg, args.day)
     elif args.cmd == "bars":
         for b in store.load_bars(args.symbol, cfg.bar_minutes, args.n):
             print(f"{b.start:%Y-%m-%d %H:%M} O{b.open:g} H{b.high:g} L{b.low:g} C{b.close:g} "
