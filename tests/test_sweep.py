@@ -286,3 +286,25 @@ def test_reaching_prev_day_high_counts_as_touch_even_without_coming_back(tmp_pat
     assert any("上の外部流動性（前日高値）2,187.0 にタッチ（抜けたまま）→ 目線 下" in m for m in msgs)
     b = e.chart_data("5803")["bias"]
     assert (b["dir"], b["level"], b["held"]) == ("down", 2187, True) and b["target"] is not None
+
+
+def test_bias_is_restored_after_restart(tmp_path):
+    from datetime import date
+    from candle.engine import PaperEngine
+    from candle.risk import RiskLimits, RiskManager
+    from candle.store import Store
+    store = Store(tmp_path / "c.sqlite")
+    e = PaperEngine(store, RiskManager(RiskLimits()), enabled={"tweezer_bottom"}, trade_enabled=False,
+                    notify=lambda *a: None, notify_ids={"liq_sweep"})
+    e.update_settings({"touch_zone": "all"})
+    bars = bars_from(BASE + [(4942, 4945, 4915, 4944, 12000)], symbol="5803")
+    store.save_bars(bars)
+    for b in bars:
+        e.on_bar(b)
+    before = e.chart_data("5803")["bias"]
+    e2 = PaperEngine(store, RiskManager(RiskLimits()), enabled={"tweezer_bottom"}, trade_enabled=False,
+                     notify=lambda *a: None, notify_ids={"liq_sweep"})                  # 起動し直した
+    e2.load_history(["5803"], 1, today=date(2026, 11, 24))
+    after = e2.chart_data("5803")["bias"]
+    assert (after["dir"], after["level"], after["target"], after["liquidity"]) == \
+        (before["dir"], before["level"], before["target"], before["liquidity"]) == ("up", 4930, 4977, "external")

@@ -140,6 +140,7 @@ class PaperEngine:
             self.history[sym].extend(bars)
             if bars:
                 self.prices.setdefault(sym, bars[-1].close)
+                self._restore_bias(sym, today)
             past = self.store.past_bars(sym, minutes, today.isoformat())
             ref = today.isoformat()
             if past and not bars:
@@ -194,6 +195,31 @@ class PaperEngine:
             if v is not None:
                 out.append(dict(day=today[0].start.date().isoformat(), level=round(v, 1), today=True))
         return out
+
+    def _restore_bias(self, symbol: str, today) -> None:
+        """起動し直したとき、その日の最後の流動性タッチ（保存したサイン）から目線を戻す。"""
+        import re
+        rows = self.store.conn.execute(
+            "SELECT time, note, price FROM signals WHERE strategy_id=? AND symbol=? AND substr(time,1,10)=? "
+            "ORDER BY time DESC LIMIT 1", (SWEEP_STRATEGY, symbol, today.isoformat())).fetchall()
+        if not rows:
+            return
+        time_s, note, price = rows[0]
+        m = re.search(r"→ 目線 (上|下)", note or "")
+        if m:
+            up_dir = m.group(1) == "上"
+        else:
+            side = re.search(r"([上下])の(?:外部|内部)流動性", note or "")
+            if not side:
+                return
+            up_dir = side.group(1) == "下"              # 下の流動性にタッチ → 目線 上
+        lv = re.search(r"流動性(?:（[^）]*）)?\s*([\d,\.]+) にタッチ", note or "")
+        tg = re.search(r"次のオーダーブロック：[上下]の外部流動性 ([\d,\.]+)", note or "")
+        num = lambda x: float(x.group(1).replace(",", "")) if x else None
+        self.bias[symbol] = dict(dir="up" if up_dir else "down", time=time_s, level=num(lv) or price,
+                                 target=num(tg), cleared="もう流動性" in (note or "") or "残っていません" in (note or ""),
+                                 liquidity="external" if "外部流動性" in (note or "").split("にタッチ")[0] else "internal",
+                                 restored=True)
 
     def _roll_day(self, symbol: str, old: list[Bar]) -> None:
         """日が変わった。前の日の足を1時間足にまとめて過去分に足し、前日の高値・安値を入れ替える。"""
