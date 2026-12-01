@@ -378,8 +378,21 @@ def past_chart(db_path, symbol: str, day: str | None, name: str | None = None) -
         return None
     if not rows:
         return None
-    return dict(symbol=symbol, name=name, minutes=rows[0][0], quote=None, range_pct=None, day_range_pct=None,
-                structure=None, pools=[], liquidity=[], day=day,
+    from dataclasses import replace as _replace
+    from datetime import datetime as _dt
+
+    from . import fvg, sweep
+    from .bars import Bar
+    minutes = rows[0][0]
+    bars = [Bar(symbol, _dt.fromisoformat(r[1]), r[0], r[2], r[3], r[4], r[5], r[6], 0, bool(r[7]), r[8]) for r in rows]
+    # 当日の画面と同じように、上昇の範囲・割高/割安ゾーン・流動性も出す（その日の終わりの時点で見たもの）
+    try:
+        structure = fvg.structure(bars[-330:], _replace(fvg.FvgParams(), leg_lookback=max(60, 330 // max(1, minutes))))
+        liquidity = sweep.liquidity_levels(bars[-330:], _replace(sweep.SweepParams(), major=max(10, 45 // max(1, minutes))))
+    except Exception:
+        structure, liquidity = None, []
+    return dict(symbol=symbol, name=name, minutes=minutes, quote=None, range_pct=None, day_range_pct=None,
+                structure=structure, pools=[], liquidity=liquidity, day=day,
                 bars=[dict(t=r[1], o=r[2], h=r[3], l=r[4], c=r[5], v=r[6], ok=bool(r[7]), vwap=r[8]) for r in rows])
 
 
