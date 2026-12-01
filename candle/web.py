@@ -216,7 +216,8 @@ function draw(data){
       svg.appendChild(el('rect',{x:xl,y:yt,width:xr-xl,height:yb-yt,fill:'var(--acc)',opacity:.07}));
       const pmax=Math.max(...st.profile.map(q=>q.vol),1),pw=Math.max(40,(xr-xl)*0.4),ph=Math.max(2,(yb-yt)/Math.max(st.profile.length,1)-1);
       for(const q of st.profile){if(q.vol>0)svg.appendChild(el('rect',{x:xl+2,y:y(q.price)-ph/2,width:Math.max(1,q.vol/pmax*pw),height:ph,fill:'var(--warn)',opacity:.75}))}
-      for(const f of st.fvgs.filter(f=>f.discount).slice(-3)){const fi=ix(f.t);   // 割安ゾーンのFVGだけ（多いと読めないので新しい3つまで）if(fi<1)continue;const bi=f.broken?ix(f.broken):-1,fx=x(fi-1)-bw/2,fr=bi>=0?x(bi)+bw/2:right;
+      // 割安ゾーンのFVGだけ（多いと読めないので新しい3つまで）
+      for(const f of st.fvgs.filter(f=>f.discount).slice(-3)){const fi=ix(f.t);if(fi<1)continue;const bi=f.broken?ix(f.broken):-1,fx=x(fi-1)-bw/2,fr=bi>=0?x(bi)+bw/2:right;
         svg.appendChild(el('rect',{x:fx,y:y(f.top),width:Math.max(2,fr-fx),height:Math.max(2,y(f.bottom)-y(f.top)),fill:'var(--warn)','fill-opacity':f.discount&&!f.broken?.18:.05,stroke:'var(--warn)','stroke-width':f.discount?1.5:1,'stroke-opacity':f.discount&&!f.broken?1:.45,'stroke-dasharray':f.broken?'4 3':'none'}));
         if(f.discount)svg.appendChild(el('text',{x:Math.min(fr,right)-4,y:y(f.top)-3,'text-anchor':'end',fill:'var(--warn)','font-size':11},f.broken?'FVG（割れ）':'FVG'))}
       svg.appendChild(el('rect',{x:xl,y:yt,width:xr-xl,height:yb-yt,fill:'none',stroke:'var(--up)','stroke-width':2}));
