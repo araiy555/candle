@@ -22,8 +22,9 @@ def test_signal_after_drop_into_discount_and_touch_of_internal_liquidity():
     sig = discount.detect(bars(UP + DOWN + TURN))
     m = sig.metrics
     assert (m["leg_low"], m["leg_high"], m["mid"]) == (1000, 1040, 1020)
-    assert (sig.price, sig.low, sig.target, m["pool"]) == (1020, 1014, 1040, 1016)
-    assert m["rr"] == round(20 / 6, 2) and "割安ゾーン（1,020.0以下）" in sig.note and "内部流動性 1,016.0" in sig.note
+    assert (sig.price, m["dip"], sig.target, m["pool"]) == (1020, 1014, 1040, 1016)
+    assert sig.low == round(1014 * 0.9995, 4)                                # 損切りは押しの安値の少し下
+    assert m["rr"] == round(20 / (1020 - 1014 * 0.9995), 2) and "割安ゾーン（1,020.0以下）" in sig.note and "内部流動性 1,016.0" in sig.note
 
 
 def test_no_signal_cases():
@@ -48,7 +49,7 @@ def test_engine_notifies_once_and_tracks_result(tmp_path):
     seq = bars(UP + DOWN + TURN + [(1020, 1026, 1020, 1025)])
     for b in seq:
         e.on_bar(b)
-    assert [a[0] for a in sent] == ["割安ゾーンの押し目  5803"] and "リスクリワード 1:3.3" in sent[0][1]
+    assert [a[0] for a in sent] == ["割安ゾーンの押し目  5803"] and "リスクリワード 1:3.1" in sent[0][1]
     e.prices["5803"] = 1041
     e.on_clock(seq[-1].end + timedelta(minutes=1))
     (ev,) = squeeze_web.list_events(tmp_path / "c.sqlite", kind="dip")["events"]
@@ -65,7 +66,7 @@ def test_dipcheck_simulates_the_rule_on_saved_bars(tmp_path, capsys):
     store.conn.commit()
     t = dipcheck.simulate(store.load_bars("5803", 1))
     assert len(t) == 1 and (t[0]["entry"], t[0]["result"], t[0]["exit"], t[0]["qty"]) == (1020, "利確", 1040, 400)
-    assert t[0]["pnl"] == 8000 and round(t[0]["r"], 2) == 3.33
+    assert t[0]["pnl"] == 8000 and round(t[0]["r"], 2) == 3.07
     assert dipcheck.run(cfg, "5803", "20261124") == 0
     out = capsys.readouterr().out
     assert "09:46 買い 1,020.0 ×400株" in out and "利確 1,040.0" in out and "合計 +8,000円" in out
@@ -86,7 +87,7 @@ def test_test_mode_buys_the_dip_and_takes_profit_at_the_leg_high():
         e.on_bar(b)
     e.on_price("5803", 1020, seq[-1].end + timedelta(seconds=1))             # 次に届いた株価で買う
     (t,) = e.open
-    assert (t.strategy_id, t.entry_price, t.initial_stop, t.take_profit, t.trail_mode) == ("dip_buy", 1020, 1014, 1040, "none")
+    assert (t.strategy_id, t.entry_price, t.initial_stop, t.take_profit, t.trail_mode) == ("dip_buy", 1020, round(1014 * 0.9995, 4), 1040, "none")
     e.on_price("5803", 1030, seq[-1].end + timedelta(minutes=1))
     assert e.open                                                            # まだ途中
     e.on_price("5803", 1040, seq[-1].end + timedelta(minutes=2))
@@ -122,3 +123,15 @@ def test_result_is_filled_from_saved_bars_after_restart(tmp_path):
     e2.load_history(["5803"], 1, today=date(2026, 11, 25))             # 次の日に起動
     m = squeeze_web.list_events(db, kind="dip")["events"][0]["metrics"]
     assert (m["outcome"], m["result_price"], m["from_saved_bars"]) == ("target", 1040, True)
+
+
+def test_no_buy_when_lower_liquidity_remains_or_too_late():
+    # 上昇の途中に押し安値 1,010（割安ゾーンの中）がある。押しが 1,014 で止まると、1,010 が下に残っている
+    up = ([(1000, 1001, 999, 1000)] * 3 + [(1000, 1008, 1000, 1007), (1007, 1014, 1012, 1013), (1013, 1014, 1010, 1011),
+          (1011, 1015, 1011, 1014), (1014, 1020, 1013, 1019), (1019, 1030, 1018, 1029), (1029, 1040, 1028, 1039)])
+    assert discount.detect(bars(up + DOWN + TURN)) is None                 # 下に流動性が残っている → 見送り
+    deep = DOWN[:-1] + [(1018, 1019, 1008, 1009), (1009, 1016, 1009, 1015), (1015, 1021, 1014, 1020)]
+    sig = discount.detect(bars(up + deep))
+    assert sig is not None and sig.metrics["dip"] == 1008                  # 1,010 を食ってから戻した → 買い
+    late = make_bars([r[:4] for r in UP + DOWN + TURN], "5803", start=(14, 20), minutes=1)
+    assert discount.detect(late) is None                                   # 14:30 より後は買わない

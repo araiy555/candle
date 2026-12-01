@@ -5,8 +5,10 @@
   3. 割安ゾーンの中で、内部流動性（まだ割られていない安値）か、割安ゾーンのFVGにタッチした
   4. 止まって戻し始めた：押しの安値の後、終値が直前の足の高値より上で終わった
   5. 上昇の起点（いちばん下）は割っていない
+  6. 割安ゾーンの中の押し安値（内部流動性）を、下に残さず食っている
+  7. 14:30 より前
 
-損切りは押しの安値、利確は上昇の高値（上の流動性）。リスクリワードも出す。
+損切りは押しの安値の少し下、利確は上昇の高値（上の流動性）。リスクリワードも出す。
 しきい値は初期値で、検証はこれから。
 """
 from __future__ import annotations
@@ -24,6 +26,8 @@ class DipParams:
     min_leg: float = 0.004       # 上昇とみなす最小の値幅（安値比）
     recent: int = 5              # 押しの安値から、この本数以内に戻し始めたこと
     touch_tol: float = 0.0005    # 「タッチした」とみなす余裕（価格比）
+    last_entry: str = "14:30"    # これより後は買わない（引けまでに目標まで届く時間がない）
+    stop_buffer: float = 0.0005  # 損切りは、押しの安値のさらにこの割合だけ下（流動性の真下に置かない）
 
 
 @dataclass
@@ -78,6 +82,14 @@ def detect(bars: Sequence[Bar], p: DipParams | None = None) -> DipSignal | None:
         return None                                   # 戻し始めた（直前の足の高値より上で終わった）
     if any(bars[k].close > bars[k - 1].high for k in range(j + 1, n - 1)):
         return None                                   # すでに戻し始めていた（そのとき判定済み）
+    if cur.start.strftime("%H:%M") >= p.last_entry:
+        return None
+    # 割安ゾーンの中の、上昇の途中にできた押し安値（内部流動性）が、まだ下に残っていれば見送る
+    # （下の流動性を食い切ってから上へ向かう、という考え方。残っていれば、まだ下へ行く途中）
+    left = [lv for lv in leg_lows(bars, il, ih) if lv < dip and lv > low and lv <= mid
+            and not any(b.low < lv for b in bars[ih:])]
+    if left:
+        return None
     tol = dip * p.touch_tol
     # タッチしたもの：割安ゾーンの内部流動性（押しの前にできた、まだ割られていなかった安値）か、FVG
     pool = [lv for lv in leg_lows(bars, il, ih) if lv <= mid and dip <= lv + tol]
@@ -86,12 +98,13 @@ def detect(bars: Sequence[Bar], p: DipParams | None = None) -> DipSignal | None:
         return None
     what = (f"内部流動性 {max(pool):,.1f}" if pool else "") + ("・" if pool and fvgs else "") + \
            (f"FVG {fvgs[-1][0]:,.1f}〜{fvgs[-1][1]:,.1f}" if fvgs else "")
-    risk = cur.close - dip
+    stop = dip * (1 - p.stop_buffer)
+    risk = cur.close - stop
     if risk <= 0:
         return None
     rr = (high - cur.close) / risk
     note = (f"上昇 {low:,.1f}→{high:,.1f} の割安ゾーン（{mid:,.1f}以下）まで押して、{what} にタッチ。"
-            f"押しの安値 {dip:,.1f} から戻し始めた。買い {cur.close:,.1f}／損切り {dip:,.1f}／利確 {high:,.1f}"
+            f"押しの安値 {dip:,.1f} から戻し始めた。買い {cur.close:,.1f}／損切り {stop:,.1f}／利確 {high:,.1f}"
             f"（リスクリワード 1:{rr:.1f}{'' if rr >= 2 else '※2未満'}）")
     conditions = [
         dict(key="leg", label="その日の上昇", ok=True,
@@ -99,12 +112,14 @@ def detect(bars: Sequence[Bar], p: DipParams | None = None) -> DipSignal | None:
         dict(key="drop", label="割高ゾーンから割安ゾーンへ", ok=True,
              text=f"高値の後、真ん中の {mid:,.1f}円を割って、{bars[j].start:%H:%M} に {dip:,.1f}円まで押した。"),
         dict(key="touch", label="内部流動性かFVGにタッチ", ok=True, text=f"{what} にタッチした。"),
+        dict(key="cleared", label="割安ゾーンの下の流動性を食った", ok=True,
+             text="上昇の途中にできた押し安値のうち、押しの安値より下に残っているものは無い。"),
         dict(key="turn", label="戻し始めた", ok=True,
              text=f"終値 {cur.close:,.1f}円が、直前の足の高値 {before.high:,.1f}円より上で終わった。"),
         dict(key="rr", label="リスクリワード1:2以上", ok=rr >= 2,
              text=f"損切りまで {risk:,.1f}円、利確（上昇の高値）まで {high - cur.close:,.1f}円。1:{rr:.1f}。"),
     ]
-    metrics = dict(entry=cur.close, stop=dip, target=high, rr=round(rr, 2), leg_low=low, leg_high=high, mid=mid,
+    metrics = dict(entry=cur.close, stop=stop, dip=dip, target=high, rr=round(rr, 2), leg_low=low, leg_high=high, mid=mid,
                    pool=max(pool) if pool else None, fvg=list(fvgs[-1]) if fvgs else None,
                    leg_time=bars[ih].start.isoformat(), outcome=None, outcome_label="判定中", result_seconds=None)
-    return DipSignal(cur.symbol, cur.end, cur.close, dip, high, note, conditions, metrics)
+    return DipSignal(cur.symbol, cur.end, cur.close, stop, high, note, conditions, metrics)
