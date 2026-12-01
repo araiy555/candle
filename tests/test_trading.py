@@ -493,3 +493,21 @@ def test_low_priced_symbols_are_excluded():
         cum += 20000
         e.on_board("9432", m(168.1, cum, 168.1, 168), T0 + timedelta(seconds=5 * i))
     assert len(sent) == 1                                         # スクイーズも対象外
+
+
+def test_tweezer_trading_can_be_turned_off_but_still_notifies():
+    store = Store(":memory:")
+    rm = RiskManager(RiskLimits())
+    rm.feed_ok = True
+    sent = []
+    e = PaperEngine(store, rm, enabled={"tweezer_bottom"}, slippage=0.0, notify=lambda *a: sent.append(a),
+                    notify_ids={"tweezer_bottom"})
+    e.update_settings({"tweezer_trade": "off", "vwap_rule": "off", "min_range_pct": 0, "min_drop_pct": 0})
+    bars = make_bars(DOWN + [(1010, 1011, 995, 998), (998, 1008, 995, 1006)], "7203")
+    for b in bars:
+        e.on_bar(b)
+    e.on_price("7203", 1006, bars[-1].end)
+    assert e.open == [] and len(sent) == 1                          # 通知は出るが、買わない
+    assert store.recent_signals("paper")[0]["action"] == "通知のみ"
+    import candle.settings as cs
+    assert cs.TradeSettings.from_dict({}).tweezer_trade == cs.DEFAULT_TWEEZER_TRADE

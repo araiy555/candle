@@ -259,7 +259,7 @@ class PaperEngine:
                             bar.symbol)
             if self.auto_chart and self.on_auto_chart:
                 self.on_auto_chart(bar.symbol)
-            if self.trade_enabled:
+            if self.trade_enabled and (s.id != "tweezer_bottom" or self.settings.tweezer_trade == "on"):
                 self.drops[(s.id, bar.symbol, bar.end.isoformat())] = drop_pct
                 self.pending[bar.symbol].append((s.id, bar.end, low))
             else:

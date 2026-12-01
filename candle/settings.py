@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 STOP_MODES = {"pattern_low": "パターンの安値", "percent": "買値から一定率（%）下", "yen": "買値から一定額（円）下"}
 TRAIL_MODES = {"r_step": "リスク幅（R）ごとに引き上げ", "percent": "高値から一定率（%）下に追従",
                "yen": "高値から一定額（円）下に追従", "none": "トレーリングなし"}
 
+DEFAULT_TWEEZER_TRADE = "off"   # 初期値（テストでは on に切り替えて、売買の動きを確かめる）
 OLD_NOTIFY = "tweezer_bottom,squeeze,fvg_hold,fvg_break,wall_break,liq_sweep,open_dip"
 
 
@@ -32,6 +33,8 @@ class TradeSettings:
     # 画面に出したことのあるサイン。後から増えたサインを、保存済みの設定にも初期状態（オン）で足すために使う
     notify_seen: str = "tweezer_bottom,squeeze,fvg_hold,fvg_break,wall_break,liq_sweep,open_dip,va_break,dip_buy"
     min_range_pct: float = 0.15      # 足の平均値幅率の下限（%）。これ未満は値動きが小さい（レンジ）とみなして見送る。0なら除かない
+    # 毛抜き底を、テスト・本番で売買するか（on / off）。通知は「通知するサイン」で選ぶ
+    tweezer_trade: str = field(default_factory=lambda: DEFAULT_TWEEZER_TRADE)
     dip_trade: str = "on"            # 割安ゾーンの押し目を、テスト・本番で売買するか（on / off）
     vwap_rule: str = "above"        # above=株価がVWAPより下のときは買わない / off=VWAPを見ない
     touch_zone: str = "all"          # 流動性タッチ（下にタッチ）を通知する場面: all=すべて / discount=割安ゾーンのときだけ
@@ -67,6 +70,8 @@ class TradeSettings:
             raise ValueError("1回の割合は、合計の割合以下にしてください")
         if not 0 <= self.min_range_pct <= 5:
             raise ValueError("平均値幅率の下限は0〜5%にしてください")
+        if self.tweezer_trade not in ("on", "off"):
+            raise ValueError("毛抜き底の売買の設定が不正です")
         if self.dip_trade not in ("on", "off"):
             raise ValueError("割安ゾーンの押し目の売買の設定が不正です")
         if self.vwap_rule not in ("above", "off"):
