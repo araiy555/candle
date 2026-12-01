@@ -88,6 +88,7 @@ class PaperEngine:
         self.dip_on = True        # 通知をオフにしていても、自動売買に使うので、いつも判定する
         self.targets: dict = {}
         self._dip_done: set = set()
+        self._resolved_saved = False
         want_flow = (self.va_on or FLOW_STRATEGY in wanted or self.walls is not None or self.sweep_on
                      or self.opening is not None or bool(wanted & set(FVG_STRATEGIES.values())))
         self.flow_notify = FLOW_STRATEGY in wanted   # スクイーズそのものを通知・記録するか
@@ -132,6 +133,14 @@ class PaperEngine:
         （休日・寄り付き前）は、直近の営業日の足を表示用に持っておく（サインの判定には使わない）。
         """
         today = today or datetime.now(JST).date()
+        if not self._resolved_saved:
+            self._resolved_saved = True
+            try:
+                n = self.resolve_saved_events()
+                if n:
+                    log.info("保存した足から、検知 %d 件に結果を付けました", n)
+            except Exception:
+                log.exception("保存した検知の結果付けでエラーが発生しました")
         for sym in symbols:
             if self.history[sym]:
                 continue
@@ -195,6 +204,51 @@ class PaperEngine:
             if v is not None:
                 out.append(dict(day=today[0].start.date().isoformat(), level=round(v, 1), today=True))
         return out
+
+    def resolve_saved_events(self) -> int:
+        """起動し直しで結果が付かなかった検知（割安ゾーンの押し目・バリューエリア上抜け）に、保存した足から結果を付ける。
+
+        検知の後の足を順に見て、損切りと利確のどちらに先に届いたか（同じ足なら損切りが先）。
+        どちらにも届かずにその日が終わっていれば「引けまで届かず」。まだ途中の日なら、追跡を続ける。
+        """
+        if self.squeeze_log is None:
+            return 0
+        import json
+        try:
+            rows = self.store.conn.execute(
+                "SELECT id, symbol, time, metrics, kind FROM squeeze_events WHERE kind IN ('dip','va')").fetchall()
+        except Exception:
+            return 0
+        tracked = {a["id"] for a in self.va_active}
+        now = datetime.now(JST)
+        done = 0
+        for eid, sym, t_iso, mj, kind in rows:
+            m = json.loads(mj or "{}")
+            if m.get("outcome") or eid in tracked or m.get("stop") is None:
+                continue
+            t0 = datetime.fromisoformat(t_iso).astimezone(JST)
+            bars = [b for b in self.store.load_bars(sym, 1) if b.start >= t0 and b.start.date() == t0.date()
+                    and b.start.time() < self.exit_after]
+            result, price, at = None, None, None
+            for b in bars:
+                if b.low <= m["stop"]:
+                    result, price, at = "stop", m["stop"], b.end
+                    break
+                if b.high >= m["target"]:
+                    result, price, at = "target", m["target"], b.end
+                    break
+            if result is None:
+                day_over = t0.date() < now.date() or now.time() >= self.exit_after
+                if not day_over:
+                    self.va_active.append(dict(id=eid, symbol=sym, time=t0, metrics=m, kind=kind))   # 続けて見る
+                    continue
+                result = "timeout"
+                price, at = (bars[-1].close, bars[-1].end) if bars else (None, t0)
+            m.update(outcome=result, outcome_label=vabreak.RESULTS[result], result_price=price,
+                     result_seconds=round((at - t0).total_seconds(), 1), from_saved_bars=True)
+            self.squeeze_log.set_metrics(eid, m)
+            done += 1
+        return done
 
     def _restore_bias(self, symbol: str, today) -> None:
         """起動し直したとき、その日の最後の流動性タッチ（保存したサイン）から目線を戻す。"""

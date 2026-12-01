@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS bars (
     source   TEXT NOT NULL DEFAULT 'kabu_push',
     PRIMARY KEY (symbol, minutes, start)
 );
+CREATE TABLE IF NOT EXISTS names (symbol TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS watchlist (
     day      TEXT NOT NULL,
     rank     INTEGER NOT NULL,
@@ -136,6 +137,9 @@ class Store:
         return dict(day=r[0], high=r[1], low=r[2], close=close[0] if close else None)
 
     def save_watchlist(self, day: str, rows: list[dict]) -> None:
+        # 銘柄名は別に残す（その日のうちに監視銘柄を選び直しても、名前が消えないように）
+        self.conn.executemany("INSERT OR REPLACE INTO names VALUES (?,?)",
+                              [(r["symbol"], r["name"]) for r in rows if r.get("name")])
         self.conn.execute("DELETE FROM watchlist WHERE day=?", (day,))
         self.conn.executemany(
             "INSERT INTO watchlist VALUES (?,?,?,?,?)",
@@ -156,7 +160,9 @@ class Store:
         """これまでに監視した銘柄の名前（新しい日付のものを優先）。"""
         rows = self.conn.execute(
             "SELECT symbol, name FROM watchlist WHERE name IS NOT NULL ORDER BY day").fetchall()
-        return {r[0]: r[1] for r in rows}
+        names = dict(self.conn.execute("SELECT symbol, name FROM names").fetchall())
+        names.update({r[0]: r[1] for r in rows})
+        return names
 
     def open_symbols(self) -> list[str]:
         """保有中（テスト・本番とも）の銘柄。"""

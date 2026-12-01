@@ -99,3 +99,26 @@ def test_test_mode_buys_the_dip_and_takes_profit_at_the_leg_high():
         e2.on_bar(b)
     e2.on_price("5803", 1020, seq[-1].end + timedelta(seconds=1))
     assert e2.open == []                                                     # 「しない」にすれば買わない
+
+
+def test_result_is_filled_from_saved_bars_after_restart(tmp_path):
+    from datetime import date, timedelta
+    from candle import squeeze_web
+    from candle.engine import PaperEngine
+    from candle.risk import RiskLimits, RiskManager
+    from candle.store import Store
+    store = Store(tmp_path / "c.sqlite")
+    e = PaperEngine(store, RiskManager(RiskLimits()), enabled={"tweezer_bottom"}, trade_enabled=False,
+                    notify=lambda *a: None, notify_ids={"dip_buy"})
+    e.update_settings({"min_range_pct": 0})
+    seq = bars(UP + DOWN + TURN + [(1020, 1030, 1019, 1029), (1029, 1041, 1028, 1040)])
+    store.save_bars(seq)
+    for b in seq[:16]:
+        e.on_bar(b)                                                     # 合図が出たところで止まった（起動し直し）
+    db = tmp_path / "c.sqlite"
+    assert squeeze_web.list_events(db, kind="dip")["events"][0]["metrics"]["outcome"] is None
+    e2 = PaperEngine(store, RiskManager(RiskLimits()), enabled={"tweezer_bottom"}, trade_enabled=False,
+                     notify=lambda *a: None, notify_ids={"dip_buy"})
+    e2.load_history(["5803"], 1, today=date(2026, 11, 25))             # 次の日に起動
+    m = squeeze_web.list_events(db, kind="dip")["events"][0]["metrics"]
+    assert (m["outcome"], m["result_price"], m["from_saved_bars"]) == ("target", 1040, True)

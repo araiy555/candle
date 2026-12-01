@@ -346,13 +346,28 @@ load();setInterval(load,2000);setInterval(chart,5000);
 </script></body></html>"""
 
 
-def past_chart(db_path, symbol: str, day: str, name: str | None = None) -> dict | None:
-    """過去の日のチャート用の足を、保存済みのデータから読む（読み取り専用。取引の振り返り用）。"""
+def past_chart(db_path, symbol: str, day: str | None, name: str | None = None) -> dict | None:
+    """保存済みの足から、チャート用の足を読む（読み取り専用）。day が None なら、足がある最後の日。
+
+    過去の日の取引の振り返りや、監視銘柄から外れた銘柄のチャートに使う。
+    """
     if not db_path:
         return None
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
         try:
+            if day is None:
+                row = conn.execute("SELECT MAX(substr(start,1,10)) FROM bars WHERE symbol=? AND source!='history'",
+                                   (symbol,)).fetchone()
+                day = row[0] if row else None
+                if day is None:
+                    return None
+            if name is None:
+                try:
+                    hit = conn.execute("SELECT name FROM names WHERE symbol=?", (symbol,)).fetchone()
+                    name = hit[0] if hit else None
+                except sqlite3.Error:
+                    pass
             rows = conn.execute(
                 "SELECT minutes, start, open, high, low, close, volume, complete, vwap FROM bars "
                 "WHERE symbol=? AND substr(start,1,10)=? AND minutes=(SELECT MIN(minutes) FROM bars "
@@ -401,6 +416,9 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                 tf = int(tf) if tf.isdigit() and int(tf) in (5, 15, 60) else None
                 if day and day != datetime.now(JST).strftime("%Y-%m-%d"):
                     data = past_chart(db_path, symbol, day, cur().names.get(symbol))   # 過去の日は保存した足から
+                elif not tf and not cur().day_bars(symbol):
+                    # 監視銘柄から外れた銘柄（起動し直して選び直された など）は、保存した足から
+                    data = past_chart(db_path, symbol, day or None, cur().names.get(symbol))
                 self._send(json.dumps(data or cur().chart_data(symbol, tf), ensure_ascii=False).encode("utf-8"),
                            "application/json")
             elif self.path.split("?")[0] == "/analysis":

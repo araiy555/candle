@@ -511,3 +511,20 @@ def test_tweezer_trading_can_be_turned_off_but_still_notifies():
     assert store.recent_signals("paper")[0]["action"] == "通知のみ"
     import candle.settings as cs
     assert cs.TradeSettings.from_dict({}).tweezer_trade == cs.DEFAULT_TWEEZER_TRADE
+
+
+def test_chart_of_a_symbol_dropped_from_watchlist_comes_from_saved_bars(tmp_path):
+    import json as _json
+    import urllib.request as _u
+    from candle.web import start_web
+    store = Store(tmp_path / "c.sqlite")
+    store.save_watchlist("2026-11-24", [dict(rank=1, symbol="4588", name="オンコリス")])
+    store.save_watchlist("2026-11-24", [dict(rank=1, symbol="7203", name="トヨタ")])   # 選び直した
+    assert store.known_names()["4588"] == "オンコリス"                          # 名前は消えない
+    store.save_bars(make_bars([(9400, 9420, 9390, 9410)] * 5, "4588"))
+    e = PaperEngine(store, RiskManager(RiskLimits()), enabled={"tweezer_bottom"})
+    srv = start_web(e, 0, tmp_path, tmp_path / "c.sqlite")
+    url = f"http://127.0.0.1:{srv.server_address[1]}/api/bars?symbol=4588"
+    d = _json.loads(_u.urlopen(url).read())
+    assert len(d["bars"]) == 5 and d["name"] == "オンコリス" and d["day"] == "2026-11-24"
+    srv.shutdown()
