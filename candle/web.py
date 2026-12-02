@@ -219,7 +219,7 @@ function draw(data){
       if(st.mid<hi&&st.mid>lo){svg.appendChild(el('rect',{x:xl,y:yt,width:right-xl,height:Math.max(0,ym-yt),fill:PC,opacity:.10}));
         svg.appendChild(el('rect',{x:xl,y:ym,width:right-xl,height:Math.max(0,yb-ym),fill:DC,opacity:.10}));
         svg.appendChild(el('line',{x1:xl,x2:right,y1:ym,y2:ym,stroke:'var(--mut)','stroke-width':1,'stroke-dasharray':'6 4'}));
-        svg.appendChild(el('text',{x:right-4,y:ym-4,'text-anchor':'end',fill:'var(--mut)','font-size':11,...halo0},(data.structure_at?'買った時点（'+new Date(data.structure_at).toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit'})+'）の':'')+'真ん中 '+fmt(st.mid)));
+        svg.appendChild(el('text',{x:xl+4,y:ym-4,'text-anchor':'start',fill:'var(--mut)','font-size':11,...halo0},(data.structure_at?'買った時点（'+new Date(data.structure_at).toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit'})+'）の':'')+'真ん中 '+fmt(st.mid)));
         if(st.high<hi&&ym-yt>18)svg.appendChild(el('text',{x:(xl+right)/2,y:yt+14,'text-anchor':'middle',fill:PC,'font-size':12,'font-weight':700,...halo0},'割高ゾーン'));
         if(st.low>lo&&yb-ym>18)svg.appendChild(el('text',{x:(xl+right)/2,y:yb-5,'text-anchor':'middle',fill:DC,'font-size':12,'font-weight':700,...halo0},'割安ゾーン'))}
       else svg.appendChild(el('text',{x:right-4,y:st.mid>=hi?T+12:y(lo)-6,'text-anchor':'end',fill:st.mid>=hi?DC:PC,'font-size':12,'font-weight':700,...halo0},st.mid>=hi?'画面全体が割安ゾーン（真ん中 '+fmt(st.mid)+'）':'画面全体が割高ゾーン（真ん中 '+fmt(st.mid)+'）'))}}
