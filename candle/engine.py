@@ -497,6 +497,7 @@ class PaperEngine:
         st, p = self.settings, self.market.p
         p.fut_drop, p.topix_drop = st.mkt_fut_drop, st.mkt_topix_drop
         p.breadth = st.mkt_breadth if st.mkt_breadth > 0 else 101.0   # 0 は「止めない」
+        p.day_drop = st.mkt_day_drop
         return self.market.state(now.astimezone(JST), self.watchlist)
 
     def _check_walls(self, symbol: str, msg: dict, now: datetime) -> None:

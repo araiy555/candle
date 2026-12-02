@@ -223,7 +223,7 @@ EXT_STRATEGY = "ext_liq"
 BOS_STRATEGY = "bos_dip"
 OPEN_STRATEGY = "open_dip"
 # 管理画面で通知のオン・オフを選べるもの（初期状態はすべてオン）
-NOTIFY_CHOICES = ("tweezer_bottom", "squeeze", "fvg_hold", "fvg_break", "wall_break", "liq_sweep", "open_dip", "va_break", "dip_buy")
+NOTIFY_CHOICES = ("squeeze", "fvg_hold", "fvg_break", "wall_break", "liq_sweep", "open_dip", "va_break", "dip_buy")
 SWEEP_STRATEGY = "liq_sweep"
 WALL_STRATEGIES = {"break": "wall_break", "approach": "wall_approach"}
 FLOW_STRATEGY = "squeeze"

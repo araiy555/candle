@@ -4,7 +4,7 @@ from candle.bars import JST
 from candle.collector import market_sources
 from candle.config import Config
 from candle.engine import PaperEngine
-from candle.market import MarketMonitor
+from candle.market import MarketMonitor, MarketParams
 from candle.risk import RiskLimits, RiskManager
 from candle.store import Store
 
@@ -27,8 +27,8 @@ def feed(m, minutes, fut=(58000, 58000), topix=(3300, 3300), down=0):
     return T0 + timedelta(minutes=minutes)
 
 
-def monitor():
-    m = MarketMonitor()
+def monitor(day_drop=0.0):
+    m = MarketMonitor(MarketParams(day_drop=day_drop))   # 5分ごとの判定を確かめるときは、1日の下げでは止めない
     m.set_sources({"F1": "fut", "151": "topix"}, {"fut": "日経225先物 12月限", "topix": "TOPIX"}, {})
     return m
 
@@ -176,3 +176,32 @@ def test_breadth_threshold_zero_disables_the_halt():
             e.on_price(s, 1000 * (1 - 0.004 * i / 36), now)
     st = e.market_state(T0 + timedelta(seconds=360))
     assert st["breadth"]["pct"] == 100 and not st["halt"]
+
+
+def test_halt_while_futures_or_topix_is_down_from_the_open():
+    m = monitor(day_drop=0.5)
+    t = T0
+    for i in range(60):                                          # 1時間かけて、先物が始値から0.6%じわじわ下げる
+        t = T0 + timedelta(minutes=i)
+        m.on_price("F1", 58000 * (1 - 0.0001 * i), t)
+        m.on_price("151", 3300, t)
+    st = m.state(t, NAMES)
+    assert not st["fut"]["falling"]                             # 5分ごとに見ると急落ではない
+    assert round(st["fut"]["day_change"], 2) == -0.59 and st["day_weak"] and st["halt"] and st["level"] == "halt"
+    m.on_price("F1", 57900, t + timedelta(seconds=1))           # 始値から -0.17% まで戻した
+    assert not m.state(t + timedelta(seconds=1), NAMES)["halt"]
+
+
+def test_night_session_price_is_not_used_as_the_open():
+    m = monitor(day_drop=0.5)
+    night = T0.replace(hour=8, minute=0)
+    m.on_price("F1", 60000, night)                               # 夜間〜寄り前の値
+    m.on_price("F1", 58000, T0)                                  # 9時以降に最初に受信した値が始値
+    assert m.day_open["fut"][1] == 58000
+
+
+def test_tweezer_bottom_is_no_longer_notified(monkeypatch):
+    import candle.settings as cs
+    monkeypatch.setattr(cs, "TWEEZER_NOTIFY", False)
+    s = cs.TradeSettings()
+    assert not s.notifies("tweezer_bottom") and s.notifies("dip_buy") and s.mkt_day_drop == 0.5

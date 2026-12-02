@@ -9,6 +9,7 @@ STOP_MODES = {"pattern_low": "パターンの安値", "percent": "買値から�
 TRAIL_MODES = {"r_step": "リスク幅（R）ごとに引き上げ", "percent": "高値から一定率（%）下に追従",
                "yen": "高値から一定額（円）下に追従", "none": "トレーリングなし"}
 
+TWEEZER_NOTIFY = False          # 毛抜き底を通知するか（テストでは True にして、通知の仕組みを確かめる）
 DEFAULT_TWEEZER_TRADE = "off"   # 初期値（テストでは on に切り替えて、売買の動きを確かめる）
 OLD_NOTIFY = "tweezer_bottom,squeeze,fvg_hold,fvg_break,wall_break,liq_sweep,open_dip"
 
@@ -41,6 +42,7 @@ class TradeSettings:
     min_drop_pct: float = 0.3        # 直前の下落率の下限（%）。横ばいの中のサインを除く。0なら除かない
     mkt_fut_drop: float = 0.3        # 地合い: 先物が5分でこの%以上下げたら「警戒」
     mkt_topix_drop: float = 0.15     # 地合い: 加えてTOPIXが5分でこの%以上下げたら「警戒強化」
+    mkt_day_drop: float = 0.5        # 地合い: 先物かTOPIXが始値からこの%以上下げている間は「新規買い停止」。0なら止めない
     mkt_breadth: float = 70          # 地合い: 監視銘柄のこの%以上が5分前より下なら「新規買い停止」。0なら止めない
 
     def validate(self) -> None:
@@ -60,7 +62,7 @@ class TradeSettings:
             raise ValueError("寄り付き後に待つ時間は0〜120分にしてください")
         if not 0 <= self.min_drop_pct <= 10:
             raise ValueError("直前の下落率の下限は0〜10%にしてください")
-        if min(self.mkt_fut_drop, self.mkt_topix_drop) <= 0 or not 0 <= self.mkt_breadth <= 100:
+        if min(self.mkt_fut_drop, self.mkt_topix_drop) <= 0 or not 0 <= self.mkt_breadth <= 100 or self.mkt_day_drop < 0:
             raise ValueError("地合いの基準は、下落率は0より大きく、割合は0〜100%にしてください")
         if self.size_mode not in ("yen", "percent"):
             raise ValueError("上限の決め方が不正です")
@@ -88,6 +90,8 @@ class TradeSettings:
             raise ValueError("1回の上限は、合計の上限以下にしてください")
 
     def notifies(self, strategy_id: str) -> bool:
+        if strategy_id == "tweezer_bottom" and not TWEEZER_NOTIFY:
+            return False          # 毛抜き底は通知しない（通知の選択肢からも外した）
         return strategy_id in self.notify_on.split(",")
 
     def initial_stop(self, entry: float, pattern_low: float) -> float:

@@ -10,3 +10,4 @@ os.environ["CANDLE_NO_HISTORY"] = "1"      # テスト中は、過去データ�
 import candle.settings  # noqa: E402
 
 candle.settings.DEFAULT_TWEEZER_TRADE = "on"   # 売買の仕組みのテストは、毛抜き底で買う前提で書いている
+candle.settings.TWEEZER_NOTIFY = True
