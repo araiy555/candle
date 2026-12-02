@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PAGE = r"""<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>candle 管理画面</title>
-<style>
+<style>label.ly{display:inline-flex;gap:4px;align-items:center;margin:0;font-size:12px;color:inherit;cursor:pointer}label.ly input{width:auto;flex:none;margin:0}
 :root{--bg:#f6f7f9;--card:#fff;--fg:#1c2330;--mut:#6b7585;--line:#e3e6eb;--up:#c0392b;--down:#1f7a4d;--warn:#b7791f;--acc:#2f5fd0}
 @media(prefers-color-scheme:dark){:root{--bg:#12151b;--card:#1b2029;--fg:#e6e9ee;--mut:#98a2b3;--line:#2b323d;--up:#ff7b6b;--down:#4cc38a;--warn:#e0b050;--acc:#7da2ff}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,"Yu Gothic UI",Meiryo,sans-serif}
@@ -99,8 +99,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 <div class="kpis" id="qinfo" style="padding:10px 16px 0;gap:18px"></div>
 <div style="padding:8px 16px 0;font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap" class="mut">ズーム <button id="zin" style="padding:2px 10px">＋</button><button id="zout" style="padding:2px 10px">－</button><button id="zall" style="padding:2px 10px">全体</button><span>マウスのホイールで拡大・縮小、ドラッグで左右に移動</span><span id="zinfo" style="margin-left:8px"></span></div>
 <div id="mtf" style="padding:10px 16px 0;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"></div>
-<div style="padding:6px 16px 0;font-size:12px" class="mut"><span style="display:inline-block;width:22px;border-top:2px solid var(--acc);vertical-align:middle;margin-right:5px"></span>VWAP（受信した値。受信前の時間帯は線がありません）</div>
-<div style="padding:4px 16px 0;font-size:12px;display:flex;flex-wrap:wrap;gap:6px 16px" class="mut"><span><span style="display:inline-block;width:14px;height:10px;border:2px solid var(--up);vertical-align:middle;margin-right:5px"></span>直近の上昇の範囲（中央の線より上が割高ゾーン、下が割安ゾーン）</span><span><span style="display:inline-block;width:18px;height:8px;background:var(--warn);opacity:.75;vertical-align:middle;margin-right:5px"></span>上昇中の出来高の分布</span><span><span style="display:inline-block;width:18px;height:8px;border:1.5px solid var(--warn);vertical-align:middle;margin-right:5px"></span>FVG</span><span><span style="display:inline-block;width:18px;border-top:2px solid #d4a700;vertical-align:middle;margin-right:5px"></span>上昇前のレンジのPOC</span><span><span style="display:inline-block;width:18px;height:0;border-top:2px dashed #d4a700;vertical-align:middle;margin-right:5px"></span>過去の日のPOC（その日いちばん出来高が多かった価格）</span><span><span style="display:inline-block;width:18px;height:0;border-top:3px solid var(--up);vertical-align:middle;margin-right:5px"></span>外部流動性（大きな波の高値・安値。短い足では当日分だけ）</span><span><span style="display:inline-block;width:18px;height:0;border-top:1px dashed var(--warn);vertical-align:middle;margin-right:5px"></span>内部流動性（その内側の小さな波。まだ抜かれていないもの）</span></div>
+<div id="layers" style="padding:6px 16px 0;font-size:12px;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center" class="mut"><span>表示</span><label class="ly"><input type="checkbox" data-ly="zone"><span style="display:inline-block;width:14px;height:10px;background:#e0525f;opacity:.35;vertical-align:middle"></span><span style="display:inline-block;width:14px;height:10px;background:#1fa38a;opacity:.35;vertical-align:middle;margin-right:3px"></span>割高・割安ゾーン（直近の上昇の真ん中より上が割高、下が割安）</label><label class="ly"><input type="checkbox" data-ly="liq"><span style="display:inline-block;width:16px;border-top:2px solid #e0525f;vertical-align:middle"></span> 外部流動性　<span style="display:inline-block;width:16px;border-top:1px dashed var(--mut);vertical-align:middle"></span> 内部流動性（近い2本ずつ）</label><label class="ly"><input type="checkbox" data-ly="vwap"><span style="display:inline-block;width:16px;border-top:2px solid var(--acc);vertical-align:middle;margin-right:3px"></span>VWAP</label><label class="ly"><input type="checkbox" data-ly="sig">サインの印</label><label class="ly"><input type="checkbox" data-ly="poc"><span style="display:inline-block;width:16px;border-top:2px dashed #d4a700;vertical-align:middle;margin-right:3px"></span>POC（近い2本ずつ）</label><label class="ly"><input type="checkbox" data-ly="fvg"><span style="display:inline-block;width:16px;height:8px;border:1.5px solid var(--warn);vertical-align:middle;margin-right:3px"></span>FVG</label></div>
 <div class="chart"><svg id="svg" role="img"></svg><div class="tip" id="tip"></div></div>
 <div id="tinfo" style="padding:8px 16px 0;font-size:13px"></div><div class="note" id="note"></div></dialog>
 <script>
@@ -117,6 +116,8 @@ function table(el,heads,rows,empty){
     rows.map(r=>'<tr>'+r.map(c=>`<td>${c}</td>`).join('')+'</tr>').join('')+'</tbody></table>';
 }
 let halted=false,state=null,cur=null,formLoaded=false;let curDay=null,curTrade=null,curTf=0,zN=null,zEnd=0,lastData=null,geom=null;const dayOf=t=>new Date(t).toLocaleDateString('sv-SE',{timeZone:'Asia/Tokyo'});const closing=new Set();
+const LY={zone:true,liq:true,vwap:true,sig:true,poc:false,fvg:false};try{Object.assign(LY,JSON.parse(localStorage.getItem('layers')||'{}'))}catch(e){}
+document.querySelectorAll('[data-ly]').forEach(c=>{c.checked=!!LY[c.dataset.ly];c.onchange=()=>{LY[c.dataset.ly]=c.checked;try{localStorage.setItem('layers',JSON.stringify(LY))}catch(e){}if(lastData)draw(lastData)}});
 const FIELDS=['stop_mode','stop_value','trail_mode','trail_value','size_mode','per_trade_pct','total_pct','per_trade_cap','total_cap','daily_max_loss','max_hold_min','quiet_open_min','min_price','min_range_pct','tweezer_trade','dip_trade','vwap_rule','touch_zone','min_drop_pct','mkt_fut_drop','mkt_topix_drop','mkt_breadth','notify_on'];
 function vdiff(price,vwap){if(price==null||!vwap)return '<span class="mut">-</span>';const d=(price-vwap)/vwap*100;return `<span class="${d>0?'pos':d<0?'neg':''}">${d>0?'+':''}${n(d,2)}%</span>`}
 function vcell(price,vwap){return vwap?`${n(vwap,1)} <span style="font-size:12px">(${vdiff(price,vwap)})</span>`:'<span class="mut">-</span>'}
@@ -210,37 +211,40 @@ function draw(data){
   bars.forEach((b,i)=>{if(i%every===0)svg.appendChild(el('text',{x:Math.max(x(i),L+16),y:H-8,'text-anchor':'middle',fill:'var(--mut)','font-size':11},tl(b.t)))});
   // 1時間足は日をまたぐので、日の変わり目に縦線を引く
   if(multi)bars.forEach((b,i)=>{if(i&&dayOf(b.t)!==dayOf(bars[i-1].t))svg.appendChild(el('line',{x1:x(i)-bw/2,x2:x(i)-bw/2,y1:T,y2:H-26,stroke:'var(--line)','stroke-width':1,'stroke-dasharray':'2 3'}))});
-  // 直近の上昇の範囲・割高/割安ゾーン・出来高の分布・FVG（ローソク足の下に描く）
-  const st=data.structure;
-  if(st){const ix=t=>bars.findIndex(b=>b.t===t),i0=ix(st.start),i1=ix(st.end);
-    if(i0>=0&&i1>i0){const xl=x(i0)-bw/2,xr=x(i1)+bw/2,yt=y(st.high),yb=y(st.low),ym=y(st.mid),right=W-R;
-      svg.appendChild(el('rect',{x:xl,y:yt,width:xr-xl,height:yb-yt,fill:'var(--acc)',opacity:.07}));
-      const pmax=Math.max(...st.profile.map(q=>q.vol),1),pw=Math.max(40,(xr-xl)*0.4),ph=Math.max(2,(yb-yt)/Math.max(st.profile.length,1)-1);
-      for(const q of st.profile){if(q.vol>0)svg.appendChild(el('rect',{x:xl+2,y:y(q.price)-ph/2,width:Math.max(1,q.vol/pmax*pw),height:ph,fill:'var(--warn)',opacity:.75}))}
-      // 割安ゾーンのFVGだけ（多いと読めないので新しい3つまで）
-      for(const f of st.fvgs.filter(f=>f.discount).slice(-3)){const fi=ix(f.t);if(fi<1)continue;const bi=f.broken?ix(f.broken):-1,fx=x(fi-1)-bw/2,fr=bi>=0?x(bi)+bw/2:right;
-        svg.appendChild(el('rect',{x:fx,y:y(f.top),width:Math.max(2,fr-fx),height:Math.max(2,y(f.bottom)-y(f.top)),fill:'var(--warn)','fill-opacity':f.discount&&!f.broken?.18:.05,stroke:'var(--warn)','stroke-width':f.discount?1.5:1,'stroke-opacity':f.discount&&!f.broken?1:.45,'stroke-dasharray':f.broken?'4 3':'none'}));
-        if(f.discount)svg.appendChild(el('text',{x:Math.min(fr,right)-4,y:y(f.top)-3,'text-anchor':'end',fill:'var(--warn)','font-size':11},f.broken?'FVG（割れ）':'FVG'))}
-      svg.appendChild(el('rect',{x:xl,y:yt,width:xr-xl,height:yb-yt,fill:'none',stroke:'var(--up)','stroke-width':2}));
-      svg.appendChild(el('line',{x1:xl,x2:xr,y1:ym,y2:ym,stroke:'var(--up)','stroke-width':2}));
-      const zone=(txt,yy)=>{const t=el('text',{x:xl+pw*0.35+8,y:yy,fill:'var(--fg)','font-size':12,'font-weight':700,stroke:'var(--card)','stroke-width':4,'paint-order':'stroke'},txt);svg.appendChild(t)};
-      if(yb-yt>46){zone('割高ゾーン',(yt+ym)/2+4);zone('割安ゾーン',(ym+yb)/2+4)}
-      if(st.range_poc!=null&&st.range_poc>lo&&st.range_poc<hi){svg.appendChild(el('line',{x1:L,x2:right,y1:y(st.range_poc),y2:y(st.range_poc),stroke:'#d4a700','stroke-width':1.5}));
-        svg.appendChild(el('text',{x:L+4,y:y(st.range_poc)+14,fill:'var(--fg)','font-size':11,stroke:'var(--card)','stroke-width':4,'paint-order':'stroke'},'上昇前のレンジのPOC '+fmt(st.range_poc)))}}}
-  // 流動性（まだ抜かれていない高値・安値。その先に損切りがたまりやすい）。外部＝大きな波・当日高安、内部＝その内側の小さな波
+  // 割高・割安ゾーン（TradingViewのPremium/Discountのように、上半分を赤、下半分を緑で右端まで塗る）
+  const st=data.structure,right=W-R,PC='#e0525f',DC='#1fa38a',halo0={stroke:'var(--card)','stroke-width':3,'paint-order':'stroke'};
+  const ix=t=>bars.findIndex(b=>b.t===t);
+  if(st&&LY.zone){let i0=ix(st.start);if(i0<0&&Date.parse(st.start)<Date.parse(bars[0].t))i0=0;
+    if(i0>=0){const xl=x(i0)-bw/2,yt=y(Math.min(st.high,hi)),yb=y(Math.max(st.low,lo)),ym=y(st.mid);
+      if(st.mid<hi&&st.mid>lo){svg.appendChild(el('rect',{x:xl,y:yt,width:right-xl,height:Math.max(0,ym-yt),fill:PC,opacity:.10}));
+        svg.appendChild(el('rect',{x:xl,y:ym,width:right-xl,height:Math.max(0,yb-ym),fill:DC,opacity:.10}));
+        svg.appendChild(el('line',{x1:xl,x2:right,y1:ym,y2:ym,stroke:'var(--mut)','stroke-width':1,'stroke-dasharray':'6 4'}));
+        svg.appendChild(el('text',{x:right-4,y:ym-4,'text-anchor':'end',fill:'var(--mut)','font-size':11,...halo0},'真ん中 '+fmt(st.mid)));
+        if(st.high<hi)svg.appendChild(el('text',{x:(xl+right)/2,y:yt+14,'text-anchor':'middle',fill:PC,'font-size':12,'font-weight':700,...halo0},'割高ゾーン'));
+        if(st.low>lo)svg.appendChild(el('text',{x:(xl+right)/2,y:yb-5,'text-anchor':'middle',fill:DC,'font-size':12,'font-weight':700,...halo0},'割安ゾーン'))}
+      else svg.appendChild(el('text',{x:right-4,y:st.mid>=hi?T+12:y(lo)-6,'text-anchor':'end',fill:st.mid>=hi?DC:PC,'font-size':12,'font-weight':700,...halo0},st.mid>=hi?'画面全体が割安ゾーン（真ん中 '+fmt(st.mid)+'）':'画面全体が割高ゾーン（真ん中 '+fmt(st.mid)+'）'))}}
+  // FVG（割安ゾーンのもの。新しい3つまで）
+  if(st&&LY.fvg)for(const f of st.fvgs.filter(f=>f.discount).slice(-3)){const fi=ix(f.t);if(fi<1)continue;const bi=f.broken?ix(f.broken):-1,fx=x(fi-1)-bw/2,fr=bi>=0?x(bi)+bw/2:right;
+    svg.appendChild(el('rect',{x:fx,y:y(f.top),width:Math.max(2,fr-fx),height:Math.max(2,y(f.bottom)-y(f.top)),fill:'var(--warn)','fill-opacity':f.broken?.05:.18,stroke:'var(--warn)','stroke-width':1,'stroke-opacity':f.broken?.45:1,'stroke-dasharray':f.broken?'4 3':'none'}));
+    svg.appendChild(el('text',{x:Math.min(fr,right)-4,y:y(f.top)-3,'text-anchor':'end',fill:'var(--warn)','font-size':11,...halo0},f.broken?'FVG（割れ）':'FVG'))}
   // ラベルが重なるときは、左へずらして並べる（それでも重なるものは線だけにする）
-  const used=[],place=(px,py,anchor,col,bold,txt)=>{const wd=txt.length*12+8;for(let k=0;k<3;k++){const xx=anchor==='end'?px-k*(wd+10):px+k*(wd+10),a=anchor==='end'?xx-wd:xx,b=a+wd;
+  const used=[],place=(px,py,anchor,col,bold,txt)=>{const wd=txt.length*11+8;for(let k=0;k<3;k++){const xx=anchor==='end'?px-k*(wd+10):px+k*(wd+10),a=anchor==='end'?xx-wd:xx,b=a+wd;
       if(used.some(u=>Math.abs(u.y-py)<13&&a<u.b&&b>u.a))continue;used.push({y:py,a,b});
-      svg.appendChild(el('text',{x:xx,y:py,'text-anchor':anchor,fill:col,'font-size':bold?12:11,'font-weight':bold?700:400,stroke:'var(--card)','stroke-width':3,'paint-order':'stroke'},txt));return}};
-  const liq=[...(data.liquidity||[])].sort((a,b)=>(a.kind==='external'?0:1)-(b.kind==='external'?0:1));   // 外部のラベルを優先
-  for(const q of liq){const pi=bars.findIndex(b=>b.t===q.t);if(pi<0||q.level<=lo||q.level>=hi)continue;const ext=q.kind==='external',up=q.side==='high',py=y(q.level),th=ext?9:5,col=ext?'var(--up)':'var(--warn)',x0=x(pi)-bw/2;
-    svg.appendChild(el('rect',{x:x0,y:up?py-th:py,width:(W-R)-x0,height:th,fill:col,'fill-opacity':ext?.22:.12}));
-    svg.appendChild(el('line',{x1:x0,x2:W-R,y1:py,y2:py,stroke:col,'stroke-width':ext?2.5:1,'stroke-dasharray':ext?'none':'4 3'}));
-    place((W-R)-4,up?py-th-3:py+th+11,'end',col,ext,(ext?'外部流動性':'内部流動性')+(up?'（上）':q.breakout?'（下・ブレイクアウトの起点）':'（下）')+' '+fmt(q.level))}
-  // 過去の日のPOC（その日、出来高が一番多かった価格）。チャートはPOCからPOCへ動く、という見方の目安
-  for(const q of (data.pocs||[])){if(q.level<=lo||q.level>=hi)continue;const md2=q.day.slice(5).replace('-','/');
-    svg.appendChild(el('line',{x1:L,x2:W-R,y1:y(q.level),y2:y(q.level),stroke:'#d4a700','stroke-width':q.today?1:1.8,'stroke-dasharray':q.today?'2 4':'12 4'}));
-    place(L+4,y(q.level)+13,'start','#b08900',false,(q.today?'当日のPOC ':'POC（'+md2+'） ')+fmt(q.level))}
+      svg.appendChild(el('text',{x:xx,y:py,'text-anchor':anchor,fill:col,'font-size':11,'font-weight':bold?700:400,...halo0},txt));return}};
+  // 流動性：外部は実線、内部は細い点線。内部は今の値段に近い上下2本ずつだけ
+  const px0=bars[bars.length-1].c;
+  if(LY.liq){const lq=(data.liquidity||[]).filter(q=>q.level>lo&&q.level<hi&&ix(q.t)>=0),ext=lq.filter(q=>q.kind==='external');
+    const near=sd=>lq.filter(q=>q.kind!=='external'&&q.side===sd).sort((a,b)=>Math.abs(a.level-px0)-Math.abs(b.level-px0)).slice(0,2);
+    for(const q of [...ext,...near('high'),...near('low')]){const e=q.kind==='external',up=q.side==='high',py=y(q.level),col=e?(up?PC:DC):'var(--mut)',x0=x(ix(q.t))-bw/2;
+      svg.appendChild(el('line',{x1:x0,x2:right,y1:py,y2:py,stroke:col,'stroke-width':e?2:1,'stroke-dasharray':e?'none':'3 3',opacity:e?.9:.8}));
+      place(right-4,up?py-4:py+12,'end',col,e,(e?'外部':'内部')+(q.breakout?'・起点 ':' ')+fmt(q.level))}}
+  // POC：今の値段に近い上下2本ずつと当日分、上昇前のレンジのPOC
+  if(LY.poc){const pc=(data.pocs||[]).filter(q=>q.level>lo&&q.level<hi),old=pc.filter(q=>!q.today);
+    const pk=sd=>old.filter(q=>sd?q.level>px0:q.level<=px0).sort((a,b)=>Math.abs(a.level-px0)-Math.abs(b.level-px0)).slice(0,2);
+    for(const q of [...pc.filter(q=>q.today),...pk(true),...pk(false)]){svg.appendChild(el('line',{x1:L,x2:right,y1:y(q.level),y2:y(q.level),stroke:'#d4a700','stroke-width':1,'stroke-dasharray':q.today?'2 4':'8 4'}));
+      place(L+4,y(q.level)-4,'start','#b08900',false,(q.today?'当日POC ':'POC '+q.day.slice(5).replace('-','/')+' ')+fmt(q.level))}
+    if(st&&st.range_poc!=null&&st.range_poc>lo&&st.range_poc<hi){svg.appendChild(el('line',{x1:L,x2:right,y1:y(st.range_poc),y2:y(st.range_poc),stroke:'#d4a700','stroke-width':1}));
+      place(L+4,y(st.range_poc)+13,'start','#b08900',false,'上昇前のレンジのPOC '+fmt(st.range_poc))}}
   const w=Math.max(1,Math.min(14,bw*0.7));
   // 出来高（株価とは別の枠。縦軸は共有しない）
   const vTop=H-26-VH,vBot=H-26,vraw=Math.max(...bars.map(b=>b.v),1),vs=bars.map(b=>b.v).sort((a,b)=>a-b),v98=vs[Math.floor((vs.length-1)*0.98)]||vraw,vmax=vraw>v98*3?v98*1.3:vraw,vy=v=>vBot-(Math.min(v,vmax)/vmax)*VH;   // 引けなどの飛び抜けた出来高に合わせると他が見えなくなるので、上限を決める
@@ -256,11 +260,11 @@ function draw(data){
     const top=y(Math.max(b.o,b.c)),h=Math.max(1,y(Math.min(b.o,b.c))-top);
     g.appendChild(el('rect',{x:x(i)-w/2,y:top,width:w,height:h,fill:col}));svg.appendChild(g)});
   let vd='',pen=false;bars.forEach((b,i)=>{if(!b.vwap){pen=false;return}vd+=(pen?'L':'M')+x(i)+','+y(b.vwap);pen=true});
-  if(vd)svg.appendChild(el('path',{d:vd,fill:'none',stroke:'var(--acc)','stroke-width':2}));
+  if(vd&&LY.vwap)svg.appendChild(el('path',{d:vd,fill:'none',stroke:'var(--acc)','stroke-width':2}));
   const ms=(data.minutes||5)*60000;
-  for(const m of marks){const mt=Date.parse(m.time);let i=bars.findIndex(b=>Date.parse(b.t)+ms===mt);if(i<0)i=bars.findIndex(b=>mt>=Date.parse(b.t)&&mt<Date.parse(b.t)+ms);if(i<0&&bars.length&&mt>=Date.parse(bars[bars.length-1].t)+ms)i=bars.length-1;if(i<0)continue;
+  for(const m of (LY.sig?marks:[])){const mt=Date.parse(m.time);let i=bars.findIndex(b=>Date.parse(b.t)+ms===mt);if(i<0)i=bars.findIndex(b=>mt>=Date.parse(b.t)&&mt<Date.parse(b.t)+ms);if(i<0&&bars.length&&mt>=Date.parse(bars[bars.length-1].t)+ms)i=bars.length-1;if(i<0)continue;
     const py=y(m.pattern_low);
-    svg.appendChild(el('line',{x1:x(i)-bw,x2:W-R,y1:py,y2:py,stroke:'var(--fg)','stroke-width':1,'stroke-dasharray':'4 3',opacity:.6}));
+    svg.appendChild(el('line',{x1:x(i)-bw,x2:Math.min(W-R,x(i)+bw*6),y1:py,y2:py,stroke:'var(--fg)','stroke-width':1,'stroke-dasharray':'4 3',opacity:.6}));
     svg.appendChild(el('path',{d:`M${x(i)},${py+6} l6,10 h-12 z`,fill:'var(--fg)'}));
     const right=x(i)+140>W-R;place(x(i)+(right?-10:10),py+17,right?'end':'start','var(--fg)',false,`${m.strategy} ${fmt(m.pattern_low)}`)}
   const bi=t=>{const v=Date.parse(t);return bars.findIndex(b=>v>=Date.parse(b.t)&&v<Date.parse(b.t)+ms)};
