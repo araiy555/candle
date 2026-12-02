@@ -200,7 +200,7 @@ def test_dipbt_replays_past_bars_through_the_real_engine(tmp_path, monkeypatch, 
     monkeypatch.setattr("time.sleep", lambda s: None)
     assert dipcheck.dip_backtest(cfg) == 0
     out = capsys.readouterr().out
-    assert "今のルール" in out and "1日・1銘柄" in out and "地合いの判定なし" in out
+    assert "今のルール" in out and "1日・1銘柄" in out and "地合いの判定なし" in out and "A＋B" in out
     assert "5803 買 1,022.5" in out and "利確 1,050.5" in out           # 買いは0.05%のすべり込み
     # 日経平均が始値から1%下げている日は、地合いの判定で買わない
     (tmp_path / "yahoo_fetched.json").unlink()

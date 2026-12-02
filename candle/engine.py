@@ -85,6 +85,7 @@ class PaperEngine:
         self._hourly_ext: dict[str, tuple] = {}
         self._frames: dict[str, tuple] = {}
         self.open_active: list[dict] = []                  # 目標・損切りのどちらに先に届くかを見ている検知
+        self.dip_params = discount.DipParams()
         self.dip_on = True        # 通知をオフにしていても、自動売買に使うので、いつも判定する
         self.targets: dict = {}
         self._dip_done: set = set()
@@ -762,7 +763,7 @@ class PaperEngine:
         """足の確定ごとに、割安ゾーンの押し目から戻し始めたかを判定して通知・記録する（売買はしない）。"""
         if not self.dip_on:
             return
-        sig = discount.detect(list(history)[-330:])
+        sig = discount.detect(list(history)[-330:], self.dip_params)
         if sig is None:
             return
         key = (bar.symbol, sig.metrics["leg_time"])           # 同じ上昇については1回だけ

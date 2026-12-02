@@ -297,7 +297,7 @@ def fetch_index(store, now: int) -> int:
 # --- 毛抜き底：実際のプログラム（テストモード）に、過去の足を1本ずつ流して確かめる -------------------------
 
 def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "tweezer",
-                  index: dict | None = None) -> list:
+                  index: dict | None = None, dip_params=None) -> list:
     """保存した足を、時刻順に、テストモードのエンジンへ流す。設定画面の内容で売買した結果（取引の一覧）を返す。
 
     足の中の値動きは「始値→（陽線なら安値→高値、陰線なら高値→安値）→終値」の順とみなす。
@@ -323,6 +323,8 @@ def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "twee
     # 速さのため、売買に関係しない判定と画面用の集計は止める
     eng.build_snapshot = lambda now: {}
     eng.sweep_on, eng.fvg_kinds, eng.va_on, eng.dip_on, eng.walls, eng.opening = False, set(), False, dip, None, None
+    if dip_params is not None:
+        eng.dip_params = dip_params
     if index:
         eng.market.set_sources({INDEX: "fut"}, {"fut": "日経平均"}, {})
     by_day: dict = defaultdict(list)
@@ -440,12 +442,17 @@ def dip_backtest(cfg, symbols: list[str] | None = None) -> int:
           f"VWAPの条件 {settings.vwap_rule}、値幅の下限 {settings.min_range_pct:g}%、"
           f"地合い：日経平均が始値から{settings.mkt_day_drop:g}%以上下げている間は買わない"
           f"{'' if index else '（日経平均の足が無いので、この判定は無し）'}。買いは0.05%のすべり込み、手数料は含まない）")
-    for name, opt in (("今のルール", dict(index=index)),
-                      ("地合いの判定なし", dict(index=None)),
-                      ("今のルール＋1時間足が下降なら見送る", dict(index=index, htf=True))):
-        trades = replay_engine(days, settings, strategy="dip", **opt)
+    from .discount import DipParams
+    wide = DipParams(stop_buffer=0.003)
+    for name, opt, st in (("今のルール", dict(index=index), settings),
+                          ("地合いの判定なし", dict(index=None), settings),
+                          ("今のルール＋1時間足が下降なら見送る", dict(index=index, htf=True), settings),
+                          ("A：VWAPの条件なし", dict(index=index), _replace(settings, vwap_rule="off")),
+                          ("B：損切りを押しの安値の0.3%下に", dict(index=index, dip_params=wide), settings),
+                          ("A＋B", dict(index=index, dip_params=wide), _replace(settings, vwap_rule="off"))):
+        trades = replay_engine(days, st, strategy="dip", **opt)
         print(f"  {name:<18} {_trade_summary(trades)}")
-        if name == "今のルール" and trades:
+        if name in ("今のルール", "A＋B") and trades:
             by = defaultdict(int)
             for t in trades:
                 by[t.exit_reason] += 1
