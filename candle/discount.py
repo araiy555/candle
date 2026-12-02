@@ -6,6 +6,7 @@
   4. 上昇を確認：押しの途中の最後の戻り高値を、終値で上に抜けた
   5. 上昇の起点（いちばん下）は割っていない
   6. 14:30 より前
+  7. 買う値段がまだ割安ゾーンの中（真ん中より下）で、リスクリワードが1:2以上
 
 損切りは押しの安値の少し下、利確は上昇の高値（上の流動性）。リスクリワードも出す。
 しきい値は初期値で、検証はこれから。
@@ -27,6 +28,7 @@ class DipParams:
     touch_tol: float = 0.0005    # 「タッチした」とみなす余裕（価格比）
     last_entry: str = "14:30"    # これより後は買わない（引けまでに目標まで届く時間がない）
     stop_buffer: float = 0.0005  # 損切りは、押しの安値のさらにこの割合だけ下（流動性の真下に置かない）
+    min_rr: float = 2.0          # リスクリワード（利確までの値幅÷損切りまでの値幅）がこれ未満なら買わない
 
 
 @dataclass
@@ -96,14 +98,18 @@ def detect(bars: Sequence[Bar], p: DipParams | None = None) -> DipSignal | None:
         return None
     what = (f"内部流動性 {max(pool):,.1f}" if pool else "") + ("・" if pool and fvgs else "") + \
            (f"FVG {fvgs[-1][0]:,.1f}〜{fvgs[-1][1]:,.1f}" if fvgs else "")
+    if cur.close > mid:
+        return None                                   # 戻りすぎて、買う値段が割高ゾーン（真ん中より上）になった
     stop = dip * (1 - p.stop_buffer)
     risk = cur.close - stop
     if risk <= 0:
         return None
     rr = (high - cur.close) / risk
+    if rr < p.min_rr:
+        return None                                   # 利確までの値幅が、損切りまでの値幅の2倍に足りない
     note = (f"上昇 {low:,.1f}→{high:,.1f} の割安ゾーン（{mid:,.1f}以下）まで押して、{what} にタッチ。"
             f"押しの安値 {dip:,.1f} から上げて、戻り高値 {confirm:,.1f} を抜けた。買い {cur.close:,.1f}／損切り {stop:,.1f}／利確 {high:,.1f}"
-            f"（リスクリワード 1:{rr:.1f}{'' if rr >= 2 else '※2未満'}）")
+            f"（リスクリワード 1:{rr:.1f}）")
     conditions = [
         dict(key="leg", label="その日の上昇", ok=True,
              text=f"{bars[il].start:%H:%M} の {low:,.1f}円から {bars[ih].start:%H:%M} の {high:,.1f}円まで。真ん中は {mid:,.1f}円。"),
@@ -112,6 +118,8 @@ def detect(bars: Sequence[Bar], p: DipParams | None = None) -> DipSignal | None:
         dict(key="touch", label="内部流動性かFVGにタッチ", ok=True, text=f"{what} にタッチした。"),
         dict(key="turn", label="上昇を確認", ok=True,
              text=f"終値 {cur.close:,.1f}円が、押しの途中の戻り高値 {confirm:,.1f}円を上に抜けた。"),
+        dict(key="in_zone", label="買う値段が割安ゾーンの中", ok=True,
+             text=f"買う値段 {cur.close:,.1f}円は、真ん中の {mid:,.1f}円より下。"),
         dict(key="rr", label="リスクリワード1:2以上", ok=rr >= 2,
              text=f"損切りまで {risk:,.1f}円、利確（上昇の高値）まで {high - cur.close:,.1f}円。1:{rr:.1f}。"),
     ]

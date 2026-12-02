@@ -10,33 +10,43 @@ def bars(rows, start=(9, 30)):
     return out
 
 
-# 1,000 から 1,040 まで上昇（途中 1,016 に押し安値＝内部流動性）。その後 1,040 → 1,014 まで押す（割安ゾーン）
-UP = ([(1000, 1001, 999, 1000)] * 3 + [(1000, 1006, 1000, 1005), (1005, 1012, 1004, 1011), (1011, 1020, 1010, 1019),
+# 1,000 から 1,050 まで上昇（途中 1,016 に押し安値＝内部流動性）。真ん中は 1,025。その後 1,010 まで押す（割安ゾーン）
+UP = ([(1000, 1001, 999, 1000)] * 3 + [(1000, 1006, 1000, 1005), (1005, 1012, 1006, 1011), (1011, 1020, 1010, 1019),
       (1019, 1020, 1016, 1017), (1017, 1018, 1016, 1017), (1017, 1026, 1017, 1025), (1025, 1033, 1024, 1032),
-      (1032, 1040, 1031, 1039)])
-DOWN = [(1039, 1039, 1030, 1031), (1031, 1032, 1022, 1023), (1023, 1027, 1021, 1026),   # 1,027 が押しの途中の戻り高値
-        (1026, 1026, 1017, 1018), (1018, 1019, 1014, 1015)]
-BOUNCE = [(1015, 1021, 1015, 1020)]                     # 戻し始めたが、まだ戻り高値 1,027 は抜けていない
-CONFIRM = [(1020, 1029, 1019, 1028)]                    # 戻り高値 1,027 を終値で上に抜けた → 上昇を確認
+      (1032, 1040, 1031, 1039), (1039, 1050, 1038, 1049)])
+DOWN = [(1049, 1049, 1030, 1031), (1031, 1032, 1018, 1019), (1019, 1021, 1017, 1020),   # 1,021 が押しの途中の戻り高値
+        (1020, 1020, 1012, 1013), (1013, 1014, 1010, 1011)]
+BOUNCE = [(1011, 1016, 1011, 1015)]                     # 戻し始めたが、まだ戻り高値 1,021 は抜けていない
+CONFIRM = [(1015, 1023, 1014, 1022)]                    # 戻り高値 1,021 を終値で上に抜けた（まだ割安ゾーンの中）
+AFTER = [(1022, 1035, 1021, 1034), (1034, 1051, 1033, 1050)]   # その後、上昇の高値 1,050 に届く
 
 
 def test_buy_after_drop_into_discount_and_confirmation_of_the_rise():
     assert discount.detect(bars(UP + DOWN + BOUNCE)) is None                # まだ確認できていない
     sig = discount.detect(bars(UP + DOWN + BOUNCE + CONFIRM))
     m = sig.metrics
-    assert (m["leg_low"], m["leg_high"], m["mid"]) == (1000, 1040, 1020)
-    assert (sig.price, m["dip"], m["confirm"], sig.target, m["pool"]) == (1028, 1014, 1027, 1040, 1016)
-    assert sig.low == round(1014 * 0.9995, 4)                                # 損切りは押しの安値の少し下
-    assert m["rr"] == round(12 / (1028 - 1014 * 0.9995), 2)
-    assert "割安ゾーン（1,020.0以下）" in sig.note and "戻り高値 1,027.0 を抜けた" in sig.note
+    assert (m["leg_low"], m["leg_high"], m["mid"]) == (1000, 1050, 1025)
+    assert (sig.price, m["dip"], m["confirm"], sig.target, m["pool"]) == (1022, 1010, 1021, 1050, 1016)
+    assert sig.low == round(1010 * 0.9995, 4)                                # 損切りは押しの安値の少し下
+    assert m["rr"] == round(28 / (1022 - 1010 * 0.9995), 2) and m["rr"] >= 2
+    assert "割安ゾーン（1,025.0以下）" in sig.note and "戻り高値 1,021.0 を抜けた" in sig.note
+
+
+def test_no_buy_when_the_price_is_back_in_the_premium_zone_or_rr_is_short():
+    high = [(1015, 1030, 1014, 1029)]                                        # 確認した時には、真ん中 1,025 より上
+    assert discount.detect(bars(UP + DOWN + BOUNCE + high)) is None
+    shallow_leg = UP[:-1]                                                    # 上昇が 1,040 まで（真ん中 1,020）
+    low_rr = [(1039, 1039, 1030, 1031), (1031, 1032, 1018, 1019), (1019, 1021, 1017, 1020),
+              (1020, 1020, 1012, 1013), (1013, 1014, 1006, 1007), (1007, 1013, 1007, 1012), (1012, 1019, 1011, 1018)]
+    assert discount.detect(bars(shallow_leg + low_rr)) is None              # 利確 1,040 まで 22円、損切りまで 12.5円 → 1:1.8
 
 
 def test_no_signal_cases():
-    shallow = DOWN[:3] + [(1026, 1026, 1022, 1023), (1023, 1030, 1023, 1029)]
+    shallow = [(1049, 1049, 1030, 1031), (1031, 1032, 1027, 1028), (1028, 1036, 1028, 1035)]
     assert discount.detect(bars(UP + shallow)) is None                       # 割高ゾーンで止まった（真ん中まで来ていない）
-    broke = DOWN + [(1015, 1016, 997, 998), (998, 1004, 998, 1003), (1003, 1030, 1003, 1029)]
+    broke = DOWN + [(1011, 1012, 997, 998), (998, 1004, 998, 1003), (1003, 1023, 1003, 1022)]
     assert discount.detect(bars(UP + broke)) is None                         # 上昇の起点を割った
-    later = UP + DOWN + BOUNCE + CONFIRM + [(1028, 1032, 1027, 1031)]
+    later = UP + DOWN + BOUNCE + CONFIRM + [(1022, 1024, 1021, 1023)]
     assert discount.detect(bars(later)) is None                              # 2本目では出さない（確認済み）
     assert discount.detect(bars(UP + DOWN + BOUNCE + CONFIRM, start=(14, 15))) is None   # 14:30 より後は買わない
 
@@ -51,11 +61,11 @@ def test_engine_notifies_once_and_tracks_result(tmp_path):
     e = PaperEngine(store, RiskManager(RiskLimits()), enabled={"tweezer_bottom"}, trade_enabled=False,
                     notify=lambda *a: sent.append(a), notify_ids={"dip_buy"})
     e.update_settings({"min_range_pct": 0})
-    seq = bars(UP + DOWN + BOUNCE + CONFIRM + [(1028, 1032, 1027, 1031)])
+    seq = bars(UP + DOWN + BOUNCE + CONFIRM + [(1022, 1024, 1021, 1023)])
     for b in seq:
         e.on_bar(b)
-    assert [a[0] for a in sent] == ["割安ゾーンの押し目  5803"] and "利確 1,040.0" in sent[0][1]
-    e.prices["5803"] = 1041
+    assert [a[0] for a in sent] == ["割安ゾーンの押し目  5803"] and "利確 1,050.0" in sent[0][1]
+    e.prices["5803"] = 1051
     e.on_clock(seq[-1].end + timedelta(minutes=1))
     (ev,) = squeeze_web.list_events(tmp_path / "c.sqlite", kind="dip")["events"]
     assert ev["metrics"]["outcome"] == "target" and e.open == []
@@ -73,20 +83,20 @@ def test_test_mode_buys_and_takes_profit_at_the_leg_high():
     seq = bars(UP + DOWN + BOUNCE + CONFIRM)
     for b in seq:
         e.on_bar(b)
-    e.on_price("5803", 1028, seq[-1].end + timedelta(seconds=1))             # 次に届いた株価で買う
+    e.on_price("5803", 1022, seq[-1].end + timedelta(seconds=1))             # 次に届いた株価で買う
     (t,) = e.open
     assert (t.strategy_id, t.entry_price, t.initial_stop, t.take_profit, t.trail_mode) == \
-        ("dip_buy", 1028, round(1014 * 0.9995, 4), 1040, "none")
-    e.on_price("5803", 1035, seq[-1].end + timedelta(minutes=1))
+        ("dip_buy", 1022, round(1010 * 0.9995, 4), 1050, "none")
+    e.on_price("5803", 1040, seq[-1].end + timedelta(minutes=1))
     assert e.open
-    e.on_price("5803", 1040, seq[-1].end + timedelta(minutes=2))
+    e.on_price("5803", 1050, seq[-1].end + timedelta(minutes=2))
     (done,) = e.store.load_trades("paper")
-    assert (done.exit_reason, done.exit_price, done.pnl()) == ("利確", 1040, 12 * done.qty)
+    assert (done.exit_reason, done.exit_price, done.pnl()) == ("利確", 1050, 28 * done.qty)
     e2 = PaperEngine(Store(":memory:"), rm, enabled={"tweezer_bottom"}, slippage=0.0, notify=lambda *a: None)
     e2.update_settings({"min_range_pct": 0, "vwap_rule": "off", "dip_trade": "off"})
     for b in seq:
         e2.on_bar(b)
-    e2.on_price("5803", 1028, seq[-1].end + timedelta(seconds=1))
+    e2.on_price("5803", 1022, seq[-1].end + timedelta(seconds=1))
     assert e2.open == []                                                     # 「しない」にすれば買わない
 
 
@@ -100,9 +110,9 @@ def test_result_is_filled_from_saved_bars_after_restart(tmp_path):
     e = PaperEngine(store, RiskManager(RiskLimits()), enabled={"tweezer_bottom"}, trade_enabled=False,
                     notify=lambda *a: None, notify_ids={"dip_buy"})
     e.update_settings({"min_range_pct": 0})
-    seq = bars(UP + DOWN + BOUNCE + CONFIRM + [(1028, 1035, 1027, 1034), (1034, 1041, 1033, 1040)])
+    seq = bars(UP + DOWN + BOUNCE + CONFIRM + AFTER)
     store.save_bars(seq)
-    for b in seq[:18]:
+    for b in seq[:19]:
         e.on_bar(b)                                                     # 合図が出たところで止まった（起動し直し）
     db = tmp_path / "c.sqlite"
     assert squeeze_web.list_events(db, kind="dip")["events"][0]["metrics"]["outcome"] is None
@@ -110,7 +120,7 @@ def test_result_is_filled_from_saved_bars_after_restart(tmp_path):
                      notify=lambda *a: None, notify_ids={"dip_buy"})
     e2.load_history(["5803"], 1, today=date(2026, 11, 25))
     m = squeeze_web.list_events(db, kind="dip")["events"][0]["metrics"]
-    assert (m["outcome"], m["result_price"], m["from_saved_bars"]) == ("target", 1040, True)
+    assert (m["outcome"], m["result_price"], m["from_saved_bars"]) == ("target", 1050, True)
 
 
 def test_dipcheck_simulates_the_rule_on_saved_bars(tmp_path, capsys):
@@ -119,14 +129,14 @@ def test_dipcheck_simulates_the_rule_on_saved_bars(tmp_path, capsys):
     from candle.store import Store
     cfg = Config(data_dir=tmp_path, bar_minutes=1)
     store = Store(cfg.db_path)
-    store.save_bars(bars(UP + DOWN + BOUNCE + CONFIRM + [(1028, 1035, 1027, 1034), (1034, 1041, 1033, 1040)]))
+    store.save_bars(bars(UP + DOWN + BOUNCE + CONFIRM + AFTER))
     store.conn.commit()
     t = dipcheck.simulate(store.load_bars("5803", 1))
-    assert len(t) == 1 and (t[0]["entry"], t[0]["result"], t[0]["exit"], t[0]["qty"]) == (1028, "利確", 1040, 400)
-    assert t[0]["pnl"] == 4800
+    assert len(t) == 1 and (t[0]["entry"], t[0]["result"], t[0]["exit"], t[0]["qty"]) == (1022, "利確", 1050, 400)
+    assert t[0]["pnl"] == 11200
     assert dipcheck.run(cfg, "5803", "20261124") == 0
     out = capsys.readouterr().out
-    assert "買い 1,028.0 ×400株" in out and "合計 +4,800円" in out
+    assert "買い 1,022.0 ×400株" in out and "合計 +11,200円" in out
 
 
 def test_dipbt_fetches_past_bars_and_compares_variants(tmp_path, monkeypatch, capsys):
@@ -136,7 +146,7 @@ def test_dipbt_fetches_past_bars_and_compares_variants(tmp_path, monkeypatch, ca
     from candle.store import Store
     cfg = Config(data_dir=tmp_path, bar_minutes=1)
     Store(cfg.db_path).save_watchlist("2026-11-24", [dict(rank=1, symbol="5803", name="フジクラ")])
-    day = bars(UP + DOWN + BOUNCE + CONFIRM + [(1028, 1035, 1027, 1034), (1034, 1041, 1033, 1040)])
+    day = bars(UP + DOWN + BOUNCE + CONFIRM + AFTER)
 
     class R:
         status_code = 200
@@ -157,4 +167,4 @@ def test_dipbt_fetches_past_bars_and_compares_variants(tmp_path, monkeypatch, ca
     assert dipcheck.fetch_and_compare(cfg) == 0
     out = capsys.readouterr().out
     assert "1分足（約1か月）：1日・1銘柄" in out and "今のルール" in out and "利確をすぐ上の流動性に" in out
-    assert "1回  勝率 100%  合計     +4,800円" in out
+    assert "1回  勝率 100%  合計    +11,200円" in out
