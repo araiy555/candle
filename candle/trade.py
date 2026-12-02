@@ -88,9 +88,11 @@ class Trade:
         self.high = max(self.high, price)
         new_stop = None
         if self.trail_mode == "r_step":
-            n = int((self.high - self.entry_price) // self.risk) if self.risk > 0 else 0
-            if n >= 1:
-                new_stop = self.entry_price + (n - 1) * self.risk
+            # trail_value が1以上なら、建値へ上げるのを +trail_value R まで待つ（例 1.5 → +1.5Rで建値、+2.5Rで+1R…）
+            s = self._r_start()
+            x = (self.high - self.entry_price) / self.risk if self.risk > 0 else 0.0
+            if x >= s - 1e-9:
+                new_stop = self.entry_price + int(x - s + 1e-9) * self.risk
         elif self.trail_mode == "percent" and self.trail_value > 0:
             new_stop = self.high * (1 - self.trail_value / 100)
         elif self.trail_mode == "yen" and self.trail_value > 0:
@@ -104,8 +106,16 @@ class Trade:
         """次に損切りラインが上がる株価と、そのときの新しい損切りライン（R方式のみ）。"""
         if self.trail_mode != "r_step" or self.risk <= 0:
             return None
-        n = max(0, int((self.high - self.entry_price) // self.risk))
-        return self.entry_price + (n + 1) * self.risk, self.entry_price + n * self.risk
+        s = self._r_start()
+        x = (self.high - self.entry_price) / self.risk
+        if x < s - 1e-9:
+            return self.entry_price + s * self.risk, self.entry_price
+        n = int(x - s + 1e-9)
+        return self.entry_price + (s + n + 1) * self.risk, self.entry_price + (n + 1) * self.risk
+
+    def _r_start(self) -> float:
+        """R方式で、建値へ引き上げる利益（R）。trail_value が1未満（未設定）なら +1R。"""
+        return self.trail_value if self.trail_value >= 1 else 1.0
 
     def close(self, time: datetime, price: float, reason: str) -> None:
         self.exit_time, self.exit_price, self.exit_reason = time, price, reason

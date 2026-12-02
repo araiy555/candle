@@ -449,15 +449,27 @@ def dip_backtest(cfg, symbols: list[str] | None = None) -> int:
             ("今のルール（昼休み前の決済なし）", dict(index=index), _replace(new, lunch_exit="")),
             ("今のルール（1時間足の条件なし）", dict(index=index), _replace(new, htf_up=False)),
             ("今のルール（地合いの判定なし）", dict(index=None), new),
-            ("前のルール", dict(index=index), DipParams(stop_buffer=0.0005, htf_up=False, use_vwap=True, lunch_exit=""))]
+            ("前のルール", dict(index=index), DipParams(stop_buffer=0.0005, htf_up=False, use_vwap=True, lunch_exit="")),
+            ("1：午前だけ買う（11:30まで）", dict(index=index), _replace(new, last_entry="11:30")),
+            ("2：買値へ上げるのを+1.5Rで", dict(index=index), _replace(new, be_at=1.5)),
+            ("2：買値へ上げるのを+2Rで", dict(index=index), _replace(new, be_at=2.0)),
+            ("3：負けた銘柄はその日買わない", dict(index=index), _replace(new, no_retry=True)),
+            ("1＋2（+1.5R）＋3", dict(index=index), _replace(new, last_entry="11:30", be_at=1.5, no_retry=True)),
+            ("1＋2（+2R）＋3", dict(index=index), _replace(new, last_entry="11:30", be_at=2.0, no_retry=True))]
     results = {}
     for name, opt, dp in rows:
         trades = replay_engine(days, settings, strategy="dip", dip_params=dp, **opt)
         results[name] = trades
         print(f"  {name:<22} {_trade_summary(trades)}")
-    trades = results["今のルール"]
-    if trades:
-        print("\n  今のルールの取引：")
+        if name == "前のルール":
+            print("  --- ここから、今のルールに足したもの・変えたもの ---")
+    best = max((k for k in results if results[k] and k != "前のルール"),
+               key=lambda k: sum(t.pnl() for t in results[k]), default="今のルール")
+    for name in dict.fromkeys(["今のルール", best]):
+        trades = results[name]
+        if not trades:
+            continue
+        print(f"\n  「{name}」の取引：")
         by = defaultdict(int)
         for t in trades:
             by[t.exit_reason] += 1

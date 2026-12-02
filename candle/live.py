@@ -141,7 +141,7 @@ class LiveEngine(PaperEngine):
             return
         st = self.settings
         t = Trade(self.mode, strategy_id, symbol, sig_time, ts, price, qty, stop, stop, high=price,
-                  trail_mode=trail_mode, trail_value=st.trail_value, pattern_low=low,
+                  trail_mode=trail_mode, trail_value=self._trail_value(strategy_id, trail_mode), pattern_low=low,
                   state="entering", entry_order=order_id, range_pct=self.range_pct(symbol),
                   htf=self.htf(symbol), range_used=self.range_used(symbol), take_profit=target)
         self.store.save_trade(t)

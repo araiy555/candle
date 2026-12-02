@@ -86,6 +86,7 @@ class PaperEngine:
         self._frames: dict[str, tuple] = {}
         self.open_active: list[dict] = []                  # 目標・損切りのどちらに先に届くかを見ている検知
         self.dip_params = discount.DipParams()
+        self._dip_lost: set = set()      # 割安ゾーンの押し目で、その日に負けた銘柄（銘柄, 日付）
         self.dip_on = True        # 通知をオフにしていても、自動売買に使うので、いつも判定する
         self.targets: dict = {}
         self._dip_done: set = set()
@@ -789,7 +790,11 @@ class PaperEngine:
                 self._notify(f"{name}  {label}", f"{bar.end:%H:%M} {sig.note}", bar.symbol)
             if self.auto_chart and self.on_auto_chart:
                 self.on_auto_chart(bar.symbol)
-        if trade and self.dip_params.htf_up and self.hourly_trend(bar.symbol) != "up":
+        lost = (bar.symbol, bar.end.astimezone(JST).date()) in self._dip_lost
+        if trade and self.dip_params.no_retry and lost:
+            self._signal(self.mode, DIP_STRATEGY, bar.symbol, sig.time, sig.price, sig.low, "今日この銘柄で損切りになった",
+                         sig.note, self.vwap(bar.symbol))
+        elif trade and self.dip_params.htf_up and self.hourly_trend(bar.symbol) != "up":
             self._signal(self.mode, DIP_STRATEGY, bar.symbol, sig.time, sig.price, sig.low, "1時間足が上向きでない",
                          sig.note, self.vwap(bar.symbol))
         elif trade:
@@ -979,6 +984,12 @@ class PaperEngine:
             return low, target, "r_step"
         return st.initial_stop(entry, low), target, st.trail_mode
 
+    def _trail_value(self, strategy_id, trail_mode) -> float:
+        """取引に残すトレーリングの値。R方式では「買値へ上げる利益（R）」（割安ゾーンの押し目だけ設定あり）。"""
+        if strategy_id == DIP_STRATEGY:
+            return self.dip_params.be_at
+        return 0.0 if trail_mode == "r_step" else self.settings.trail_value
+
     def _enter(self, strategy_id, symbol, sig_time, low, price, ts) -> None:
         entry = price * (1 + self.slippage)
         st = self.settings
@@ -996,7 +1007,7 @@ class PaperEngine:
             log.info("見送り %s %s: %s", strategy_id, symbol, why)
             return
         t = Trade(self.mode, strategy_id, symbol, sig_time, ts, entry, qty, stop, stop, high=entry,
-                  trail_mode=trail_mode, trail_value=st.trail_value, pattern_low=low,
+                  trail_mode=trail_mode, trail_value=self._trail_value(strategy_id, trail_mode), pattern_low=low,
                   range_pct=self.range_pct(symbol), htf=self.htf(symbol), range_used=self.range_used(symbol),
                   take_profit=target)
         self.store.save_trade(t)
@@ -1037,6 +1048,8 @@ class PaperEngine:
 
     def _close(self, t: Trade, ts: datetime, price: float, reason: str) -> None:
         t.close(ts, price * (1 - self.slippage), reason)
+        if t.strategy_id == DIP_STRATEGY and t.pnl() < 0:
+            self._dip_lost.add((t.symbol, ts.astimezone(JST).date()))
         self.store.save_trade(t)
         self.open.remove(t)
         self.risk.on_close(t)

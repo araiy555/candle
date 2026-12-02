@@ -35,6 +35,8 @@ class DipParams:
     htf_up: bool = True          # 1時間足が上向きのときだけ買う
     use_vwap: bool = False       # VWAPより下でも買う（設定画面の「VWAPの条件」はこの手法には使わない）
     lunch_exit: str = "11:25"    # 前場の終わりに、利益が出ていない分は売る（昼休みをまたがない）。"" なら売らない
+    be_at: float = 1.0           # 損切りを買値へ上げる利益（R）。1.0 なら +1Rで買値、以後1Rごと
+    no_retry: bool = False       # その日に損切りになった銘柄は、もう買わない
 
 
 @dataclass

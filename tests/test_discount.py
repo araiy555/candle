@@ -294,3 +294,40 @@ def test_new_rules_need_a_rising_hourly_trend_ignore_vwap_and_exit_before_lunch(
     e.on_price("5803", 1030, seq[-1].end + timedelta(minutes=2))
     e.on_clock(seq[-1].end.replace(minute=25))
     assert len(e.open) == 1                                                  # 利益が出ている分は持ったまま
+
+
+def test_breakeven_can_wait_for_more_profit():
+    from datetime import datetime
+    from candle.trade import Trade
+    t0 = datetime(2026, 11, 24, 10, 0)
+    t = Trade("paper", "dip_buy", "5803", t0, t0, 1000, 100, 990, 990, high=1000, trail_mode="r_step", trail_value=1.5)
+    assert t.next_raise() == (1015, 1000)
+    t.trail(1012)
+    assert t.stop == 990                                   # +1.2R ではまだ上げない
+    t.trail(1015)
+    assert t.stop == 1000 and t.next_raise() == (1025, 1010)   # +1.5Rで買値、+2.5Rで+1R
+    t.trail(1025)
+    assert t.stop == 1010
+    old = Trade("paper", "x", "5803", t0, t0, 1000, 100, 990, 990, high=1000, trail_mode="r_step", trail_value=0.5)
+    old.trail(1010)
+    assert old.stop == 1000 and old.next_raise() == (1020, 1010)   # 1未満は今までどおり +1Rで買値
+
+
+def test_no_retry_after_a_loss_on_the_same_day():
+    from dataclasses import replace
+    from datetime import timedelta
+    from candle.engine import PaperEngine
+    from candle.risk import RiskLimits, RiskManager
+    from candle.store import Store
+    rm = RiskManager(RiskLimits())
+    rm.feed_ok = True
+    e = PaperEngine(Store(":memory:"), rm, enabled=set(), slippage=0.0, notify=lambda *a: None)
+    e.update_settings({"min_range_pct": 0, "vwap_rule": "off"})
+    e.dip_params = replace(OldParams(), no_retry=True)
+    seq = bars(UP + DOWN + BOUNCE + CONFIRM)
+    e._dip_lost.add(("5803", seq[0].start.date()))
+    for b in seq:
+        e.on_bar(b)
+    e.on_price("5803", 1022, seq[-1].end + timedelta(seconds=1))
+    assert e.open == []
+    assert any("今日この銘柄で損切りになった" in str(s.values()) for s in e.store.recent_signals("paper"))
