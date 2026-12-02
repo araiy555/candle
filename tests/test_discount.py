@@ -16,6 +16,9 @@ class OldParams(REAL_PARAMS):
     htf_up: bool = False
     use_vwap: bool = True
     lunch_exit: str = ""
+    last_entry: str = "14:30"
+    be_at: float = 1.0
+    no_retry: bool = False
 
 
 @pytest.fixture(autouse=True)
@@ -261,7 +264,9 @@ def test_new_rules_need_a_rising_hourly_trend_ignore_vwap_and_exit_before_lunch(
     from candle.engine import PaperEngine
     from candle.risk import RiskLimits, RiskManager
     from candle.store import Store
-    assert REAL_PARAMS().stop_buffer == 0.003 and REAL_PARAMS().htf_up and not REAL_PARAMS().use_vwap
+    real = REAL_PARAMS()
+    assert real.stop_buffer == 0.003 and real.htf_up and not real.use_vwap
+    assert (real.last_entry, real.be_at, real.no_retry) == ("11:30", 2.0, True)
     import math
     px = [900 + 5 * i + 20 * math.sin(i * math.pi / 3) for i in range(20)]   # 波を打ちながら上がる1時間足
     rising = make_bars([(round(a), round(max(a, b)) + 3, round(min(a, b)) - 3, round(b)) for a, b in zip(px, px[1:])],

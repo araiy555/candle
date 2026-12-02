@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 
 from .bars import JST
 from .engine import PaperEngine
-from .patterns import STRATEGY_BY_ID
+from .patterns import DIP_STRATEGY, STRATEGY_BY_ID
 from .trade import Trade, trigger_price
 
 log = logging.getLogger(__name__)
@@ -235,6 +235,8 @@ class LiveEngine(PaperEngine):
         self.store.save_trade(t)
         self.open.remove(t)
         self.risk.on_close(t)
+        if t.strategy_id == DIP_STRATEGY and t.pnl() < 0:
+            self._dip_lost.add((t.symbol, now.astimezone(JST).date()))
         self.warnings.pop(f"stop{t.id}", None)
         self._tell("決済", f"{self._label(t)} {reason} @{t.exit_price:,.1f} 損益 {t.pnl():+,.0f}円",
                    t.symbol)
