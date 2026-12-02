@@ -168,3 +168,47 @@ def test_dipbt_fetches_past_bars_and_compares_variants(tmp_path, monkeypatch, ca
     out = capsys.readouterr().out
     assert "1分足（約1か月）：1日・1銘柄" in out and "今のルール" in out and "利確をすぐ上の流動性に" in out
     assert "1回  勝率 100%  合計    +11,200円" in out
+
+
+def test_dipbt_replays_past_bars_through_the_real_engine(tmp_path, monkeypatch, capsys):
+    from candle import dipcheck
+    from candle.config import Config
+    from candle.store import Store
+    cfg = Config(data_dir=tmp_path, bar_minutes=1)
+    Store(cfg.db_path).save_watchlist("2026-11-24", [dict(rank=1, symbol="5803", name="フジクラ")])
+    day = bars(UP + DOWN + BOUNCE + CONFIRM + AFTER)
+    index_px = {"down": False}
+
+    class R:
+        status_code = 200
+
+        def __init__(self, url, interval):
+            self.url, self.interval = url, interval
+
+        def json(self):
+            if self.interval != "1m":
+                return {"chart": {"result": []}}
+            idx = "%5EN225" in self.url
+            px = [(38000 * (0.99 if index_px["down"] and i > 0 else 1)) for i in range(len(day))]
+            q = ({k: px for k in ("open", "high", "low", "close")} | {"volume": [0] * len(day)} if idx else
+                 {k: [getattr(b, k) for b in day] for k in ("open", "high", "low", "close", "volume")})
+            return {"chart": {"result": [{"timestamp": [int(b.start.timestamp()) for b in day],
+                                          "indicators": {"quote": [q]}}]}}
+
+    import requests
+    monkeypatch.setattr(requests, "get", lambda url, params=None, **kw: R(url, params["interval"]))
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    assert dipcheck.dip_backtest(cfg) == 0
+    out = capsys.readouterr().out
+    assert "今のルール" in out and "1日・1銘柄" in out and "地合いの判定なし" in out
+    assert "5803 買 1,022.5" in out and "利確 1,050.5" in out           # 買いは0.05%のすべり込み
+    # 日経平均が始値から1%下げている日は、地合いの判定で買わない
+    (tmp_path / "yahoo_fetched.json").unlink()
+    index_px["down"] = True
+    import sqlite3
+    c = sqlite3.connect(cfg.db_path); c.execute("DELETE FROM bars WHERE symbol='N225'"); c.commit(); c.close()
+    assert dipcheck.dip_backtest(cfg) == 0
+    out = capsys.readouterr().out
+    line = next(x for x in out.splitlines() if x.strip().startswith("今のルール "))
+    assert "取引 0回" in line
+    assert "+11,185円" in next(x for x in out.splitlines() if "地合いの判定なし" in x)

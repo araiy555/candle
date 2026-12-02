@@ -14,7 +14,8 @@ from .bars import JST, Bar, bucket_start
 URL = "https://query1.finance.yahoo.com/v8/finance/chart/{code}.T"
 
 
-def parse_chart(symbol: str, payload: dict, minutes: int = 5) -> list[Bar]:
+def parse_chart(symbol: str, payload: dict, minutes: int = 5, index: bool = False) -> list[Bar]:
+    """index=True は指数（日経平均など）。出来高が0でも足として使う。"""
     result = (payload.get("chart", {}).get("result") or [None])[0]
     if not result or not result.get("timestamp"):
         return []
@@ -22,12 +23,12 @@ def parse_chart(symbol: str, payload: dict, minutes: int = 5) -> list[Bar]:
     bars = []
     for i, ts in enumerate(result["timestamp"]):
         o, h, l, c, v = (q[k][i] for k in ("open", "high", "low", "close", "volume"))
-        if None in (o, h, l, c) or not v:
+        if None in (o, h, l, c) or (not v and not index):
             continue
         start = datetime.fromtimestamp(ts, JST)
         if bucket_start(start, minutes) != start:
             continue  # 立会時間外・引けの端数は使わない
-        bars.append(Bar(symbol, start, minutes, o, h, l, c, float(v), 0, True))
+        bars.append(Bar(symbol, start, minutes, o, h, l, c, float(v or 0), 0, True))
     return bars
 
 

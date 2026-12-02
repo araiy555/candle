@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("files", nargs="+")
     p = sub.add_parser("tweezerbt", help="過去の足を取り込んで、毛抜き底を今の設定のまま売買した場合の成績を出す")
     p.add_argument("symbols", nargs="*")
-    p = sub.add_parser("dipbt", help="過去の足を取り込んで、割安ゾーンの押し目のルールごとの成績を比べる")
+    p = sub.add_parser("dipbt", help="過去の1分足を取り込んで、割安ゾーンの押し目を今のルールのまま売買した場合の成績を出す")
     p.add_argument("symbols", nargs="*")
     p = sub.add_parser("dipcheck", help="保存した足で、割安ゾーンの押し目のルールどおりに売買した場合の結果")
     p.add_argument("symbol", nargs="?")
@@ -372,8 +372,8 @@ def main(argv: list[str] | None = None) -> int:
         from .dipcheck import tweezer_backtest
         return tweezer_backtest(cfg, args.symbols)
     elif args.cmd == "dipbt":
-        from .dipcheck import fetch_and_compare
-        return fetch_and_compare(cfg, args.symbols)
+        from .dipcheck import dip_backtest
+        return dip_backtest(cfg, args.symbols)
     elif args.cmd == "dipcheck":
         from .dipcheck import run as dipcheck
         return dipcheck(cfg, args.symbol, args.day)

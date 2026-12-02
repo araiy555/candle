@@ -220,12 +220,12 @@ def fetch(store, symbols: list[str]) -> bool:
         done = {}
     today = datetime.now(JST).strftime("%Y-%m-%d")
     todo = [s for s in symbols if done.get(s) != today]
-    if not todo:
+    if not todo and done.get(INDEX) == today:
         print("今日はもう過去の足を取り込んであります。")
         return True
     now = int(datetime.now(JST).timestamp())
     print(f"{len(todo)}銘柄の過去の足を取り込んでいます（1銘柄で数秒。止めるときは Ctrl+C）")
-    ok = 0
+    ok = len(symbols) - len(todo)          # 今日すでに取り込んだ銘柄
     for n, sym in enumerate(todo, 1):
         got = 0
         try:
@@ -251,6 +251,11 @@ def fetch(store, symbols: list[str]) -> bool:
         if got:
             done[sym] = today
         _time.sleep(0.4)
+    if done.get(INDEX) != today:
+        got = fetch_index(store, now)
+        print(f"  日経平均（地合いの判定用）: {got:,}本", flush=True)
+        if got:
+            done[INDEX] = today
     store.conn.commit()
     if mark:
         try:
@@ -263,14 +268,43 @@ def fetch(store, symbols: list[str]) -> bool:
     return True
 
 
+INDEX = "N225"   # 日経平均（先物の過去の1分足は取れないので、代わりに使う）
+
+
+def fetch_index(store, now: int) -> int:
+    """日経平均の1分足（約1か月）を取り込む。地合い（始値からの下げ）の判定に使う。"""
+    import time as _time
+
+    import requests
+
+    from .yahoo import URL, parse_chart
+    got = 0
+    for k in range(4):
+        p2 = now - k * 7 * 86400
+        try:
+            r = requests.get(URL.replace("{code}.T", "%5EN225"), params={"interval": "1m", "period1": p2 - 7 * 86400,
+                             "period2": p2}, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+        except Exception:
+            continue
+        if r.status_code == 200:
+            bars = parse_chart(INDEX, r.json(), 1, index=True)
+            store.save_bars(bars, source="yahoo", replace=False)
+            got += len(bars)
+        _time.sleep(0.4)
+    return got
+
+
 # --- 毛抜き底：実際のプログラム（テストモード）に、過去の足を1本ずつ流して確かめる -------------------------
 
-def replay_engine(days: dict, settings, htf: bool = False) -> list:
+def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "tweezer",
+                  index: dict | None = None) -> list:
     """保存した足を、時刻順に、テストモードのエンジンへ流す。設定画面の内容で売買した結果（取引の一覧）を返す。
 
     足の中の値動きは「始値→（陽線なら安値→高値、陰線なら高値→安値）→終値」の順とみなす。
     VWAP は足から計算する。地合い（先物・TOPIX）は過去の分が無いので見ない。
     htf=True なら、1時間足が下降のときは見送る。
+    strategy="dip" なら、割安ゾーンの押し目だけで売買する（毛抜き底は売買しない）。
+    index に日経平均の足（日付 → 足の並び）を渡すと、地合い（始値からの下げ）で新規買いを止める判定もする。
     """
     from dataclasses import replace as _replace
 
@@ -278,14 +312,17 @@ def replay_engine(days: dict, settings, htf: bool = False) -> list:
     from .risk import RiskLimits, RiskManager
     from .store import Store
 
-    st = _replace(settings, tweezer_trade="on", dip_trade="off")
+    dip = strategy == "dip"
+    st = _replace(settings, tweezer_trade="off" if dip else "on", dip_trade="on" if dip else "off")
     rm = RiskManager(RiskLimits())
     rm.feed_ok = True
-    eng = PaperEngine(Store(":memory:"), rm, enabled={"tweezer_bottom"}, trade_enabled=True, settings=st,
-                      notify=None, notify_ids=set())
+    eng = PaperEngine(Store(":memory:"), rm, enabled=set() if dip else {"tweezer_bottom"}, trade_enabled=True,
+                      settings=st, notify=None, notify_ids=set())
     # 速さのため、売買に関係しない判定と画面用の集計は止める
     eng.build_snapshot = lambda now: {}
-    eng.sweep_on, eng.fvg_kinds, eng.va_on, eng.dip_on, eng.walls, eng.opening = False, set(), False, False, None, None
+    eng.sweep_on, eng.fvg_kinds, eng.va_on, eng.dip_on, eng.walls, eng.opening = False, set(), False, dip, None, None
+    if index:
+        eng.market.set_sources({INDEX: "fut"}, {"fut": "日経平均"}, {})
     by_day: dict = defaultdict(list)
     for (sym, d), bars in days.items():
         by_day[d].append((sym, bars))
@@ -293,8 +330,13 @@ def replay_engine(days: dict, settings, htf: bool = False) -> list:
     for d in sorted(by_day):
         vw: dict = defaultdict(lambda: [0.0, 0.0])
         stream = sorted((b.start, sym, b) for sym, bars in by_day[d] for b in bars)
+        stream = sorted(stream + [(b.start, INDEX, b) for b in (index or {}).get(d, [])], key=lambda x: (x[0], x[1] != INDEX))
         last_clock = None
         for _, sym, b in stream:
+            if sym == INDEX:                                 # 日経平均は地合いの判定にだけ使う
+                eng.on_price(INDEX, b.open, b.start + timedelta(seconds=1))
+                eng.on_price(INDEX, b.close, b.start + timedelta(seconds=59))
+                continue
             pv = vw[sym]
             pv[0] += (b.high + b.low + b.close) / 3 * b.volume
             pv[1] += b.volume
@@ -345,7 +387,7 @@ def tweezer_backtest(cfg, symbols: list[str] | None = None) -> int:
     print("\n=== 毛抜き底：過去の足で、今の設定のまま売買していたら ===")
     print(f"（損切り {settings.stop_mode}:{settings.stop_value:g}、トレーリング {settings.trail_mode}:{settings.trail_value:g}、"
           f"VWAPの条件 {settings.vwap_rule}、足の平均値幅率の下限 {settings.min_range_pct:g}%、"
-          f"寄り付き後に待つ {settings.quiet_open_min:g}分。地合いの判定は無し。手数料・すべりは含まない）")
+          f"寄り付き後に待つ {settings.quiet_open_min:g}分。地合いの判定は無し。買いは0.05%のすべり込み、手数料は含まない）")
     for minutes, label in ((1, "1分足（約1か月）"), (5, "5分足（約2か月）")):
         days, _ = _load(cfg.db_path, minutes, None, None)
         days = {k: v for k, v in days.items() if k[0] in symbols}
@@ -360,5 +402,56 @@ def tweezer_backtest(cfg, symbols: list[str] | None = None) -> int:
                 for t in trades:
                     by[t.exit_reason] += 1
                 print("    手じまい：" + "／".join(f"{k} {v}回" for k, v in by.items()))
+    print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
+    return 0
+
+
+def dip_backtest(cfg, symbols: list[str] | None = None) -> int:
+    """過去の1分足を取り込んで、割安ゾーンの押し目を今のルールのまま売買していたらどうなったかを出す。
+
+    実際のプログラム（テストモード）に足を流すので、割高では買わない・リスクリワード1:2以上・
+    損切りの引き上げ・15時以降は買わない・VWAPの条件・値幅の下限・地合い（日経平均が始値から下げている間は買わない）
+    がすべて入った結果になる。
+    """
+    from dataclasses import replace as _replace
+
+    from .settings import TradeSettings
+    from .store import Store
+
+    store = Store(cfg.db_path)
+    symbols = [s for s in _symbols(store, symbols) if s != INDEX]
+    if not symbols:
+        print("銘柄がありません。銘柄コードを指定してください。例: py -m candle dipbt 5803 6479")
+        return 1
+    if not fetch(store, symbols):
+        return 1
+    store.close()
+    settings = TradeSettings.load(cfg.data_dir / "settings.json")
+    days, _ = _load(cfg.db_path, 1, None, None)
+    index = {d: bars for (sym, d), bars in days.items() if sym == INDEX}
+    days = {k: v for k, v in days.items() if k[0] in symbols}
+    if not days:
+        print("1分足がありません。")
+        return 1
+    print("\n=== 割安ゾーンの押し目：過去の1分足で、今のルールのまま売買していたら ===")
+    print(f"（{len({d for _, d in days})}日・{len({s for s, _ in days})}銘柄。損切り＝押しの安値、利確＝上昇の高値、+1Rごとに損切りを引き上げ、"
+          f"VWAPの条件 {settings.vwap_rule}、値幅の下限 {settings.min_range_pct:g}%、"
+          f"地合い：日経平均が始値から{settings.mkt_day_drop:g}%以上下げている間は買わない"
+          f"{'' if index else '（日経平均の足が無いので、この判定は無し）'}。買いは0.05%のすべり込み、手数料は含まない）")
+    for name, opt in (("今のルール", dict(index=index)),
+                      ("地合いの判定なし", dict(index=None)),
+                      ("今のルール＋1時間足が下降なら見送る", dict(index=index, htf=True))):
+        trades = replay_engine(days, settings, strategy="dip", **opt)
+        print(f"  {name:<18} {_trade_summary(trades)}")
+        if name == "今のルール" and trades:
+            by = defaultdict(int)
+            for t in trades:
+                by[t.exit_reason] += 1
+            print("    手じまい：" + "／".join(f"{k} {v}回" for k, v in by.items()))
+            for t in sorted(trades, key=lambda t: t.entry_time):
+                print(f"    {t.entry_time:%m/%d %H:%M} {t.symbol} 買 {t.entry_price:,.1f} → {t.exit_time:%H:%M} "
+                      f"{t.exit_reason} {t.exit_price:,.1f}  {t.pnl():+,.0f}円")
+    if not index:
+        print("  ※日経平均の1分足を取り込めなかったので、地合いの判定は入っていません")
     print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
     return 0
