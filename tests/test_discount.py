@@ -212,3 +212,24 @@ def test_dipbt_replays_past_bars_through_the_real_engine(tmp_path, monkeypatch, 
     line = next(x for x in out.splitlines() if x.strip().startswith("今のルール "))
     assert "取引 0回" in line
     assert "+11,185円" in next(x for x in out.splitlines() if "地合いの判定なし" in x)
+
+
+def test_volume_and_5min_confirmation_options():
+    from dataclasses import replace
+    p = discount.DipParams()
+    seq = UP + DOWN + BOUNCE
+    assert discount.detect(bars(seq + CONFIRM), replace(p, vol_mult=1.5)) is None          # 出来高がふだんと同じ
+    loud = [CONFIRM[0] + (6000,)]
+    assert discount.detect(bars(seq + loud), replace(p, vol_mult=1.5)) is not None          # 出来高が2倍
+    assert discount.detect(bars(seq + CONFIRM), replace(p, confirm_tf=5)) is None           # 5分足がまだ確定していない
+    # 5分足：9:45〜の戻り（高値1,019）を、9:55〜の5分足の終値 1,021 で上に抜けた
+    after = [(1049, 1049, 1030, 1031), (1031, 1032, 1018, 1019), (1019, 1020, 1015, 1016),
+             (1016, 1017, 1015, 1016), (1016, 1019, 1016, 1018), (1018, 1019, 1017, 1018), (1018, 1019, 1016, 1017),
+             (1017, 1018, 1016, 1017.5),
+             (1017, 1017, 1012, 1013), (1013, 1013, 1010, 1011), (1011, 1014, 1011, 1013), (1013, 1016, 1012, 1015),
+             (1015, 1016, 1014, 1015),
+             (1015, 1018, 1015, 1017), (1017, 1020, 1017, 1019), (1019, 1021, 1018, 1020), (1020, 1022, 1019, 1021)]
+    five = replace(p, confirm_tf=5)
+    assert discount.detect(bars(UP + after), five) is None                                   # 9:58 で、まだ途中
+    sig = discount.detect(bars(UP + after + [(1021, 1022, 1020, 1021)]), five)
+    assert sig is not None and sig.metrics["confirm"] == 1019 and sig.price == 1021

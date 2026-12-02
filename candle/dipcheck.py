@@ -50,11 +50,12 @@ def _near_target(bars: list[Bar], entry: float, fallback: float) -> float:
     return min(ups) if ups else fallback
 
 
-def _htf_down(past: list[Bar], today: list[Bar]) -> bool:
-    """1時間足（前の日の足もつなげる）が下降か。"""
+def _htf_down(past: list[Bar], today: list[Bar], need_up: bool = False) -> bool:
+    """1時間足（前の日の足もつなげる）が下降か。need_up=True なら「上昇ではない」か。"""
     from . import mtf
     hourly = mtf.aggregate(list(past) + list(today), 60)
-    return mtf.trend(hourly) == "down"
+    t = mtf.trend(hourly)
+    return t != "up" if need_up else t == "down"
 
 
 def simulate(bars: list[Bar], exit_after: str = "15:20", target: str = "leg", htf: bool = False,
@@ -302,7 +303,7 @@ def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "twee
 
     足の中の値動きは「始値→（陽線なら安値→高値、陰線なら高値→安値）→終値」の順とみなす。
     VWAP は足から計算する。地合い（先物・TOPIX）は過去の分が無いので見ない。
-    htf=True なら、1時間足が下降のときは見送る。
+    htf=True なら、1時間足が下降のときは見送る。htf="up" なら、1時間足が上昇のときだけ買う。
     strategy="dip" なら、割安ゾーンの押し目だけで売買する（毛抜き底は売買しない）。
     index に日経平均の足（日付 → 足の並び）を渡すと、地合い（始値からの下げ）で新規買いを止める判定もする。
     """
@@ -350,7 +351,7 @@ def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "twee
             for k, px in enumerate(path):
                 eng.on_price(sym, px, t0 + timedelta(seconds=10 + k * 12))
             eng.on_bar(b)
-            if htf and sym in eng.pending and _htf_down(past[sym][-5 * 330:], list(eng.history.get(sym, []))):
+            if htf and sym in eng.pending and _htf_down(past[sym][-5 * 330:], list(eng.history.get(sym, [])), htf == "up"):
                 eng.pending.pop(sym, None)                  # 1時間足が下降なら、この合図では買わない
             if b.end != last_clock:
                 eng.on_clock(b.end)                          # 時刻ごとに1回（時間での決済のため）
@@ -443,23 +444,33 @@ def dip_backtest(cfg, symbols: list[str] | None = None) -> int:
           f"地合い：日経平均が始値から{settings.mkt_day_drop:g}%以上下げている間は買わない"
           f"{'' if index else '（日経平均の足が無いので、この判定は無し）'}。買いは0.05%のすべり込み、手数料は含まない）")
     from .discount import DipParams
-    wide = DipParams(stop_buffer=0.003)
-    for name, opt, st in (("今のルール", dict(index=index), settings),
-                          ("地合いの判定なし", dict(index=None), settings),
-                          ("今のルール＋1時間足が下降なら見送る", dict(index=index, htf=True), settings),
-                          ("A：VWAPの条件なし", dict(index=index), _replace(settings, vwap_rule="off")),
-                          ("B：損切りを押しの安値の0.3%下に", dict(index=index, dip_params=wide), settings),
-                          ("A＋B", dict(index=index, dip_params=wide), _replace(settings, vwap_rule="off"))):
-        trades = replay_engine(days, st, strategy="dip", **opt)
-        print(f"  {name:<18} {_trade_summary(trades)}")
-        if name in ("今のルール", "A＋B") and trades:
-            by = defaultdict(int)
-            for t in trades:
-                by[t.exit_reason] += 1
-            print("    手じまい：" + "／".join(f"{k} {v}回" for k, v in by.items()))
-            for t in sorted(trades, key=lambda t: t.entry_time):
-                print(f"    {t.entry_time:%m/%d %H:%M} {t.symbol} 買 {t.entry_price:,.1f} → {t.exit_time:%H:%M} "
-                      f"{t.exit_reason} {t.exit_price:,.1f}  {t.pnl():+,.0f}円")
+    off = _replace(settings, vwap_rule="off")
+    runs = [("今のルール", dict(index=index), settings, DipParams()),
+            ("A＋B（VWAPなし・損切り0.3%下）", dict(index=index), off, DipParams(stop_buffer=0.003))]
+    rows = []
+    for base, opt, st, dp in runs:
+        rows += [(base, opt, st, dp),
+                 (f"{base}＋出来高1.5倍", opt, st, _replace(dp, vol_mult=1.5)),
+                 (f"{base}＋5分足で確認", opt, st, _replace(dp, confirm_tf=5)),
+                 (f"{base}＋1時間足が上向きだけ", dict(opt, htf="up"), st, dp),
+                 (f"{base}＋3つ全部", dict(opt, htf="up"), st, _replace(dp, vol_mult=1.5, confirm_tf=5))]
+    rows.insert(1, ("今のルール（地合いの判定なし）", dict(index=None), settings, DipParams()))
+    results = {}
+    for name, opt, st, dp in rows:
+        trades = replay_engine(days, st, strategy="dip", dip_params=dp, **opt)
+        results[name] = trades
+        print(f"  {name:<28} {_trade_summary(trades)}")
+    best = max((k for k in results if results[k]), key=lambda k: sum(t.pnl() for t in results[k]), default=None)
+    if best:
+        trades = results[best]
+        print(f"\n  いちばん良かった「{best}」の取引：")
+        by = defaultdict(int)
+        for t in trades:
+            by[t.exit_reason] += 1
+        print("    手じまい：" + "／".join(f"{k} {v}回" for k, v in by.items()))
+        for t in sorted(trades, key=lambda t: t.entry_time):
+            print(f"    {t.entry_time:%m/%d %H:%M} {t.symbol} 買 {t.entry_price:,.1f} → {t.exit_time:%H:%M} "
+                  f"{t.exit_reason} {t.exit_price:,.1f}  {t.pnl():+,.0f}円")
     if not index:
         print("  ※日経平均の1分足を取り込めなかったので、地合いの判定は入っていません")
     print("\n=== ここまで。この画面をそのまま貼り付けてください ===")

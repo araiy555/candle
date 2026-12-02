@@ -29,6 +29,8 @@ class DipParams:
     last_entry: str = "14:30"    # これより後は買わない（引けまでに目標まで届く時間がない）
     stop_buffer: float = 0.0005  # 損切りは、押しの安値のさらにこの割合だけ下（流動性の真下に置かない）
     min_rr: float = 2.0          # リスクリワード（利確までの値幅÷損切りまでの値幅）がこれ未満なら買わない
+    vol_mult: float = 0.0        # 0より大きいと、抜けた足の出来高が直前の平均のこの倍以上のときだけ（0は見ない）
+    confirm_tf: int = 1          # 5 にすると、上昇の確認を5分足の戻り高値で見る（5分足の確定時に判定）
 
 
 @dataclass
@@ -53,6 +55,28 @@ def leg_lows(bars: Sequence[Bar], il: int, ih: int) -> list[float]:
         if bars[i].low <= bars[i - 1].low and all(bars[i].low < bars[k].low for k in (i + 1, i + 2)):
             out.append(bars[i].low)
     return out
+
+
+def _confirm_htf(bars: Sequence[Bar], ih: int, j: int, minutes: int, vol_mult: float = 0.0) -> float | None:
+    """長い足（minutes 分足）で上昇を確認する。最後の足でその長い足が確定し、その終値が押しの途中の
+    戻り高値を初めて上に抜けたら、その戻り高値を返す。そうでなければ None。"""
+    from .mtf import aggregate
+    if bars[-1].end.minute % minutes:
+        return None                                   # 長い足がまだ確定していない
+    big = aggregate(bars[ih + 1:], minutes)
+    jt = bars[j].start.replace(minute=bars[j].start.minute - bars[j].start.minute % minutes, second=0, microsecond=0)
+    J = next((k for k, b in enumerate(big) if b.start == jt), None)
+    if J is None or J < 1 or J == len(big) - 1:
+        return None
+    ups = [k for k in range(J) if big[k].close > big[k].open]
+    confirm = max(b.high for b in big[ups[-1]:J]) if ups else big[J - 1].high
+    if not big[-1].close > confirm or any(b.close > confirm for b in big[J + 1:-1]):
+        return None
+    if vol_mult > 0:
+        prev = [b.volume for b in big[-5:-1]]
+        if not prev or big[-1].volume < vol_mult * sum(prev) / len(prev):
+            return None
+    return confirm
 
 
 def detect(bars: Sequence[Bar], p: DipParams | None = None) -> DipSignal | None:
@@ -82,12 +106,21 @@ def detect(bars: Sequence[Bar], p: DipParams | None = None) -> DipSignal | None:
     # 上昇の確認：押しの途中の、最後の戻り高値を、終値で上に抜けた
     # 戻り高値＝押しの途中で最後に戻した（陽線の）足から、押しの安値の直前までの高値。
     # 一直線に下げた（陽線が無い）ときは、押しの安値の直前の足の高値
-    ups = [k for k in range(ih + 1, j) if bars[k].close > bars[k].open]
-    confirm = max(b.high for b in bars[ups[-1]:j]) if ups else bars[j - 1].high
-    if not cur.close > confirm:
-        return None
-    if any(b.close > confirm for b in bars[j + 1:-1]):
-        return None                                   # すでに抜けていた（そのとき判定済み）
+    if p.confirm_tf > 1:
+        confirm = _confirm_htf(bars, ih, j, p.confirm_tf, p.vol_mult)
+        if confirm is None:
+            return None
+    else:
+        ups = [k for k in range(ih + 1, j) if bars[k].close > bars[k].open]
+        confirm = max(b.high for b in bars[ups[-1]:j]) if ups else bars[j - 1].high
+        if not cur.close > confirm:
+            return None
+        if any(b.close > confirm for b in bars[j + 1:-1]):
+            return None                               # すでに抜けていた（そのとき判定済み）
+        if p.vol_mult > 0:
+            prev = [b.volume for b in bars[-21:-1]]
+            if not prev or cur.volume < p.vol_mult * sum(prev) / len(prev):
+                return None                           # 抜けた足の出来高が少ない（買いが入っていない）
     if cur.start.strftime("%H:%M") >= p.last_entry:
         return None
     tol = dip * p.touch_tol
