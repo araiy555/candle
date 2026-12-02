@@ -452,6 +452,11 @@ class PaperEngine:
         bars = list(self.history.get(symbol, ()))
         return mtf.code(bars, bars[0].minutes, self.hourly_past.get(symbol, ())) if bars else ""
 
+    def hourly_trend(self, symbol: str) -> str | None:
+        """1時間足の向き（前の日の1時間足もつなげる）。'up' / 'down' / 'range' / None。"""
+        today = mtf.aggregate(list(self.history.get(symbol, ())), 60)
+        return mtf.trend(list(self.hourly_past.get(symbol, ()))[-30:] + today)
+
     def is_ranging(self, symbol: str) -> bool:
         """値動きが小さい（レンジ）か。足の平均値幅率が設定の下限より小さいとき。足が足りなければ False。"""
         r = self.range_pct(symbol)
@@ -784,7 +789,10 @@ class PaperEngine:
                 self._notify(f"{name}  {label}", f"{bar.end:%H:%M} {sig.note}", bar.symbol)
             if self.auto_chart and self.on_auto_chart:
                 self.on_auto_chart(bar.symbol)
-        if trade:
+        if trade and self.dip_params.htf_up and self.hourly_trend(bar.symbol) != "up":
+            self._signal(self.mode, DIP_STRATEGY, bar.symbol, sig.time, sig.price, sig.low, "1時間足が上向きでない",
+                         sig.note, self.vwap(bar.symbol))
+        elif trade:
             # 次に届いた株価で買う。損切りは押しの安値、利確は上昇の高値
             k = (DIP_STRATEGY, bar.symbol, sig.time.isoformat())
             self.notes[k], self.targets[k] = sig.note, sig.target
@@ -1004,6 +1012,11 @@ class PaperEngine:
         limit = self.settings.max_hold_min
         if limit > 0 and (now - t.entry_time).total_seconds() >= limit * 60:
             return "保有時間切れ"
+        lunch = self.dip_params.lunch_exit
+        if t.strategy_id == DIP_STRATEGY and lunch and lunch <= now.astimezone(JST).strftime("%H:%M") < "12:30":
+            px = self.prices.get(t.symbol)
+            if px is not None and px <= t.entry_price:
+                return "昼休み前の決済"          # 利益が出ていない分は、昼休みをまたがない
         return None
 
     def _check(self, strategy_id, symbol, entry, stop, ts) -> tuple[int, str]:
@@ -1016,7 +1029,8 @@ class PaperEngine:
         if self.market_state(ts)["halt"]:
             return 0, "地合い悪化で新規停止中"
         vwap, px = self.vwap(symbol), self.prices.get(symbol, entry)
-        if self.settings.vwap_rule == "above" and vwap and px < vwap:
+        use_vwap = strategy_id != DIP_STRATEGY or self.dip_params.use_vwap
+        if use_vwap and self.settings.vwap_rule == "above" and vwap and px < vwap:
             return 0, "VWAPより下"     # 下げている途中の一時的な止まりであることが多い（VWAPが分からなければ見送らない）
         unreal = sum(t.pnl(self.prices.get(t.symbol, t.entry_price)) for t in self.open)
         return self.risk.check_entry(strategy_id, symbol, entry, stop, self.open, unreal)

@@ -1,6 +1,26 @@
+from dataclasses import dataclass
+
+import pytest
+
 from candle import discount
 
 from helpers import make_bars
+
+REAL_PARAMS = discount.DipParams
+
+
+@dataclass(frozen=True)
+class OldParams(REAL_PARAMS):
+    """このファイルの足は、検証前のルール（損切りは押しの安値の0.05%下、1時間足・昼休みの条件なし）で作ってある。"""
+    stop_buffer: float = 0.0005
+    htf_up: bool = False
+    use_vwap: bool = True
+    lunch_exit: str = ""
+
+
+@pytest.fixture(autouse=True)
+def _old_rules(monkeypatch):
+    monkeypatch.setattr(discount, "DipParams", OldParams)
 
 
 def bars(rows, start=(9, 30)):
@@ -200,7 +220,7 @@ def test_dipbt_replays_past_bars_through_the_real_engine(tmp_path, monkeypatch, 
     monkeypatch.setattr("time.sleep", lambda s: None)
     assert dipcheck.dip_backtest(cfg) == 0
     out = capsys.readouterr().out
-    assert "今のルール" in out and "1日・1銘柄" in out and "地合いの判定なし" in out and "A＋B" in out
+    assert "今のルール" in out and "1日・1銘柄" in out and "地合いの判定なし" in out and "前のルール" in out
     assert "5803 買 1,022.5" in out and "利確 1,050.5" in out           # 買いは0.05%のすべり込み
     # 日経平均が始値から1%下げている日は、地合いの判定で買わない
     (tmp_path / "yahoo_fetched.json").unlink()
@@ -233,3 +253,44 @@ def test_volume_and_5min_confirmation_options():
     assert discount.detect(bars(UP + after), five) is None                                   # 9:58 で、まだ途中
     sig = discount.detect(bars(UP + after + [(1021, 1022, 1020, 1021)]), five)
     assert sig is not None and sig.metrics["confirm"] == 1019 and sig.price == 1021
+
+
+def test_new_rules_need_a_rising_hourly_trend_ignore_vwap_and_exit_before_lunch():
+    from dataclasses import replace
+    from datetime import timedelta
+    from candle.engine import PaperEngine
+    from candle.risk import RiskLimits, RiskManager
+    from candle.store import Store
+    assert REAL_PARAMS().stop_buffer == 0.003 and REAL_PARAMS().htf_up and not REAL_PARAMS().use_vwap
+    import math
+    px = [900 + 5 * i + 20 * math.sin(i * math.pi / 3) for i in range(20)]   # 波を打ちながら上がる1時間足
+    rising = make_bars([(round(a), round(max(a, b)) + 3, round(min(a, b)) - 3, round(b)) for a, b in zip(px, px[1:])],
+                       "5803", start=(9, 0), day=20, minutes=60)
+
+    def engine(start, hourly):
+        rm = RiskManager(RiskLimits())
+        rm.feed_ok = True
+        e = PaperEngine(Store(":memory:"), rm, enabled=set(), slippage=0.0, notify=lambda *a: None)
+        e.update_settings({"min_range_pct": 0, "vwap_rule": "above"})
+        e.dip_params = replace(OldParams(), htf_up=True, use_vwap=False, lunch_exit="11:25")
+        if hourly:
+            e.hourly_past["5803"] = rising
+        seq = bars(UP + DOWN + BOUNCE + CONFIRM, start=start)
+        for b in seq:
+            e.on_bar(b)
+        e.quotes["5803"] = {"VWAP": 1030}                                    # VWAPより下でも買う
+        e.on_price("5803", 1022, seq[-1].end + timedelta(seconds=1))
+        return e, seq
+
+    e, _ = engine((9, 30), hourly=False)
+    assert e.open == []                                                      # 1時間足が上向きと分からないので買わない
+    assert any("1時間足が上向きでない" in str(s.values()) for s in e.store.recent_signals("paper"))
+    e, seq = engine((11, 0), hourly=True)
+    (t,) = e.open
+    e.on_clock(seq[-1].end.replace(minute=25))                               # 11:25、利益が出ていない
+    (done,) = e.store.load_trades("paper")
+    assert done.exit_reason == "昼休み前の決済"
+    e, seq = engine((11, 0), hourly=True)
+    e.on_price("5803", 1030, seq[-1].end + timedelta(minutes=2))
+    e.on_clock(seq[-1].end.replace(minute=25))
+    assert len(e.open) == 1                                                  # 利益が出ている分は持ったまま

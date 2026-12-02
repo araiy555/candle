@@ -439,31 +439,25 @@ def dip_backtest(cfg, symbols: list[str] | None = None) -> int:
         print("1分足がありません。")
         return 1
     print("\n=== 割安ゾーンの押し目：過去の1分足で、今のルールのまま売買していたら ===")
-    print(f"（{len({d for _, d in days})}日・{len({s for s, _ in days})}銘柄。損切り＝押しの安値、利確＝上昇の高値、+1Rごとに損切りを引き上げ、"
-          f"VWAPの条件 {settings.vwap_rule}、値幅の下限 {settings.min_range_pct:g}%、"
+    print(f"（{len({d for _, d in days})}日・{len({s for s, _ in days})}銘柄。損切り＝押しの安値の0.3%下、利確＝上昇の高値、+1Rごとに損切りを引き上げ、"
+          f"1時間足が上向きのときだけ、VWAPの条件は使わない、11:25に利益が出ていない分は売る、値幅の下限 {settings.min_range_pct:g}%、"
           f"地合い：日経平均が始値から{settings.mkt_day_drop:g}%以上下げている間は買わない"
           f"{'' if index else '（日経平均の足が無いので、この判定は無し）'}。買いは0.05%のすべり込み、手数料は含まない）")
     from .discount import DipParams
-    off = _replace(settings, vwap_rule="off")
-    runs = [("今のルール", dict(index=index), settings, DipParams()),
-            ("A＋B（VWAPなし・損切り0.3%下）", dict(index=index), off, DipParams(stop_buffer=0.003))]
-    rows = []
-    for base, opt, st, dp in runs:
-        rows += [(base, opt, st, dp),
-                 (f"{base}＋出来高1.5倍", opt, st, _replace(dp, vol_mult=1.5)),
-                 (f"{base}＋5分足で確認", opt, st, _replace(dp, confirm_tf=5)),
-                 (f"{base}＋1時間足が上向きだけ", dict(opt, htf="up"), st, dp),
-                 (f"{base}＋3つ全部", dict(opt, htf="up"), st, _replace(dp, vol_mult=1.5, confirm_tf=5))]
-    rows.insert(1, ("今のルール（地合いの判定なし）", dict(index=None), settings, DipParams()))
+    new = DipParams()
+    rows = [("今のルール", dict(index=index), new),
+            ("今のルール（昼休み前の決済なし）", dict(index=index), _replace(new, lunch_exit="")),
+            ("今のルール（1時間足の条件なし）", dict(index=index), _replace(new, htf_up=False)),
+            ("今のルール（地合いの判定なし）", dict(index=None), new),
+            ("前のルール", dict(index=index), DipParams(stop_buffer=0.0005, htf_up=False, use_vwap=True, lunch_exit=""))]
     results = {}
-    for name, opt, st, dp in rows:
-        trades = replay_engine(days, st, strategy="dip", dip_params=dp, **opt)
+    for name, opt, dp in rows:
+        trades = replay_engine(days, settings, strategy="dip", dip_params=dp, **opt)
         results[name] = trades
-        print(f"  {name:<28} {_trade_summary(trades)}")
-    best = max((k for k in results if results[k]), key=lambda k: sum(t.pnl() for t in results[k]), default=None)
-    if best:
-        trades = results[best]
-        print(f"\n  いちばん良かった「{best}」の取引：")
+        print(f"  {name:<22} {_trade_summary(trades)}")
+    trades = results["今のルール"]
+    if trades:
+        print("\n  今のルールの取引：")
         by = defaultdict(int)
         for t in trades:
             by[t.exit_reason] += 1
