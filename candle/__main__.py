@@ -172,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("symbols", nargs="*", help="銘柄コード（省略時は保存済みの監視銘柄）")
     p = sub.add_parser("replay", help="記録したJSONLから足を作り直す")
     p.add_argument("files", nargs="+")
+    p = sub.add_parser("dipbt", help="過去の足を取り込んで、割安ゾーンの押し目のルールごとの成績を比べる")
+    p.add_argument("symbols", nargs="*")
     p = sub.add_parser("dipcheck", help="保存した足で、割安ゾーンの押し目のルールどおりに売買した場合の結果")
     p.add_argument("symbol", nargs="?")
     p.add_argument("day", nargs="?", help="日付（例 20261127）")
@@ -364,6 +366,9 @@ def main(argv: list[str] | None = None) -> int:
             with open(f, encoding="utf-8") as fh:
                 pipe = replay(fh, store, cfg.bar_minutes)
             print(f"{f}: {pipe.messages} 件を再生しました")
+    elif args.cmd == "dipbt":
+        from .dipcheck import fetch_and_compare
+        return fetch_and_compare(cfg, args.symbols)
     elif args.cmd == "dipcheck":
         from .dipcheck import run as dipcheck
         return dipcheck(cfg, args.symbol, args.day)

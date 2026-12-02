@@ -127,3 +127,34 @@ def test_dipcheck_simulates_the_rule_on_saved_bars(tmp_path, capsys):
     assert dipcheck.run(cfg, "5803", "20261124") == 0
     out = capsys.readouterr().out
     assert "買い 1,028.0 ×400株" in out and "合計 +4,800円" in out
+
+
+def test_dipbt_fetches_past_bars_and_compares_variants(tmp_path, monkeypatch, capsys):
+    import json as _json
+    from candle import dipcheck
+    from candle.config import Config
+    from candle.store import Store
+    cfg = Config(data_dir=tmp_path, bar_minutes=1)
+    Store(cfg.db_path).save_watchlist("2026-11-24", [dict(rank=1, symbol="5803", name="フジクラ")])
+    day = bars(UP + DOWN + BOUNCE + CONFIRM + [(1028, 1035, 1027, 1034), (1034, 1041, 1033, 1040)])
+
+    class R:
+        status_code = 200
+
+        def __init__(self, interval):
+            self.interval = interval
+
+        def json(self):
+            if self.interval != "1m":
+                return {"chart": {"result": []}}
+            q = {k: [getattr(b, k) for b in day] for k in ("open", "high", "low", "close", "volume")}
+            return {"chart": {"result": [{"timestamp": [int(b.start.timestamp()) for b in day],
+                                          "indicators": {"quote": [q]}}]}}
+
+    import requests
+    monkeypatch.setattr(requests, "get", lambda url, params=None, **kw: R(params["interval"]))
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    assert dipcheck.fetch_and_compare(cfg) == 0
+    out = capsys.readouterr().out
+    assert "1分足（約1か月）：1日・1銘柄" in out and "今のルール" in out and "利確をすぐ上の流動性に" in out
+    assert "1回  勝率 100%  合計     +4,800円" in out
