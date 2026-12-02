@@ -312,6 +312,8 @@ def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "twee
     from .risk import RiskLimits, RiskManager
     from .store import Store
 
+    import logging
+    logging.getLogger("candle").setLevel(logging.WARNING)   # 1回ごとのサイン・売買の記録は画面に出さない（結果だけ出す）
     dip = strategy == "dip"
     st = _replace(settings, tweezer_trade="off" if dip else "on", dip_trade="on" if dip else "off")
     rm = RiskManager(RiskLimits())
