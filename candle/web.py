@@ -115,7 +115,7 @@ function table(el,heads,rows,empty){
   $(el).innerHTML='<table><thead><tr>'+heads.map(h=>`<th>${h}</th>`).join('')+'</tr></thead><tbody>'+
     rows.map(r=>'<tr>'+r.map(c=>`<td>${c}</td>`).join('')+'</tr>').join('')+'</tbody></table>';
 }
-let halted=false,state=null,cur=null,formLoaded=false;let curDay=null,curTrade=null,curTf=0,zN=null,zEnd=0,lastData=null,geom=null;const dayOf=t=>new Date(t).toLocaleDateString('sv-SE',{timeZone:'Asia/Tokyo'});const closing=new Set();
+let halted=false,state=null,cur=null,formLoaded=false;let curDay=null,curTrade=null,curAt=null,curTf=0,zN=null,zEnd=0,lastData=null,geom=null;const dayOf=t=>new Date(t).toLocaleDateString('sv-SE',{timeZone:'Asia/Tokyo'});const closing=new Set();
 const LY={zone:true,liq:true,vwap:true,sig:true,poc:false,fvg:false};try{Object.assign(LY,JSON.parse(localStorage.getItem('layers')||'{}'))}catch(e){}
 document.querySelectorAll('[data-ly]').forEach(c=>{c.checked=!!LY[c.dataset.ly];c.onchange=()=>{LY[c.dataset.ly]=c.checked;try{localStorage.setItem('layers',JSON.stringify(LY))}catch(e){}if(lastData)draw(lastData)}});
 const FIELDS=['stop_mode','stop_value','trail_mode','trail_value','size_mode','per_trade_pct','total_pct','per_trade_cap','total_cap','daily_max_loss','max_hold_min','quiet_open_min','min_price','min_range_pct','tweezer_trade','dip_trade','vwap_rule','touch_zone','min_drop_pct','mkt_fut_drop','mkt_topix_drop','mkt_breadth','notify_on'];
@@ -219,9 +219,9 @@ function draw(data){
       if(st.mid<hi&&st.mid>lo){svg.appendChild(el('rect',{x:xl,y:yt,width:right-xl,height:Math.max(0,ym-yt),fill:PC,opacity:.10}));
         svg.appendChild(el('rect',{x:xl,y:ym,width:right-xl,height:Math.max(0,yb-ym),fill:DC,opacity:.10}));
         svg.appendChild(el('line',{x1:xl,x2:right,y1:ym,y2:ym,stroke:'var(--mut)','stroke-width':1,'stroke-dasharray':'6 4'}));
-        svg.appendChild(el('text',{x:right-4,y:ym-4,'text-anchor':'end',fill:'var(--mut)','font-size':11,...halo0},'真ん中 '+fmt(st.mid)));
-        if(st.high<hi)svg.appendChild(el('text',{x:(xl+right)/2,y:yt+14,'text-anchor':'middle',fill:PC,'font-size':12,'font-weight':700,...halo0},'割高ゾーン'));
-        if(st.low>lo)svg.appendChild(el('text',{x:(xl+right)/2,y:yb-5,'text-anchor':'middle',fill:DC,'font-size':12,'font-weight':700,...halo0},'割安ゾーン'))}
+        svg.appendChild(el('text',{x:right-4,y:ym-4,'text-anchor':'end',fill:'var(--mut)','font-size':11,...halo0},(data.structure_at?'買った時点（'+new Date(data.structure_at).toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit'})+'）の':'')+'真ん中 '+fmt(st.mid)));
+        if(st.high<hi&&ym-yt>18)svg.appendChild(el('text',{x:(xl+right)/2,y:yt+14,'text-anchor':'middle',fill:PC,'font-size':12,'font-weight':700,...halo0},'割高ゾーン'));
+        if(st.low>lo&&yb-ym>18)svg.appendChild(el('text',{x:(xl+right)/2,y:yb-5,'text-anchor':'middle',fill:DC,'font-size':12,'font-weight':700,...halo0},'割安ゾーン'))}
       else svg.appendChild(el('text',{x:right-4,y:st.mid>=hi?T+12:y(lo)-6,'text-anchor':'end',fill:st.mid>=hi?DC:PC,'font-size':12,'font-weight':700,...halo0},st.mid>=hi?'画面全体が割安ゾーン（真ん中 '+fmt(st.mid)+'）':'画面全体が割高ゾーン（真ん中 '+fmt(st.mid)+'）'))}}
   // FVG（割安ゾーンのもの。新しい3つまで）
   if(st&&LY.fvg)for(const f of st.fvgs.filter(f=>f.discount).slice(-3)){const fi=ix(f.t);if(fi<1)continue;const bi=f.broken?ix(f.broken):-1,fx=x(fi-1)-bw/2,fr=bi>=0?x(bi)+bw/2:right;
@@ -286,7 +286,7 @@ function draw(data){
     tip.style.display='block';const tx=x(i)*r.width/W;tip.style.left=(tx>r.width/2?tx-tip.offsetWidth-4:tx+20)+'px';tip.style.top='20px'};
   hit.onmouseleave=()=>{cross.setAttribute('opacity',0);tip.style.display='none'};
 }
-async function chart(){if(!cur)return;let d;try{d=await (await fetch('/api/bars?symbol='+encodeURIComponent(cur)+(curDay?'&day='+curDay:'')+(curTf?'&tf='+curTf:''))).json()}catch(e){return}
+async function chart(){if(!cur)return;let d;try{d=await (await fetch('/api/bars?symbol='+encodeURIComponent(cur)+(curDay?'&day='+curDay:'')+(curTf?'&tf='+curTf:'')+(curTrade&&curAt?'&at='+encodeURIComponent(curAt):''))).json()}catch(e){return}
   if(d.symbol!==cur)return;$('dt').textContent=`${d.symbol} ${d.name||''}`;
   const q=d.quote||{},m=v=>v==null?'<span class="mut">-</span>':null;
   $('qinfo').innerHTML=[['現在値',m(q.CurrentPrice)||n(q.CurrentPrice,1)+'円'],['前日比',m(q.ChangePreviousClose)||`<span class="${q.ChangePreviousClose>0?'pos':q.ChangePreviousClose<0?'neg':''}">${q.ChangePreviousClose>0?'+':''}${n(q.ChangePreviousClose,1)}円（${q.ChangePreviousClosePer>0?'+':''}${n(q.ChangePreviousClosePer,2)}%）</span>`],
@@ -311,7 +311,7 @@ async function chart(){if(!cur)return;let d;try{d=await (await fetch('/api/bars?
   if(d.day)$('note').textContent=`${d.minutes||''}分足・${d.day} の保存済みの足。青い丸が買い、赤（利益）または緑（損失）の丸が売りで、線でつないでいます。`;
   else $('note').textContent+=' 青い丸が買い、赤（利益）・緑（損失）の丸が売り。';
   if(!$('tip').style.display||$('tip').style.display==='none')draw(d)}
-function openChart(sym,trade){cur=sym;curTf=0;zN=null;zEnd=0;lastData=null;$('mtf').innerHTML='';curTrade=trade?trade.id:null;curDay=trade?dayOf(trade.entry_time):null;$('tinfo').innerHTML='';$('l1').href=`https://finance.yahoo.co.jp/quote/${sym}.T/chart`;$('l2').href=`https://jp.tradingview.com/chart/?symbol=TSE%3A${sym}`;
+function openChart(sym,trade){cur=sym;curTf=0;zN=null;zEnd=0;lastData=null;$('mtf').innerHTML='';curTrade=trade?trade.id:null;curAt=trade?trade.entry_time:null;curDay=trade?dayOf(trade.entry_time):null;$('tinfo').innerHTML='';$('l1').href=`https://finance.yahoo.co.jp/quote/${sym}.T/chart`;$('l2').href=`https://jp.tradingview.com/chart/?symbol=TSE%3A${sym}`;
   $('l3').href=`https://kabutan.jp/stock/chart?code=${sym}`;$('copy').textContent='銘柄コードをコピー';$('kmsg').textContent='';$('svg').innerHTML='';$('dt').textContent=sym;$('dlg').showModal();chart()}
 document.addEventListener('click',async e=>{const c=e.target.closest('[data-close]');if(c){if(!confirm(c.dataset.label+' を成行で決済します。よろしいですか？'))return;
   const id=Number(c.dataset.close);closing.add(id);await fetch('/api/close?id='+id,{method:'POST'});load();return}
@@ -348,6 +348,26 @@ function zoom(factor,px){if(!lastData||!geom)return;const all=lastData.bars.leng
   $('zin').onclick=()=>zoom(0.6);$('zout').onclick=()=>zoom(1.6);$('zall').onclick=()=>{zN=null;zEnd=0;if(lastData)draw(lastData)}})();
 load();setInterval(load,2000);setInterval(chart,5000);
 </script></body></html>"""
+
+
+def structure_at(data: dict | None, at: str) -> dict | None:
+    """チャートの割高・割安ゾーンを、at（買った時刻）の時点で確定していた足だけで計算し直す。"""
+    from dataclasses import replace as _replace
+    from datetime import datetime as _dt, timedelta as _td
+
+    from . import fvg
+    from .bars import Bar
+    if not data or not data.get("bars"):
+        return data
+    try:
+        t_at, minutes = _dt.fromisoformat(at), int(data.get("minutes") or 1)
+        bars = [Bar(data.get("symbol", ""), _dt.fromisoformat(b["t"]), minutes, b["o"], b["h"], b["l"], b["c"], b.get("v") or 0)
+                for b in data["bars"]]
+        before = [b for b in bars if b.start + _td(minutes=minutes) <= t_at]
+        st = fvg.structure(before[-330:], _replace(fvg.FvgParams(), leg_lookback=max(60, 330 // max(1, minutes)))) if before else None
+    except (ValueError, TypeError, KeyError):
+        return data
+    return dict(data, structure=st, structure_at=at)
 
 
 def past_chart(db_path, symbol: str, day: str | None, name: str | None = None) -> dict | None:
@@ -436,8 +456,11 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                 elif not tf and not cur().day_bars(symbol):
                     # 監視銘柄から外れた銘柄（起動し直して選び直された など）は、保存した足から
                     data = past_chart(db_path, symbol, day or None, cur().names.get(symbol))
-                self._send(json.dumps(data or cur().chart_data(symbol, tf), ensure_ascii=False).encode("utf-8"),
-                           "application/json")
+                data = data or cur().chart_data(symbol, tf)
+                at = q.get("at", [""])[0][:40]
+                if at:
+                    data = structure_at(data, at)   # 取引から開いたときは、買った時点の割高・割安ゾーン
+                self._send(json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
             elif self.path.split("?")[0] == "/analysis":
                 from . import analysis
                 self._send(analysis.PAGE.encode("utf-8"), "text/html; charset=utf-8")

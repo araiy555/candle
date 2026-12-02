@@ -544,3 +544,15 @@ def test_tweezer_backtest_replays_bars_through_the_engine():
     assert t.strategy_id == "tweezer_bottom" and t.entry_price > 1006 and t.exit_reason == "時間決済"
     assert t.initial_stop == 995 and t.pnl() > 0
     assert "1回  勝率 100%" in dipcheck._trade_summary(trades)
+
+
+def test_chart_zone_is_recomputed_as_of_the_buy_time():
+    from candle.web import structure_at
+    t0 = datetime(2026, 12, 2, 9, 0, tzinfo=JST)
+    closes = [1000] * 5 + [1000 + i * 5 for i in range(1, 9)] + [1035, 1030, 1025] + [1030 + i * 10 for i in range(1, 9)]
+    rows = [dict(t=(t0 + timedelta(minutes=i)).isoformat(), o=c, h=c + 1, l=c - 1, c=c, v=100) for i, c in enumerate(closes)]
+    data = dict(symbol="5803", minutes=1, bars=rows, structure=dict(high=999))
+    at = (t0 + timedelta(minutes=16)).isoformat()              # 1,041 までの上昇のあと、押したところで買った
+    out = structure_at(data, at)
+    assert out["structure_at"] == at and out["structure"]["high"] == 1041 and out["structure"]["low"] == 999
+    assert out["bars"] == rows and data["structure"] == dict(high=999)   # 足はそのまま、元のデータは変えない
