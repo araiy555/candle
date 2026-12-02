@@ -528,3 +528,19 @@ def test_chart_of_a_symbol_dropped_from_watchlist_comes_from_saved_bars(tmp_path
     d = _json.loads(_u.urlopen(url).read())
     assert len(d["bars"]) == 5 and d["name"] == "オンコリス" and d["day"] == "2026-11-24"
     srv.shutdown()
+
+
+def test_tweezer_backtest_replays_bars_through_the_engine():
+    from candle import dipcheck
+    from candle.settings import TradeSettings
+    st = TradeSettings.from_dict({"vwap_rule": "off", "min_range_pct": 0, "min_drop_pct": 0, "quiet_open_min": 0,
+                                  "stop_mode": "pattern_low", "trail_mode": "none"})
+    bars = make_bars(DOWN + [(1010, 1011, 995, 998), (998, 1008, 995, 1006), (1006, 1012, 1005, 1011),
+                             (1011, 1030, 1010, 1028)] + [(1028, 1029, 1027, 1028)] * 3, "7203")
+    for b in bars:
+        b.volume = 1000
+    trades = dipcheck.replay_engine({("7203", "2026-11-24"): bars}, st)
+    (t,) = trades
+    assert t.strategy_id == "tweezer_bottom" and t.entry_price > 1006 and t.exit_reason == "時間決済"
+    assert t.initial_stop == 995 and t.pnl() > 0
+    assert "1回  勝率 100%" in dipcheck._trade_summary(trades)

@@ -48,6 +48,7 @@ CREATE INDEX IF NOT EXISTS trades_mode ON trades(mode, strategy_id);
 
 class Store:
     def __init__(self, path: str | Path):
+        self.path = None if str(path) == ":memory:" else Path(path)
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(path))

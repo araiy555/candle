@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import sqlite3
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from . import discount
 from .bars import JST, Bar
@@ -176,24 +177,56 @@ def compare(days: dict, label: str) -> None:
 
 def fetch_and_compare(cfg, symbols: list[str] | None = None) -> int:
     """Yahoo Finance から過去の足（1分足 約1か月・5分足 約2か月）を取り込んで、ルールごとの成績を比べる。"""
-    import time as _time
-    from datetime import timedelta
-
     from .store import Store
-    from .yahoo import URL, parse_chart
-    import requests
 
     store = Store(cfg.db_path)
-    if not symbols:
-        wl = store.latest_watchlist()
-        symbols = [r["symbol"] for r in wl[1]] if wl else []
+    symbols = _symbols(store, symbols)
     if not symbols:
         print("銘柄がありません。銘柄コードを指定してください。例: py -m candle dipbt 5803 6479")
         return 1
+    if not fetch(store, symbols):
+        return 1
+    store.close()
+    print("\n=== 割安ゾーンの押し目：過去の足で、ルールどおりに売買していたら ===")
+    print("（買い＝確認した足の終値、損切り＝押しの安値の少し下、1回50万円以内、引けは15:20。手数料・すべりは含まない）")
+    for minutes, label in ((1, "1分足（約1か月）"), (5, "5分足（約2か月）")):
+        days, _ = _load(cfg.db_path, minutes, None, None)
+        days = {k: v for k, v in days.items() if k[0] in symbols}
+        if days:
+            compare(days, label)
+    print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
+    return 0
+
+
+def _symbols(store, symbols):
+    if symbols:
+        return symbols
+    wl = store.latest_watchlist()
+    return [r["symbol"] for r in wl[1]] if wl else []
+
+
+def fetch(store, symbols: list[str]) -> bool:
+    """Yahoo Finance から、1分足（約1か月）と5分足（約2か月）を取り込む。今日すでに取り込んだ銘柄は飛ばす。"""
+    import json as _json
+    import time as _time
+
+    import requests
+
+    from .yahoo import URL, parse_chart
+    mark = store.path.parent / "yahoo_fetched.json" if store.path else None
+    try:
+        done = _json.loads(mark.read_text(encoding="utf-8")) if mark and mark.exists() else {}
+    except (OSError, ValueError):
+        done = {}
+    today = datetime.now(JST).strftime("%Y-%m-%d")
+    todo = [s for s in symbols if done.get(s) != today]
+    if not todo:
+        print("今日はもう過去の足を取り込んであります。")
+        return True
     now = int(datetime.now(JST).timestamp())
-    print(f"{len(symbols)}銘柄の過去の足を取り込んでいます（1銘柄で数秒。止めるときは Ctrl+C）")
+    print(f"{len(todo)}銘柄の過去の足を取り込んでいます（1銘柄で数秒。止めるときは Ctrl+C）")
     ok = 0
-    for n, sym in enumerate(symbols, 1):
+    for n, sym in enumerate(todo, 1):
         got = 0
         try:
             for k in range(4):                         # 1分足は1回に7日分まで。約1か月分を4回に分けて取る
@@ -214,19 +247,118 @@ def fetch_and_compare(cfg, symbols: list[str] | None = None) -> int:
             ok += got > 0
         except Exception as e:
             print(f"  {sym}: 取り込めませんでした（{e}）")
-        print(f"  {n}/{len(symbols)} {sym}: {got:,}本", flush=True)
+        print(f"  {n}/{len(todo)} {sym}: {got:,}本", flush=True)
+        if got:
+            done[sym] = today
         _time.sleep(0.4)
     store.conn.commit()
-    store.close()
+    if mark:
+        try:
+            mark.write_text(_json.dumps(done), encoding="utf-8")
+        except OSError:
+            pass
     if not ok:
         print("過去の足を1本も取り込めませんでした。")
+        return False
+    return True
+
+
+# --- 毛抜き底：実際のプログラム（テストモード）に、過去の足を1本ずつ流して確かめる -------------------------
+
+def replay_engine(days: dict, settings, htf: bool = False) -> list:
+    """保存した足を、時刻順に、テストモードのエンジンへ流す。設定画面の内容で売買した結果（取引の一覧）を返す。
+
+    足の中の値動きは「始値→（陽線なら安値→高値、陰線なら高値→安値）→終値」の順とみなす。
+    VWAP は足から計算する。地合い（先物・TOPIX）は過去の分が無いので見ない。
+    htf=True なら、1時間足が下降のときは見送る。
+    """
+    from dataclasses import replace as _replace
+
+    from .engine import PaperEngine
+    from .risk import RiskLimits, RiskManager
+    from .store import Store
+
+    st = _replace(settings, tweezer_trade="on", dip_trade="off")
+    rm = RiskManager(RiskLimits())
+    rm.feed_ok = True
+    eng = PaperEngine(Store(":memory:"), rm, enabled={"tweezer_bottom"}, trade_enabled=True, settings=st,
+                      notify=None, notify_ids=set())
+    # 速さのため、売買に関係しない判定と画面用の集計は止める
+    eng.build_snapshot = lambda now: {}
+    eng.sweep_on, eng.fvg_kinds, eng.va_on, eng.dip_on, eng.walls, eng.opening = False, set(), False, False, None, None
+    by_day: dict = defaultdict(list)
+    for (sym, d), bars in days.items():
+        by_day[d].append((sym, bars))
+    past: dict = defaultdict(list)
+    for d in sorted(by_day):
+        vw: dict = defaultdict(lambda: [0.0, 0.0])
+        stream = sorted((b.start, sym, b) for sym, bars in by_day[d] for b in bars)
+        last_clock = None
+        for _, sym, b in stream:
+            pv = vw[sym]
+            pv[0] += (b.high + b.low + b.close) / 3 * b.volume
+            pv[1] += b.volume
+            eng.quotes[sym] = {"VWAP": pv[0] / pv[1] if pv[1] else None}
+            t0 = b.start
+            path = [b.open] + ([b.low, b.high] if b.close >= b.open else [b.high, b.low]) + [b.close]
+            for k, px in enumerate(path):
+                eng.on_price(sym, px, t0 + timedelta(seconds=10 + k * 12))
+            eng.on_bar(b)
+            if htf and sym in eng.pending and _htf_down(past[sym][-5 * 330:], list(eng.history.get(sym, []))):
+                eng.pending.pop(sym, None)                  # 1時間足が下降なら、この合図では買わない
+            if b.end != last_clock:
+                eng.on_clock(b.end)                          # 時刻ごとに1回（時間での決済のため）
+                last_clock = b.end
+        end = datetime.fromisoformat(d + "T15:31:00+09:00")
+        eng.on_clock(end)
+        for sym, bars in by_day[d]:
+            past[sym] += bars
+    return [t for t in eng.store.load_trades("paper") if not t.is_open]
+
+
+def _trade_summary(trades: list) -> str:
+    n = len(trades)
+    if not n:
+        return "取引 0回"
+    pnls = [t.pnl() for t in trades]
+    win = sum(1 for x in pnls if x > 0)
+    gain, loss = sum(x for x in pnls if x > 0), -sum(x for x in pnls if x < 0)
+    pf = f"{gain / loss:.2f}" if loss else "負けなし"
+    return (f"{n:>4}回  勝率 {win / n * 100:>3.0f}%  合計 {sum(pnls):>+10,.0f}円  1回あたり {sum(pnls) / n:>+7,.0f}円  "
+            f"期待値 {sum(t.r_multiple() for t in trades) / n:>+.2f}R  PF {pf}")
+
+
+def tweezer_backtest(cfg, symbols: list[str] | None = None) -> int:
+    """過去の足を取り込んで、毛抜き底を今の設定のまま売買していたらどうなったかを出す。"""
+    from .settings import TradeSettings
+    from .store import Store
+
+    store = Store(cfg.db_path)
+    symbols = _symbols(store, symbols)
+    if not symbols:
+        print("銘柄がありません。銘柄コードを指定してください。例: py -m candle tweezerbt 5803 6479")
         return 1
-    print("\n=== 割安ゾーンの押し目：過去の足で、ルールどおりに売買していたら ===")
-    print("（買い＝確認した足の終値、損切り＝押しの安値の少し下、1回50万円以内、引けは15:20。手数料・すべりは含まない）")
+    if not fetch(store, symbols):
+        return 1
+    store.close()
+    settings = TradeSettings.load(cfg.data_dir / "settings.json")
+    print("\n=== 毛抜き底：過去の足で、今の設定のまま売買していたら ===")
+    print(f"（損切り {settings.stop_mode}:{settings.stop_value:g}、トレーリング {settings.trail_mode}:{settings.trail_value:g}、"
+          f"VWAPの条件 {settings.vwap_rule}、足の平均値幅率の下限 {settings.min_range_pct:g}%、"
+          f"寄り付き後に待つ {settings.quiet_open_min:g}分。地合いの判定は無し。手数料・すべりは含まない）")
     for minutes, label in ((1, "1分足（約1か月）"), (5, "5分足（約2か月）")):
         days, _ = _load(cfg.db_path, minutes, None, None)
         days = {k: v for k, v in days.items() if k[0] in symbols}
-        if days:
-            compare(days, label)
+        if not days:
+            continue
+        print(f"\n--- {label}：{len({d for _, d in days})}日・{len({s for s, _ in days})}銘柄 ---")
+        for name, htf in (("今の設定", False), ("1時間足が下降なら見送る", True)):
+            trades = replay_engine(days, settings, htf=htf)
+            print(f"  {name:<14} {_trade_summary(trades)}")
+            if not htf and trades:
+                by = defaultdict(int)
+                for t in trades:
+                    by[t.exit_reason] += 1
+                print("    手じまい：" + "／".join(f"{k} {v}回" for k, v in by.items()))
     print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
     return 0
