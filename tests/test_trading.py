@@ -556,3 +556,10 @@ def test_chart_zone_is_recomputed_as_of_the_buy_time():
     out = structure_at(data, at)
     assert out["structure_at"] == at and out["structure"]["high"] == 1041 and out["structure"]["low"] == 999
     assert out["bars"] == rows and data["structure"] == dict(high=999)   # 足はそのまま、元のデータは変えない
+
+
+def test_no_new_buys_from_15_00():
+    e, _ = engine()
+    day = datetime(2026, 12, 3, 0, 0, tzinfo=JST)
+    assert e._check("dip_buy", "5803", 1000, 990, day.replace(hour=14, minute=59))[0] > 0
+    assert e._check("dip_buy", "5803", 1000, 990, day.replace(hour=15, minute=0)) == (0, "15時以降は買わない")

@@ -36,7 +36,7 @@ class PaperEngine:
     mode_label = "テスト（仮想売買）"
 
     def __init__(self, store: Store, risk: RiskManager, params: Params | None = None,
-                 slippage: float = 0.0005, exit_after: time = time(15, 20),
+                 slippage: float = 0.0005, exit_after: time = time(15, 20), entry_until: time = time(15, 0),
                  enabled: set[str] | None = None, trade_enabled: bool = True,
                  notify=None, notify_ids: set[str] | None = None,
                  settings: TradeSettings | None = None, flow_params: FlowParams | None = None,
@@ -53,7 +53,7 @@ class PaperEngine:
         self.last_bar: datetime | None = None    # 最後に足が確定した時刻
         self.warnings: dict[str, str] = {}
         self.params = params or Params()
-        self.slippage, self.exit_after = slippage, exit_after
+        self.slippage, self.exit_after, self.entry_until = slippage, exit_after, entry_until
         self.strategies = [s for s in STRATEGIES if enabled is None or s.id in enabled]
         ids = {s.id for s in self.strategies}
         wanted = ids | (notify_ids or set())
@@ -1009,6 +1009,8 @@ class PaperEngine:
         """新規買いの可否と数量。"""
         if ts.time() >= self.exit_after:
             return 0, "時間外"
+        if ts.astimezone(JST).time() >= self.entry_until:
+            return 0, "15時以降は買わない"
         self.apply_sizing()
         if self.market_state(ts)["halt"]:
             return 0, "地合い悪化で新規停止中"
