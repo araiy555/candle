@@ -336,3 +336,24 @@ def test_no_retry_after_a_loss_on_the_same_day():
     e.on_price("5803", 1022, seq[-1].end + timedelta(seconds=1))
     assert e.open == []
     assert any("今日この銘柄で損切りになった" in str(s.values()) for s in e.store.recent_signals("paper"))
+
+
+def test_dip_can_trail_by_percent_from_the_high():
+    from dataclasses import replace
+    from datetime import timedelta
+    from candle.engine import PaperEngine
+    from candle.risk import RiskLimits, RiskManager
+    from candle.store import Store
+    rm = RiskManager(RiskLimits())
+    rm.feed_ok = True
+    e = PaperEngine(Store(":memory:"), rm, enabled=set(), slippage=0.0, notify=lambda *a: None)
+    e.update_settings({"min_range_pct": 0, "vwap_rule": "off"})
+    e.dip_params = replace(OldParams(), trail="percent", trail_pct=0.5)
+    seq = bars(UP + DOWN + BOUNCE + CONFIRM)
+    for b in seq:
+        e.on_bar(b)
+    e.on_price("5803", 1022, seq[-1].end + timedelta(seconds=1))
+    (t,) = e.open
+    assert (t.trail_mode, t.trail_value) == ("percent", 0.5)
+    e.on_price("5803", 1040, seq[-1].end + timedelta(minutes=1))
+    assert e.open[0].stop == 1040 * 0.995

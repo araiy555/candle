@@ -981,13 +981,13 @@ class PaperEngine:
         st = self.settings
         target = self.targets.pop((strategy_id, symbol, sig_time.isoformat()), None)
         if strategy_id == DIP_STRATEGY:
-            return low, target, "r_step"
+            return low, target, self.dip_params.trail
         return st.initial_stop(entry, low), target, st.trail_mode
 
     def _trail_value(self, strategy_id, trail_mode) -> float:
         """取引に残すトレーリングの値。R方式では「買値へ上げる利益（R）」（割安ゾーンの押し目だけ設定あり）。"""
         if strategy_id == DIP_STRATEGY:
-            return self.dip_params.be_at
+            return self.dip_params.trail_pct if trail_mode == "percent" else self.dip_params.be_at
         return 0.0 if trail_mode == "r_step" else self.settings.trail_value
 
     def _enter(self, strategy_id, symbol, sig_time, low, price, ts) -> None:
