@@ -37,8 +37,6 @@ class DipParams:
     lunch_exit: str = "11:25"    # 前場の終わりに、利益が出ていない分は売る（昼休みをまたがない）。"" なら売らない
     be_at: float = 2.0           # 損切りを買値へ上げる利益（R）。2.0 なら +2Rで買値、+3Rで+1R…（前は1.0）
     no_retry: bool = True        # その日に負けた銘柄は、もう買わない
-    trail: str = "r_step"        # 損切りの引き上げ方: r_step=Rごと（be_at から）/ percent=高値から trail_pct % 下に追従
-    trail_pct: float = 0.5
 
 
 @dataclass
