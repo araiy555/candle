@@ -961,11 +961,12 @@ class PaperEngine:
 
     # --- 売買 ---------------------------------------------------------------
     def _plan(self, strategy_id, symbol, sig_time, entry, low) -> tuple[float, float | None, str]:
-        """損切り・利確・トレーリングの決め方。割安ゾーンの押し目は、押しの安値で切り、上昇の高値で利確する。"""
+        """損切り・利確・トレーリングの決め方。割安ゾーンの押し目は、押しの安値で切り、上昇の高値で利確する。
+        損切りは、+1R（損切り幅と同じだけ上がった）で建値へ、+2Rで+1Rへ…と1Rごとに引き上げる。"""
         st = self.settings
         target = self.targets.pop((strategy_id, symbol, sig_time.isoformat()), None)
         if strategy_id == DIP_STRATEGY:
-            return low, target, "none"
+            return low, target, "r_step"
         return st.initial_stop(entry, low), target, st.trail_mode
 
     def _enter(self, strategy_id, symbol, sig_time, low, price, ts) -> None:

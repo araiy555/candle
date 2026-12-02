@@ -86,9 +86,9 @@ def test_test_mode_buys_and_takes_profit_at_the_leg_high():
     e.on_price("5803", 1022, seq[-1].end + timedelta(seconds=1))             # 次に届いた株価で買う
     (t,) = e.open
     assert (t.strategy_id, t.entry_price, t.initial_stop, t.take_profit, t.trail_mode) == \
-        ("dip_buy", 1022, round(1010 * 0.9995, 4), 1050, "none")
+        ("dip_buy", 1022, round(1010 * 0.9995, 4), 1050, "r_step")
     e.on_price("5803", 1040, seq[-1].end + timedelta(minutes=1))
-    assert e.open
+    assert e.open and e.open[0].stop == e.open[0].entry_price      # +1R（約12.5円）上がったので、損切りを建値へ引き上げ
     e.on_price("5803", 1050, seq[-1].end + timedelta(minutes=2))
     (done,) = e.store.load_trades("paper")
     assert (done.exit_reason, done.exit_price, done.pnl()) == ("利確", 1050, 28 * done.qty)
