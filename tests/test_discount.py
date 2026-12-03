@@ -336,3 +336,29 @@ def test_no_retry_after_a_loss_on_the_same_day():
     e.on_price("5803", 1022, seq[-1].end + timedelta(seconds=1))
     assert e.open == []
     assert any("今日この銘柄で損切りになった" in str(s.values()) for s in e.store.recent_signals("paper"))
+
+
+def test_runner_keeps_the_trade_past_the_target_and_trails_by_percent():
+    from dataclasses import replace
+    from datetime import timedelta
+    from candle.engine import PaperEngine
+    from candle.risk import RiskLimits, RiskManager
+    from candle.store import Store
+    rm = RiskManager(RiskLimits())
+    rm.feed_ok = True
+    e = PaperEngine(Store(":memory:"), rm, enabled=set(), slippage=0.0, notify=lambda *a: None)
+    e.update_settings({"min_range_pct": 0, "vwap_rule": "off"})
+    e.dip_params = replace(OldParams(), runner_pct=0.5)
+    seq = bars(UP + DOWN + BOUNCE + CONFIRM)
+    for b in seq:
+        e.on_bar(b)
+    t0 = seq[-1].end
+    e.on_price("5803", 1022, t0 + timedelta(seconds=1))
+    e.on_price("5803", 1050, t0 + timedelta(minutes=1))                     # 利確の値段（上昇の高値）
+    (t,) = e.open                                                            # 売らずに持ったまま
+    assert (t.take_profit, t.trail_mode, t.stop) == (None, "percent", 1050 * 0.995)
+    e.on_price("5803", 1080, t0 + timedelta(minutes=2))
+    assert e.open[0].stop == 1080 * 0.995
+    e.on_price("5803", 1074, t0 + timedelta(minutes=3))                     # 高値から0.5%超下げた
+    (done,) = e.store.load_trades("paper")
+    assert (done.exit_reason, done.exit_price) == ("トレーリング", 1074)

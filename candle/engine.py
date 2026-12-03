@@ -944,6 +944,12 @@ class PaperEngine:
             if price < t.stop:
                 reason = "初期損切り" if t.stop == t.initial_stop else "トレーリング"
                 self._close(t, ts, price, reason)
+            elif t.take_profit is not None and price >= t.take_profit and self._runs_on(t):
+                # 利確の値段に届いたら売らずに、そこから高値の一定率下への追従に切り替える
+                t.take_profit, t.trail_mode, t.trail_value = None, "percent", self.dip_params.runner_pct
+                t.trail(price)
+                self.store.save_trade(t)
+                log.info("利確の値段を超えたので追従に切り替え %s %s 損切り %s", t.strategy_id, symbol, t.stop)
             elif t.take_profit is not None and price >= t.take_profit:
                 self._close(t, ts, price, "利確")
             elif t.trail(price):
@@ -951,6 +957,10 @@ class PaperEngine:
                 log.info("損切り引き上げ %s %s → %s", t.strategy_id, symbol, t.stop)
         for strategy_id, sig_time, low in self.pending.pop(symbol, []):
             self._enter(strategy_id, symbol, sig_time, low, price, ts)
+
+    def _runs_on(self, t: Trade) -> bool:
+        """利確の値段で売らずに、追従に切り替える取引か（割安ゾーンの押し目で、runner_pct が設定されているとき）。"""
+        return t.strategy_id == DIP_STRATEGY and self.dip_params.runner_pct > 0
 
     def on_clock(self, now: datetime) -> None:
         now = now.astimezone(JST)
