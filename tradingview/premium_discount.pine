@@ -65,7 +65,7 @@ f_dip(n, ihOff, ilOff, legLow, hi, mid) =>
     dip  = 1e20
     conf = float(na)
     jOff = int(na)
-    if n + 1 >= 10 and ihOff >= 2
+    if not na(ihOff) and not na(ilOff) and n + 1 >= 10 and ihOff >= 2
         // 押しの安値（高値の後でいちばん安い足。同じ値なら新しいほう）
         for k = 0 to ihOff - 1
             if low[k] < dip
