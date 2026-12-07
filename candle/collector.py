@@ -311,11 +311,15 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                         mkt_symbols = {}
                 sink.set_market(mkt_symbols, mkt_labels, mkt_problems)
                 log.info("監視銘柄 %d 件を登録しました: %s", len(symbols), " ".join(symbols))
+                # 保存済みの足の読み込みは、配信につなぐ前に済ませる（つないだ後だと受信が止まり、
+                # kabuステーションに切られる）
+                t0 = time.monotonic()
+                sink.set_universe(symbols, store.known_names(), cfg.bar_minutes)
+                log.info("保存済みの足を読み込みました（%.1f秒）", time.monotonic() - t0)
                 async with websockets.connect(cfg.ws_url, ping_interval=None, **_NO_PROXY,
                                               max_size=None) as ws:
                     log.info("PUSH配信に接続しました (%s)", cfg.ws_url)
                     opened = time.monotonic()
-                    sink.set_universe(symbols, store.known_names(), cfg.bar_minutes)
                     feed(True)
                     sink.report("feed", None)
                     connected_at, last_stock, checked = datetime.now(JST), None, 0.0
@@ -353,7 +357,11 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                                         sink.report("silence", None)      # 取引時間中に株価が届き始めた
                                         silent_count = 0
                                     last_stock = datetime.now(JST)
+                                t1 = time.monotonic()
                                 pipe.handle(data)
+                                if time.monotonic() - t1 > 1.0:
+                                    log.warning("配信1件の処理に %.1f 秒かかりました（%s）",
+                                                time.monotonic() - t1, data.get("Symbol"))
                             except Exception as e:
                                 # 1件の処理の失敗で受信全体を止めない。原因は画面とログに残す。
                                 errors += 1
