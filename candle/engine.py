@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from collections import defaultdict, deque
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 
 from .bars import JST, SESSIONS, Bar, in_continuous
 from types import SimpleNamespace
@@ -765,6 +765,20 @@ class PaperEngine:
         self._signal(self.mode, VA_STRATEGY, bar.symbol, sig.time, sig.price, sig.low, "通知のみ",
                      sig.note, self.vwap(bar.symbol))
 
+    @staticmethod
+    def _dip_gap(history, leg_time: str, before_min: int = 30, max_gap_min: int = 3) -> bool:
+        """上昇の高値の30分前（寄り付きより前なら寄り付き）から今までの足に、途中の抜けがあるか。"""
+        bars = list(history)
+        if not bars:
+            return True
+        leg = datetime.fromisoformat(leg_time)
+        open_ = leg.replace(hour=9, minute=0, second=0, microsecond=0)
+        since = max(open_, leg - timedelta(minutes=before_min))
+        span = [b for b in bars if b.start >= since]
+        if not span:
+            return True
+        return any((b.start - a.start).total_seconds() > max_gap_min * 60 for a, b in zip(span, span[1:]))
+
     def _check_dip(self, bar: Bar, history) -> None:
         """足の確定ごとに、割安ゾーンの押し目から戻し始めたかを判定して通知・記録する（売買はしない）。"""
         if not self.dip_on:
@@ -772,6 +786,8 @@ class PaperEngine:
         sig = discount.detect(list(history)[-330:], self.dip_params)
         if sig is None:
             return
+        if self._dip_gap(history, sig.metrics["leg_time"]):
+            return          # 受信が途切れて足が抜けている間の判定は、値動きを見誤るので使わない
         key = (bar.symbol, sig.metrics["leg_time"])           # 同じ上昇については1回だけ
         if key in self._dip_done:
             return

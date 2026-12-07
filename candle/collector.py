@@ -326,6 +326,15 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                 t0 = time.monotonic()
                 sink.set_universe(symbols, store.known_names(), cfg.bar_minutes)
                 log.info("保存済みの足を読み込みました（%.1f秒）", time.monotonic() - t0)
+                if hasattr(sink, "fetch_gaps"):
+                    # 受信が途切れていた分の当日の足を、公開データから取って埋める
+                    try:
+                        got = await asyncio.to_thread(sink.fetch_gaps, symbols, cfg.bar_minutes)
+                        n = sink.fill_gaps(got) if got else 0
+                        if n:
+                            log.info("抜けていた当日の足 %d 本を公開データで埋めました（%d 銘柄）", n, len(got))
+                    except Exception:
+                        log.exception("当日の足の穴埋めでエラーが発生しました")
                 # 受信は別スレッドで行う。candle の処理が重くても、受信が止まって切られないように
                 ws = await asyncio.to_thread(_sync_connect, cfg.ws_url)
                 inbox: deque = deque()

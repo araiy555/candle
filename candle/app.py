@@ -12,6 +12,7 @@ import threading
 import time
 from datetime import datetime, time as dtime
 
+from .bars import JST
 from .config import Config
 from .engine import PaperEngine
 from .patterns import NOTIFY_CHOICES, STRATEGIES
@@ -77,6 +78,51 @@ class App:
         self.engine.watchlist, self.engine.names = symbols, names
         self.engine.load_history(symbols, minutes)
         self.fetch_history(symbols)
+
+    # --- 受信が途切れた分の、当日の足の穴埋め -----------------------------------
+    def fetch_gaps(self, symbols: list[str], minutes: int) -> dict:
+        """当日の足が抜けている銘柄について、公開データ（Yahoo）から当日の足を取る（ネット通信。別スレッド用）。"""
+        if os.environ.get("CANDLE_NO_HISTORY") or self.engine is None or minutes not in (1, 5):
+            return {}
+        from .yahoo import fetch
+        now = datetime.now(JST)
+        if now.hour < 9:
+            return {}
+        open_ = now.replace(hour=9, minute=0, second=0, microsecond=0)
+        got, failed = {}, 0
+        for sym in symbols:
+            if not sym.isdigit() and not sym[:3].isdigit():
+                continue
+            bars = [b for b in self.engine.history.get(sym, ()) if b.start >= open_]
+            expected = int((min(now, now.replace(hour=15, minute=30)) - open_).total_seconds() // (minutes * 60))
+            if len(bars) >= expected - 3:
+                continue                      # ほぼ揃っている
+            try:
+                got[sym] = [b for b in fetch(sym, days=1, minutes=minutes) if b.start >= open_]
+                failed = 0
+            except Exception as e:
+                failed += 1
+                log.info("当日の足を取れませんでした %s: %s", sym, e)
+                if failed >= 5:
+                    break
+            time.sleep(0.3)
+        return got
+
+    def fill_gaps(self, got: dict) -> int:
+        """取った当日の足で、抜けている分だけを埋める（自分で受信した足は上書きしない）。"""
+        now, added = datetime.now(JST), 0
+        for sym, bars in got.items():
+            h = self.engine.history[sym]
+            have = {b.start for b in h}
+            new = [b for b in bars if b.start not in have and b.end <= now]
+            if not new:
+                continue
+            merged = sorted(list(h) + new, key=lambda b: b.start)
+            h.clear()
+            h.extend(merged)
+            self.store.save_bars(new, source="yahoo", replace=False)
+            added += len(new)
+        return added
 
     # --- 過去データ（1時間足・日足）の取り込み ---------------------------------
     def fetch_history(self, symbols: list[str], fetcher=None, pause: float = 0.6) -> None:
