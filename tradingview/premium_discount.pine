@@ -19,21 +19,21 @@ fvgMin   = 0.0003
 var int dayStart = na
 if timeframe.change("D")
     dayStart := bar_index
-n = na(dayStart) ? 0 : bar_index - dayStart      // 今の足は、当日の何本目か（0から）
+nDay = na(dayStart) ? 0 : bar_index - dayStart      // 今の足は、当日の何本目か（0から）
 
 // 直近の上昇（1本前までの足で探す）。戻り値：[高値の足, 起点の足, 上昇の安値, 上昇の高値]（足はいくつ前か）
-f_leg(int n) =>
-    int   ihOff  = na
-    int   ilOff  = na
-    float legLow = na
-    float hi     = -1e20
+f_leg(n) =>
+    ihOff  = int(na)
+    ilOff  = int(na)
+    legLow = float(na)
+    hi     = -1e20
     if n >= 1
         for k = 1 to n
             if high[k] > hi
                 hi    := high[k]
                 ihOff := k
     if not na(ihOff) and n - ihOff >= 3
-        float lo = 1e20
+        lo = 1e20
         for k = ihOff + 1 to n
             if low[k] < lo
                 lo    := low[k]
@@ -55,16 +55,16 @@ f_leg(int n) =>
             ilOff := na
     [ihOff, ilOff, legLow, hi]
 
-[ihOff, ilOff, legLow, legHigh] = f_leg(n)
-legOk = not na(ihOff) and not na(ilOff)
-mid   = legOk ? (legLow + legHigh) / 2 : na
+[gIh, gIl, gLow, gHigh] = f_leg(nDay)
+legOk = not na(gIh) and not na(gIl)
+gMid  = legOk ? (gLow + gHigh) / 2 : na
 
 // 割安ゾーンの押し目（今の足が確定した時点で判定）。戻り値：[サインか, 押しの安値, 戻り高値]
-f_dip(int n, int ihOff, int ilOff, float legLow, float hi, float mid) =>
-    bool  sig  = false
-    float dip  = 1e20
-    float conf = na
-    int   jOff = na
+f_dip(n, ihOff, ilOff, legLow, hi, mid) =>
+    sig  = false
+    dip  = 1e20
+    conf = float(na)
+    jOff = int(na)
     if n + 1 >= 10 and ihOff >= 2
         // 押しの安値（高値の後でいちばん安い足。同じ値なら新しいほう）
         for k = 0 to ihOff - 1
@@ -81,7 +81,7 @@ f_dip(int n, int ihOff, int ilOff, float legLow, float hi, float mid) =>
         ok := ok and above
         // 上昇の確認：押しの途中の最後の戻り高値を、終値で上に抜けた（初めて）
         if ok
-            int upOff = na
+            upOff = int(na)
             if jOff + 1 <= ihOff - 1
                 for k = jOff + 1 to ihOff - 1
                     if close[k] > open[k]
@@ -125,20 +125,20 @@ f_dip(int n, int ihOff, int ilOff, float legLow, float hi, float mid) =>
         sig := ok
     [sig, dip, conf]
 
-[isDip, dipLow, confHigh] = f_dip(n, ihOff, ilOff, legLow, legHigh, mid)
+[isDip, dipLow, confHigh] = f_dip(nDay, gIh, gIl, gLow, gHigh, gMid)
 
 var float lastLegT = na
 if showDip and legOk and isDip and barstate.isconfirmed
-    legT = time[ihOff]
+    legT = time[gIh]
     if legT != lastLegT                         // 同じ上昇については1回だけ
         lastLegT := legT
         stop = dipLow * (1 - stopBuf)
-        rr   = (legHigh - close) / (close - stop)
+        rr   = (gHigh - close) / (close - stop)
         label.new(bar_index, low, "押し目買い\n買い " + str.tostring(close) + "\n損切り " + str.tostring(stop, "#.0") +
-                  "\n利確 " + str.tostring(legHigh) + "\nRR 1:" + str.tostring(rr, "#.0"),
+                  "\n利確 " + str.tostring(gHigh) + "\nRR 1:" + str.tostring(rr, "#.0"),
                   yloc = yloc.belowbar, style = label.style_label_up, color = color.new(color.teal, 0),
                   textcolor = color.white, size = size.small)
-        line.new(bar_index, legHigh, bar_index + 15, legHigh, color = color.teal, width = 2)
+        line.new(bar_index, gHigh, bar_index + 15, gHigh, color = color.teal, width = 2)
         line.new(bar_index, stop, bar_index + 15, stop, color = color.red, width = 2)
         line.new(bar_index, close, bar_index + 15, close, color = color.gray, style = line.style_dotted)
 
@@ -152,10 +152,10 @@ if barstate.islast
     box.delete(bPrem), box.delete(bDisc)
     line.delete(lMid), line.delete(lHigh), line.delete(lLow)
     if legOk
-        left  = bar_index - ilOff
+        left  = bar_index - gIl
         right = bar_index + extendR
-        bPrem := box.new(left, legHigh, right, mid, border_color = na, bgcolor = colPrem, text = "割高ゾーン", text_color = color.red, text_size = size.small, text_valign = text.align_top)
-        bDisc := box.new(left, mid, right, legLow, border_color = na, bgcolor = colDisc, text = "割安ゾーン", text_color = color.teal, text_size = size.small, text_valign = text.align_bottom)
-        lMid  := line.new(left, mid, right, mid, color = color.gray, style = line.style_dashed)
-        lHigh := line.new(bar_index - ihOff, legHigh, right, legHigh, color = color.red, width = 2)
-        lLow  := line.new(left, legLow, right, legLow, color = color.teal, width = 2)
+        bPrem := box.new(left, gHigh, right, gMid, border_color = na, bgcolor = colPrem, text = "割高ゾーン", text_color = color.red, text_size = size.small, text_valign = text.align_top)
+        bDisc := box.new(left, gMid, right, gLow, border_color = na, bgcolor = colDisc, text = "割安ゾーン", text_color = color.teal, text_size = size.small, text_valign = text.align_bottom)
+        lMid  := line.new(left, gMid, right, gMid, color = color.gray, style = line.style_dashed)
+        lHigh := line.new(bar_index - gIh, gHigh, right, gHigh, color = color.red, width = 2)
+        lLow  := line.new(left, gLow, right, gLow, color = color.teal, width = 2)
