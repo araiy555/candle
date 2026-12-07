@@ -7,6 +7,12 @@ import time
 
 import websockets
 
+try:   # websockets 15以降は、WindowsのOSのプロキシ設定を自動で使う。localhost宛てなので使わせない
+    import inspect as _inspect
+    _NO_PROXY = {"proxy": None} if "proxy" in _inspect.signature(websockets.connect.__init__).parameters else {}
+except (TypeError, ValueError):
+    _NO_PROXY = {}
+
 URL = "ws://localhost:18080/kabusapi/websocket"
 
 
@@ -14,7 +20,7 @@ async def main(seconds: int = 60) -> None:
     print(f"{URL} に接続します（{seconds}秒）")
     start, count = time.monotonic(), 0
     try:
-        async with websockets.connect(URL, ping_interval=None, max_size=None) as ws:
+        async with websockets.connect(URL, ping_interval=None, max_size=None, **_NO_PROXY) as ws:
             print("接続しました。受信を数えます…")
             last = start
             while time.monotonic() - start < seconds:

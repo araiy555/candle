@@ -235,6 +235,12 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
     """
     import websockets  # 実接続時のみ必要
 
+    try:   # websockets 15以降は、WindowsのOSのプロキシ設定を自動で使う。localhost宛てなので使わせない
+        import inspect as _inspect
+        _NO_PROXY = {"proxy": None} if "proxy" in _inspect.signature(websockets.connect.__init__).parameters else {}
+    except (TypeError, ValueError):
+        _NO_PROXY = {}
+
     stop = stop or asyncio.Event()
     store = Store(cfg.db_path)
     if app is not None:
@@ -305,7 +311,7 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                         mkt_symbols = {}
                 sink.set_market(mkt_symbols, mkt_labels, mkt_problems)
                 log.info("監視銘柄 %d 件を登録しました: %s", len(symbols), " ".join(symbols))
-                async with websockets.connect(cfg.ws_url, ping_interval=None,
+                async with websockets.connect(cfg.ws_url, ping_interval=None, **_NO_PROXY,
                                               max_size=None) as ws:
                     log.info("PUSH配信に接続しました (%s)", cfg.ws_url)
                     opened = time.monotonic()
