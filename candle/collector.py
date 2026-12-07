@@ -230,7 +230,8 @@ def _sync_connect(url: str):
     import inspect
     from websockets.sync.client import connect
     extra = {"proxy": None} if "proxy" in inspect.signature(connect).parameters else {}
-    return connect(url, max_size=None, **extra)
+    # kabuステーションは ping に応答しないので、ping は送らない
+    return connect(url, max_size=None, ping_interval=None, **extra)
 
 class Reconnect(Exception):
     """つながったままだが、接続し直す必要がある。"""
