@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections import deque
 import time
 import json
@@ -223,6 +224,14 @@ def reconnect_reason(now: datetime, connected_at: datetime, last_stock: datetime
     return None
 
 
+
+def _sync_connect(url: str):
+    """PUSH配信に（別スレッド用の同期版で）つなぐ。localhost宛てなのでOSのプロキシ設定は使わない。"""
+    import inspect
+    from websockets.sync.client import connect
+    extra = {"proxy": None} if "proxy" in inspect.signature(connect).parameters else {}
+    return connect(url, max_size=None, **extra)
+
 class Reconnect(Exception):
     """つながったままだが、接続し直す必要がある。"""
 
@@ -316,22 +325,26 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                 t0 = time.monotonic()
                 sink.set_universe(symbols, store.known_names(), cfg.bar_minutes)
                 log.info("保存済みの足を読み込みました（%.1f秒）", time.monotonic() - t0)
-                async with websockets.connect(cfg.ws_url, ping_interval=None, **_NO_PROXY,
-                                              max_size=None) as ws:
+                # 受信は別スレッドで行う。candle の処理が重くても、受信が止まって切られないように
+                ws = await asyncio.to_thread(_sync_connect, cfg.ws_url)
+                inbox: deque = deque()
+                failure: list = []
+
+                def reader():
+                    try:
+                        while True:
+                            inbox.append(ws.recv())
+                    except Exception as e:
+                        failure.append(e)
+
+                threading.Thread(target=reader, daemon=True).start()
+                if True:
                     log.info("PUSH配信に接続しました (%s)", cfg.ws_url)
                     opened = time.monotonic()
                     feed(True)
                     sink.report("feed", None)
                     connected_at, last_stock, checked = datetime.now(JST), None, 0.0
                     market = set(mkt_symbols)
-                    inbox: deque = deque()
-
-                    async def reader():
-                        # 受信だけを専門に行う。処理が重くても、kabuステーションからの配信を読み続ける
-                        while True:
-                            inbox.append(await ws.recv())
-
-                    recv_task = asyncio.create_task(reader())
                     try:
                         while not stop.is_set():
                             now_t = time.monotonic()
@@ -342,8 +355,8 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                                 why = reconnect_reason(datetime.now(JST), connected_at, last_stock)
                                 if why:
                                     raise Reconnect(why)
-                            if recv_task.done():
-                                recv_task.result()          # 切断などの例外をここで出す
+                            if failure and not inbox:
+                                raise failure[0]            # 切断などの例外をここで出す
                             if not inbox:
                                 await asyncio.sleep(0.05)
                                 continue
@@ -371,7 +384,7 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                                                       f"{type(e).__name__}: {e}")
                             await asyncio.sleep(0)    # 受信側に順番を回す
                     finally:
-                        recv_task.cancel()
+                        ws.close()
             except asyncio.CancelledError:
                 raise
             except Reconnect as e:
