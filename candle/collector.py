@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import time
 import json
 import logging
@@ -313,34 +314,50 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                     sink.report("feed", None)
                     connected_at, last_stock, checked = datetime.now(JST), None, 0.0
                     market = set(mkt_symbols)
-                    while not stop.is_set():
-                        now_t = time.monotonic()
-                        if backoff > 1.0 and now_t - opened >= 60:
-                            backoff = 1.0       # 1分つながり続けたら、待ち時間を元に戻す
-                        if now_t - checked >= 5:
-                            checked = now_t
-                            why = reconnect_reason(datetime.now(JST), connected_at, last_stock)
-                            if why:
-                                raise Reconnect(why)
-                        try:
-                            raw = await asyncio.wait_for(ws.recv(), timeout=1.0)
-                        except asyncio.TimeoutError:
-                            continue
-                        try:
-                            data = json.loads(raw)
-                            if str(data.get("Symbol")) not in market:
-                                if last_stock is None and in_continuous(datetime.now(JST)):
-                                    sink.report("silence", None)      # 取引時間中に株価が届き始めた
-                                    silent_count = 0
-                                last_stock = datetime.now(JST)
-                            pipe.handle(data)
-                        except Exception as e:
-                            # 1件の処理の失敗で受信全体を止めない。原因は画面とログに残す。
-                            errors += 1
-                            if errors <= 5 or errors % 500 == 0:
-                                log.exception("配信の処理でエラーが発生しました（%d回目）", errors)
-                            sink.report("handle", f"配信の処理でエラーが発生しています（{errors}回）: "
-                                                  f"{type(e).__name__}: {e}")
+                    inbox: deque = deque()
+
+                    async def reader():
+                        # 受信だけを専門に行う。処理が重くても、kabuステーションからの配信を読み続ける
+                        while True:
+                            inbox.append(await ws.recv())
+
+                    recv_task = asyncio.create_task(reader())
+                    try:
+                        while not stop.is_set():
+                            now_t = time.monotonic()
+                            if backoff > 1.0 and now_t - opened >= 60:
+                                backoff = 1.0       # 1分つながり続けたら、待ち時間を元に戻す
+                            if now_t - checked >= 5:
+                                checked = now_t
+                                why = reconnect_reason(datetime.now(JST), connected_at, last_stock)
+                                if why:
+                                    raise Reconnect(why)
+                            if recv_task.done():
+                                recv_task.result()          # 切断などの例外をここで出す
+                            if not inbox:
+                                await asyncio.sleep(0.05)
+                                continue
+                            raw = inbox.popleft()
+                            if len(inbox) > 2000 and len(inbox) % 1000 == 0:
+                                log.warning("配信の処理が追いついていません（未処理 %d 件）", len(inbox))
+                            try:
+                                data = json.loads(raw)
+                                if str(data.get("Symbol")) not in market:
+                                    if last_stock is None and in_continuous(datetime.now(JST)):
+                                        sink.report("silence", None)      # 取引時間中に株価が届き始めた
+                                        silent_count = 0
+                                    last_stock = datetime.now(JST)
+                                pipe.handle(data)
+                            except Exception as e:
+                                # 1件の処理の失敗で受信全体を止めない。原因は画面とログに残す。
+                                errors += 1
+                                if errors <= 5 or errors % 500 == 0:
+                                    log.exception("配信の処理でエラーが発生しました（%d回目）", errors)
+                                sink.report("handle", f"配信の処理でエラーが発生しています（{errors}回）: "
+                                                      f"{type(e).__name__}: {e}")
+                            await asyncio.sleep(0)    # 受信側に順番を回す
+                    finally:
+                        recv_task.cancel()
             except asyncio.CancelledError:
                 raise
             except Reconnect as e:
