@@ -62,6 +62,7 @@ gMid  = legOk ? (gLow + gHigh) / 2 : na
 // 割安ゾーンの押し目（今の足が確定した時点で判定）。戻り値：[サインか, 押しの安値, 戻り高値]
 f_dip(n, ihOff, ilOff, legLow, hi, mid) =>
     why  = ""
+    judged = false
     dip  = 1e20
     conf = float(na)
     jOff = int(na)
@@ -106,9 +107,11 @@ f_dip(n, ihOff, ilOff, legLow, hi, mid) =>
                 if close[k] > conf
                     passed := true
         if passed
-            why := "戻り高値 " + str.tostring(conf) + " はもう抜けた（その時に判定済み）"
+            why := "見送り済み（チャートの「見送り」ラベルに理由）"
         else if close <= conf
-            why := "戻り高値 " + str.tostring(conf) + " を終値でまだ抜けていない"
+            why := "まだ戻り始めていない（" + str.tostring(conf) + " を終値で上に抜けたら判定）"
+        else
+            judged := true
     if why == ""
         hm = hour(time, "Asia/Tokyo") * 100 + minute(time, "Asia/Tokyo")
         if hm >= lastHM
@@ -136,17 +139,22 @@ f_dip(n, ihOff, ilOff, legLow, hi, mid) =>
             why := "戻りすぎ（買う値段が割高ゾーン）"
         else if risk <= 0 or (hi - close) / risk < minRR
             why := "リスクリワードが 1:" + str.tostring(minRR) + " に足りない"
-    [why == "", why, dip, conf]
+    [why == "", why, dip, conf, judged]
 
-[isDip, dipWhy, dipLow, confHigh] = f_dip(nDay, gIh, gIl, gLow, gHigh, gMid)
+[isDip, dipWhy, dipLow, confHigh, dipJudged] = f_dip(nDay, gIh, gIl, gLow, gHigh, gMid)
 
 // 最新の足の横に、押し目の判定が今どうなっているかを出す
 showWhy = input.bool(true, "押し目の判定の状態を表示")
 var label lWhy = na
 if barstate.islast and showWhy
     label.delete(lWhy)
-    lWhy := label.new(bar_index + 2, close, "押し目の判定：" + (isDip ? "サイン" : dipWhy), style = label.style_label_left,
+    lWhy := label.new(bar_index + 2, close, "押し目：" + (isDip ? "買いサイン" : dipWhy), style = label.style_label_left,
                       color = color.new(color.gray, 20), textcolor = color.white, size = size.small)
+
+// 判定した足で買わなかったときは、その理由を出す
+if showDip and dipJudged and not isDip and barstate.isconfirmed
+    label.new(bar_index, low, "見送り\n" + dipWhy, yloc = yloc.belowbar, style = label.style_label_up,
+              color = color.new(color.gray, 30), textcolor = color.white, size = size.tiny)
 
 var float lastLegT = na
 if showDip and legOk and isDip and barstate.isconfirmed
