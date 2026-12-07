@@ -1,0 +1,63 @@
+// candle の「割高・割安ゾーン」を TradingView に表示する（1分足のチャート用）
+// 当日の直近の上昇（起点の安値 → 高値）の真ん中より上が割高ゾーン、下が割安ゾーン。
+// candle（candle/fvg.py の find_leg、candle/discount.py）と同じ決め方。
+//@version=6
+indicator("割高・割安ゾーン（candle）", overlay = true, max_boxes_count = 10, max_lines_count = 10, max_labels_count = 10, max_bars_back = 500)
+
+minLeg   = input.float(0.4, "上昇とみなす最小の値幅（%）", step = 0.1) / 100
+extendR  = input.int(10, "右に伸ばす本数", minval = 0)
+colPrem  = input.color(color.new(color.red, 88), "割高ゾーンの色")
+colDisc  = input.color(color.new(color.teal, 88), "割安ゾーンの色")
+
+var int dayStart = na
+if timeframe.change("D")
+    dayStart := bar_index
+
+var box  bPrem = na
+var box  bDisc = na
+var line lMid  = na
+var line lHigh = na
+var line lLow  = na
+
+if barstate.islast and not na(dayStart)
+    box.delete(bPrem), box.delete(bDisc)
+    line.delete(lMid), line.delete(lHigh), line.delete(lLow)
+    // 確定した当日の足だけを見る（今作っている足は除く）。k はいくつ前の足か
+    n = bar_index - dayStart
+    // 1. 直近の高値（同じ値なら新しいほう）
+    int   ihOff = na
+    float hi    = -1e20
+    for k = 1 to n
+        if high[k] > hi
+            hi    := high[k]
+            ihOff := k
+    if not na(ihOff) and n - ihOff >= 3
+        // 2. その高値に向かう上昇の起点（高値より前でいちばん安い足。同じ値なら新しいほう）
+        int   ilOff = na
+        float lo    = 1e20
+        for k = ihOff + 1 to n
+            if low[k] < lo
+                lo    := low[k]
+                ilOff := k
+        if not na(ilOff) and lo > 0 and (hi - lo) / lo >= minLeg
+            // 3. 安値圏での横ばいを含めないよう、起点を「最後に安値付近にいた足」まで進める
+            near = lo + (hi - lo) * 0.1
+            if ilOff - ihOff > 2
+                for k = ihOff + 2 to ilOff - 1
+                    if low[k] <= near
+                        ilOff := k
+                        break
+            if ilOff - ihOff >= 2
+                float legLow = 1e20
+                for k = ihOff to ilOff
+                    legLow := math.min(legLow, low[k])
+                mid   = (legLow + hi) / 2
+                left  = bar_index - ilOff
+                right = bar_index + extendR
+                bPrem := box.new(left, hi, right, mid, border_color = na, bgcolor = colPrem,
+                                 text = "割高ゾーン", text_color = color.red, text_size = size.small, text_valign = text.align_top)
+                bDisc := box.new(left, mid, right, legLow, border_color = na, bgcolor = colDisc,
+                                 text = "割安ゾーン", text_color = color.teal, text_size = size.small, text_valign = text.align_bottom)
+                lMid  := line.new(left, mid, right, mid, color = color.gray, style = line.style_dashed)
+                lHigh := line.new(bar_index - ihOff, hi, right, hi, color = color.red, width = 2)
+                lLow  := line.new(left, legLow, right, legLow, color = color.teal, width = 2)
