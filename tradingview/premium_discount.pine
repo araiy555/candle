@@ -61,71 +61,92 @@ gMid  = legOk ? (gLow + gHigh) / 2 : na
 
 // 割安ゾーンの押し目（今の足が確定した時点で判定）。戻り値：[サインか, 押しの安値, 戻り高値]
 f_dip(n, ihOff, ilOff, legLow, hi, mid) =>
-    sig  = false
+    why  = ""
     dip  = 1e20
     conf = float(na)
     jOff = int(na)
-    if not na(ihOff) and not na(ilOff) and n + 1 >= 10 and ihOff >= 2
-        // 押しの安値（高値の後でいちばん安い足。同じ値なら新しいほう）
+    if na(ihOff) or na(ilOff)
+        why := "今日の上昇が見つからない（値幅" + str.tostring(minLeg * 100) + "%以上）"
+    else if n + 1 < 10 or ihOff < 2
+        why := "高値の後の足がまだ少ない"
+    if why == ""
         for k = 0 to ihOff - 1
             if low[k] < dip
                 dip  := low[k]
                 jOff := k
-        ok = legLow < dip and dip < mid and jOff <= recent and jOff != 0
-        // 割高ゾーンから落ちてきたこと
+        if dip >= mid
+            why := "押しが割安ゾーン（" + str.tostring(mid, "#.0") + "以下）まで来ていない"
+        else if dip <= legLow
+            why := "上昇の起点を割った"
+        else if jOff == 0
+            why := "押しの安値を更新中（まだ戻り始めていない）"
+        else if jOff > recent
+            why := "押しの安値から" + str.tostring(recent) + "本より後"
+    if why == ""
         above = false
-        if ok
-            for k = jOff + 1 to ihOff
-                if high[k] > mid
-                    above := true
-        ok := ok and above
-        // 上昇の確認：押しの途中の最後の戻り高値を、終値で上に抜けた（初めて）
-        if ok
-            upOff = int(na)
-            if jOff + 1 <= ihOff - 1
-                for k = jOff + 1 to ihOff - 1
-                    if close[k] > open[k]
-                        upOff := k
-                        break
-            if na(upOff)
-                conf := high[jOff + 1]
-            else
-                conf := high[jOff + 1]
-                for k = jOff + 1 to upOff
-                    conf := math.max(conf, high[k])
-            ok := close > conf
-            if ok and jOff >= 2
-                for k = 1 to jOff - 1
-                    if close[k] > conf
-                        ok := false
-        // 11:30 より前
+        for k = jOff + 1 to ihOff
+            if high[k] > mid
+                above := true
+        if not above
+            why := "割高ゾーンから落ちてきていない"
+    if why == ""
+        upOff = int(na)
+        if jOff + 1 <= ihOff - 1
+            for k = jOff + 1 to ihOff - 1
+                if close[k] > open[k]
+                    upOff := k
+                    break
+        conf := high[jOff + 1]
+        if not na(upOff)
+            for k = jOff + 1 to upOff
+                conf := math.max(conf, high[k])
+        passed = false
+        if jOff >= 2
+            for k = 1 to jOff - 1
+                if close[k] > conf
+                    passed := true
+        if passed
+            why := "戻り高値 " + str.tostring(conf) + " はもう抜けた（その時に判定済み）"
+        else if close <= conf
+            why := "戻り高値 " + str.tostring(conf) + " を終値でまだ抜けていない"
+    if why == ""
         hm = hour(time, "Asia/Tokyo") * 100 + minute(time, "Asia/Tokyo")
-        ok := ok and hm < lastHM
-        // 割安ゾーンの内部流動性（上昇中の押し安値）か FVG にタッチした
-        if ok
-            tol     = dip * touchTol
-            touched = false
-            if ilOff - 1 >= ihOff + 2
-                for o = ihOff + 2 to ilOff - 1
-                    lv = low[o]
-                    if lv <= low[o + 1] and lv < low[o - 1] and lv < low[o - 2] and lv <= mid and dip <= lv + tol
-                        touched := true
-            if ilOff - 1 >= ihOff + 1
-                for o = ihOff + 1 to ilOff - 1
-                    bottom = high[o + 1]
-                    top    = low[o - 1]
-                    if top - bottom > fvgMin * close[o] and (bottom + top) / 2 <= mid and dip <= top + tol
-                        touched := true
-            ok := touched
-        // 買う値段が割安ゾーンの中で、リスクリワードが下限以上
-        if ok
-            stop = dip * (1 - stopBuf)
-            risk = close - stop
-            ok := close <= mid and risk > 0 and (hi - close) / risk >= minRR
-        sig := ok
-    [sig, dip, conf]
+        if hm >= lastHM
+            why := str.tostring(lastHM) + " 以降は買わない"
+    if why == ""
+        tol     = dip * touchTol
+        touched = false
+        if ilOff - 1 >= ihOff + 2
+            for o = ihOff + 2 to ilOff - 1
+                lv = low[o]
+                if lv <= low[o + 1] and lv < low[o - 1] and lv < low[o - 2] and lv <= mid and dip <= lv + tol
+                    touched := true
+        if ilOff - 1 >= ihOff + 1
+            for o = ihOff + 1 to ilOff - 1
+                bottom = high[o + 1]
+                top    = low[o - 1]
+                if top - bottom > fvgMin * close[o] and (bottom + top) / 2 <= mid and dip <= top + tol
+                    touched := true
+        if not touched
+            why := "割安ゾーンの内部流動性・FVGにタッチしていない（押しが浅い）"
+    if why == ""
+        stop = dip * (1 - stopBuf)
+        risk = close - stop
+        if close > mid
+            why := "戻りすぎ（買う値段が割高ゾーン）"
+        else if risk <= 0 or (hi - close) / risk < minRR
+            why := "リスクリワードが 1:" + str.tostring(minRR) + " に足りない"
+    [why == "", why, dip, conf]
 
-[isDip, dipLow, confHigh] = f_dip(nDay, gIh, gIl, gLow, gHigh, gMid)
+[isDip, dipWhy, dipLow, confHigh] = f_dip(nDay, gIh, gIl, gLow, gHigh, gMid)
+
+// 最新の足の横に、押し目の判定が今どうなっているかを出す
+showWhy = input.bool(true, "押し目の判定の状態を表示")
+var label lWhy = na
+if barstate.islast and showWhy
+    label.delete(lWhy)
+    lWhy := label.new(bar_index + 2, close, "押し目の判定：" + (isDip ? "サイン" : dipWhy), style = label.style_label_left,
+                      color = color.new(color.gray, 20), textcolor = color.white, size = size.small)
 
 var float lastLegT = na
 if showDip and legOk and isDip and barstate.isconfirmed
