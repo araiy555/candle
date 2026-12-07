@@ -42,6 +42,7 @@ class App:
         self._wallet_wait = 60.0      # 次に余力を取りに行くまでの秒数
         self._hist_queue: queue.Queue = queue.Queue()   # 取り込んだ過去データ（別スレッド → 受信スレッド）
         self._hist_started = False
+        self.kull = None                # クラマギ式の候補探し（公開データを使うときだけ）
 
     # --- 受信側（collector）から呼ばれる ---------------------------------------
     def setup(self, store) -> None:
@@ -65,6 +66,10 @@ class App:
         self.want = None
         self._refresh_wallet(now)
         self._apply_history()
+        if self.kull is not None and self.kull.setups and now.second < 5:
+            e = self.engine
+            vols = {s: (e.last_msg.get(s) or {}).get("TradingVolume") for s in self.kull.setups}
+            self.kull.check_breakouts(e.prices, vols, now)
         self.engine.buying_power, self.engine.buying_power_note = self.wallet
         self.engine.on_clock(now)
 
@@ -78,6 +83,22 @@ class App:
         self.engine.watchlist, self.engine.names = symbols, names
         self.engine.load_history(symbols, minutes)
         self.fetch_history(symbols)
+        self.start_kullamaggie(symbols, names)
+
+    # --- クラマギ式（通知のみ） ---------------------------------------------------
+    def start_kullamaggie(self, symbols: list[str], names: dict[str, str]) -> None:
+        """1日1回、クラマギ式の候補を探し始める（別スレッド）。対象は、これまで監視した銘柄すべて。"""
+        if not self.cfg.fetch_history or os.environ.get("CANDLE_NO_HISTORY"):
+            return
+        from .kullamaggie import Scanner
+        if self.kull is None:
+            def ranking():
+                client = self.client
+                return client.ranking(1, self.cfg.exchange_division) if client is not None else []
+            self.kull = Scanner(self.notify or (lambda *a: None), ranking=ranking)
+        past = [r[0] for r in self.store.conn.execute("SELECT DISTINCT symbol FROM watchlist").fetchall()]
+        if self.kull.start(list(symbols) + past, names):
+            log.info("クラマギ式の候補探しを始めました（%d 銘柄）", len(set(symbols) | set(past)))
 
     # --- 受信が途切れた分の、当日の足の穴埋め -----------------------------------
     def fetch_gaps(self, symbols: list[str], minutes: int) -> dict:
