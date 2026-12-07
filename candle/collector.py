@@ -307,7 +307,7 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                 async with websockets.connect(cfg.ws_url, ping_interval=None,
                                               max_size=None) as ws:
                     log.info("PUSH配信に接続しました (%s)", cfg.ws_url)
-                    backoff = 1.0
+                    opened = time.monotonic()
                     sink.set_universe(symbols, store.known_names(), cfg.bar_minutes)
                     feed(True)
                     sink.report("feed", None)
@@ -315,6 +315,8 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
                     market = set(mkt_symbols)
                     while not stop.is_set():
                         now_t = time.monotonic()
+                        if backoff > 1.0 and now_t - opened >= 60:
+                            backoff = 1.0       # 1分つながり続けたら、待ち時間を元に戻す
                         if now_t - checked >= 5:
                             checked = now_t
                             why = reconnect_reason(datetime.now(JST), connected_at, last_stock)
