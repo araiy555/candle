@@ -57,6 +57,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 <a href="/squeeze" style="color:var(--acc);font-size:13px">検知履歴（サインの後の値動き）</a>
 <a href="/analysis" style="color:var(--acc);font-size:13px">分析（取引・通知）</a>
 <a href="/disclosures" style="color:var(--acc);font-size:13px">開示AI</a>
+<a href="/lab" style="color:var(--acc);font-size:13px">検証</a>
 <label class="pill" style="cursor:pointer"><input type="checkbox" id="auto" style="vertical-align:-2px"> サインが出たらkabuステーションのチャートを自動で切り替える</label>
 <span style="flex:1"></span><button id="closeall" hidden>全ポジションを決済</button><button id="btn"></button></header>
 <main>
@@ -463,6 +464,27 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                 if at:
                     data = structure_at(data, at)   # 取引から開いたときは、買った時点の割高・割安ゾーン
                 self._send(json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
+            elif self.path.split("?")[0] == "/lab":
+                from . import lab
+                self._send(lab.PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            elif self.path.startswith("/api/lab/"):
+                from urllib.parse import parse_qs, urlparse
+                from . import lab
+                u = urlparse(self.path)
+                q = {k: v[0] for k, v in parse_qs(u.query).items()}
+                dd = data_dir or "data"
+                if u.path == "/api/lab/status":
+                    res = lab.status(dd)
+                elif u.path == "/api/lab/results":
+                    res = lab.results(dd, "tdnet" if q.get("kind") == "tdnet" else "day")
+                elif u.path == "/api/lab/result":
+                    res = lab.result(dd, q.get("id", ""))
+                elif u.path == "/api/lab/bars" and q.get("symbol", "").isalnum() and db_path:
+                    res = lab.day_bars(db_path, q["symbol"][:10], q.get("day", "")[:10],
+                                       5 if q.get("minutes") == "5" else 1)
+                else:
+                    return self._send(b"not found", "text/plain", 404)
+                self._send(json.dumps(res, ensure_ascii=False).encode("utf-8"), "application/json")
             elif self.path.split("?")[0] == "/disclosures":
                 from .disclosure_ai import PAGE as DPAGE
                 self._send(DPAGE.encode("utf-8"), "text/html; charset=utf-8")
@@ -559,6 +581,15 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                     res = {"ok": ok, "message": message}
                 return self._send(json.dumps(res, ensure_ascii=False).encode("utf-8"),
                                   "application/json")
+            if self.path == "/api/lab/run":
+                from . import lab
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                    res = lab.start(data_dir or "data", str(body.get("kind", "")), dict(body.get("params") or {}))
+                except (ValueError, TypeError) as e:
+                    res = {"ok": False, "message": str(e)}
+                return self._send(json.dumps(res, ensure_ascii=False).encode("utf-8"), "application/json")
             if self.path == "/api/settings":
                 try:
                     n = int(self.headers.get("Content-Length") or 0)

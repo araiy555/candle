@@ -1,0 +1,337 @@
+"""検証（スクリーニング）。「この手法なら勝てそうか」を、過去のデータで条件を変えて自分の目で確かめる。
+
+1. デイトレ：保存してある1分足・5分足を、実際のプログラム（テストモード）に流して売買した結果
+2. 適時開示：過去約1か月の開示（上方修正・増配など）の後に、株価がどう動いたか
+
+重い計算は、別のプロセス（優先度を下げる）で行う。テスト注文・本番の自動売買は遅くならない。
+結果は data/lab/ に JSON で残す。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import statistics
+import subprocess
+import sys
+import time
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from .bars import JST
+
+log = logging.getLogger(__name__)
+
+_proc: subprocess.Popen | None = None
+_job: dict = {}
+
+
+# --- ジョブ（別プロセス） ------------------------------------------------------------
+def lab_dir(data_dir) -> Path:
+    p = Path(data_dir) / "lab"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def start(data_dir, kind: str, params: dict, config: str | None = None) -> dict:
+    """検証を別プロセスで始める。同時に1つだけ。"""
+    global _proc, _job
+    if _proc is not None and _proc.poll() is None:
+        return dict(ok=False, message="別の検証を実行中です。終わってからもう一度押してください")
+    if kind not in ("day", "tdnet"):
+        return dict(ok=False, message="種類が正しくありません")
+    d = lab_dir(data_dir)
+    job_id = datetime.now(JST).strftime("%Y%m%d_%H%M%S") + "_" + kind
+    job = d / f"{job_id}.job.json"
+    job.write_text(json.dumps(dict(kind=kind, params=params, id=job_id), ensure_ascii=False), encoding="utf-8")
+    cmd = [sys.executable, "-m", "candle"] + (["--config", config] if config else []) + ["lab-run", str(job)]
+    kw: dict = dict(stdout=subprocess.DEVNULL, stderr=open(d / f"{job_id}.log", "w", encoding="utf-8"))
+    if sys.platform == "win32":
+        kw["creationflags"] = 0x00004000 | getattr(subprocess, "CREATE_NO_WINDOW", 0)   # 優先度：通常以下
+    else:
+        kw["preexec_fn"] = lambda: os.nice(10)
+    _proc = subprocess.Popen(cmd, **kw)
+    _job = dict(id=job_id, kind=kind, started=time.time())
+    return dict(ok=True, id=job_id)
+
+
+def status(data_dir) -> dict:
+    running = _proc is not None and _proc.poll() is None
+    out = dict(running=running, job=_job.get("id"), kind=_job.get("kind"))
+    if _job:
+        prog = lab_dir(data_dir) / f"{_job['id']}.progress"
+        try:
+            out["progress"] = prog.read_text(encoding="utf-8")
+        except OSError:
+            out["progress"] = ""
+        if not running and _proc is not None and _proc.returncode:
+            try:
+                out["error"] = (lab_dir(data_dir) / f"{_job['id']}.log").read_text(encoding="utf-8")[-800:]
+            except OSError:
+                out["error"] = "検証に失敗しました"
+    return out
+
+
+def results(data_dir, kind: str) -> list[dict]:
+    """これまでの結果の一覧（新しい順）。"""
+    out = []
+    for p in sorted(lab_dir(data_dir).glob(f"*_{kind}.result.json"), reverse=True)[:30]:
+        try:
+            r = json.loads(p.read_text(encoding="utf-8"))
+            out.append(dict(id=r["id"], title=r.get("title", ""), summary=r.get("summary", {})))
+        except (OSError, ValueError, KeyError):
+            pass
+    return out
+
+
+def result(data_dir, job_id: str) -> dict | None:
+    if not job_id.replace("_", "").isalnum():
+        return None
+    p = lab_dir(data_dir) / f"{job_id}.result.json"
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def run_job(cfg, job_path: str) -> int:
+    """lab-run コマンドの中身（別プロセスで動く）。"""
+    job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+    base = Path(job_path).with_name(job["id"])
+    prog = base.with_suffix(".progress")
+
+    def progress(msg: str) -> None:
+        try:
+            prog.write_text(msg, encoding="utf-8")
+        except OSError:
+            pass
+
+    fn = run_day if job["kind"] == "day" else run_tdnet
+    out = fn(cfg, job.get("params", {}), progress)
+    out.update(id=job["id"], kind=job["kind"], params=job.get("params", {}),
+               finished=datetime.now(JST).strftime("%Y-%m-%d %H:%M"))
+    base.with_suffix(".result.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    progress("完了")
+    return 0
+
+
+# --- 集計 -------------------------------------------------------------------------
+def _stats(vals: list[float]) -> dict:
+    vals = [v for v in vals if v is not None]
+    n = len(vals)
+    if not n:
+        return dict(n=0)
+    gain, loss = sum(v for v in vals if v > 0), -sum(v for v in vals if v < 0)
+    return dict(n=n, win=sum(1 for v in vals if v > 0) / n, avg=sum(vals) / n, med=statistics.median(vals),
+                total=sum(vals), pf=(gain / loss) if loss else None)
+
+
+def _group(rows: list[dict], key, val) -> list[dict]:
+    g: dict = defaultdict(list)
+    for r in rows:
+        g[key(r)].append(val(r))
+    return [dict(key=k, **_stats(v)) for k, v in sorted(g.items(), key=lambda x: str(x[0]))]
+
+
+# --- 1. デイトレ ---------------------------------------------------------------------
+def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
+    from dataclasses import replace as _replace
+
+    from . import dipcheck
+    from .discount import DipParams
+    from .settings import TradeSettings
+    from .store import Store
+
+    strategy = "dip" if p.get("strategy", "dip") == "dip" else "tweezer"
+    minutes = 1 if strategy == "dip" else int(p.get("minutes", 5))
+    store = Store(cfg.db_path)
+    symbols = [s for s in dipcheck._symbols(store, [s for s in p.get("symbols", []) if s.isalnum()])
+               if s != dipcheck.INDEX]
+    if p.get("fetch"):
+        progress(f"Yahooから過去の足を取り込んでいます（{len(symbols)}銘柄。今日取り込み済みの銘柄は飛ばす）")
+        dipcheck.fetch(store, symbols)
+    store.close()
+    progress("足を読み込んでいます")
+    days, names = dipcheck._load(cfg.db_path, minutes, None, None)
+    index = {d: bars for (sym, d), bars in days.items() if sym == dipcheck.INDEX}
+    if not p.get("all_symbols"):
+        days = {k: v for k, v in days.items() if k[0] in symbols}
+    days = {k: v for k, v in days.items() if k[0] != dipcheck.INDEX}
+    d_from, d_to = p.get("from") or "0000", p.get("to") or "9999"
+    days = {k: v for k, v in days.items() if d_from <= k[1] <= d_to}
+    settings = TradeSettings.load(cfg.data_dir / "settings.json")
+    progress(f"売買を再現しています（{len({d for _, d in days})}日・{len({s for s, _ in days})}銘柄）")
+    if strategy == "dip":
+        dp = DipParams()
+        dp = _replace(dp, last_entry=str(p.get("last_entry") or dp.last_entry), htf_up=bool(p.get("htf_up", True)),
+                      lunch_exit="11:25" if p.get("lunch_exit", True) else "",
+                      be_at=float(p.get("be_at", dp.be_at)), runner_pct=float(p.get("runner_pct", 0) or 0),
+                      stop_buffer=float(p.get("stop_buffer_pct", dp.stop_buffer * 100)) / 100,
+                      min_rr=float(p.get("min_rr", dp.min_rr)), no_retry=bool(p.get("no_retry", True)))
+        trades = dipcheck.replay_engine(days, settings, strategy="dip", dip_params=dp,
+                                        index=index if p.get("market", True) else None)
+        title = "押し目買い（割安ゾーン）"
+    else:
+        trades = dipcheck.replay_engine(days, settings, htf=bool(p.get("htf_down_skip")))
+        title = f"毛抜き底（{minutes}分足）"
+    rows = []
+    for t in sorted(trades, key=lambda t: t.exit_time):
+        risk = t.entry_price - t.initial_stop
+        rows.append(dict(symbol=t.symbol, name=names.get(t.symbol, ""), day=t.entry_time.strftime("%Y-%m-%d"),
+                         entry_time=t.entry_time.strftime("%H:%M"), exit_time=t.exit_time.strftime("%H:%M"),
+                         entry=round(t.entry_price, 2), exit=round(t.exit_price, 2), stop=round(t.initial_stop, 2),
+                         qty=t.qty, reason=t.exit_reason or "", pnl=round(t.pnl()),
+                         r=round(t.r_multiple(), 2) if risk > 0 else None,
+                         hour=t.entry_time.strftime("%H") + "時台", week="月火水木金土日"[t.entry_time.weekday()]))
+    eq, cum, peak, dd = [], 0.0, 0.0, 0.0
+    for r in rows:
+        cum += r["pnl"]
+        peak = max(peak, cum)
+        dd = max(dd, peak - cum)
+        eq.append(round(cum))
+    s = _stats([r["pnl"] for r in rows])
+    s.update(max_dd=round(dd), avg_r=(sum(r["r"] for r in rows if r["r"] is not None) / len(rows)) if rows else None,
+             days=len({d for _, d in days}), symbols=len({s for s, _ in days}), index=bool(index))
+    return dict(title=title, summary=s, equity=eq, trades=rows, minutes=minutes,
+                groups=dict(日別=_group(rows, lambda r: r["day"], lambda r: r["pnl"]),
+                            時間帯=_group(rows, lambda r: r["hour"], lambda r: r["pnl"]),
+                            曜日=_group(rows, lambda r: r["week"], lambda r: r["pnl"]),
+                            手じまい=_group(rows, lambda r: r["reason"], lambda r: r["pnl"]),
+                            銘柄=sorted(_group(rows, lambda r: f"{r['symbol']} {r['name']}", lambda r: r["pnl"]),
+                                       key=lambda g: -g.get("total", 0))))
+
+
+def day_bars(db_path, symbol: str, day: str, minutes: int = 1) -> list:
+    """チャート表示用：その日の足（保存してある分）。"""
+    import sqlite3
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = conn.execute("SELECT start, open, high, low, close, volume FROM bars WHERE symbol=? AND minutes=? "
+                            "AND substr(start,1,10)=? AND source!='history' ORDER BY start", (symbol, minutes, day)).fetchall()
+    finally:
+        conn.close()
+    seen, out = set(), []
+    for r in rows:
+        t = r[0][11:16]
+        if t in seen:
+            continue
+        seen.add(t)
+        out.append([t, r[1], r[2], r[3], r[4], r[5]])
+    return out
+
+
+# --- 2. 適時開示 ---------------------------------------------------------------------
+def _daily(symbol: str, cache: dict, cache_path: Path) -> list:
+    """日足 [(日付, 始値, 終値)]。その日のうちは保存したものを使う。"""
+    today = datetime.now(JST).strftime("%Y-%m-%d")
+    c = cache.get(symbol)
+    if c and c.get("day") == today:
+        return c["bars"]
+    from .yahoo import fetch_history
+    bars = [(b.start.strftime("%Y-%m-%d"), b.open, b.close) for b in fetch_history(symbol, 1440)]
+    cache[symbol] = dict(day=today, bars=bars)
+    time.sleep(0.3)
+    return bars
+
+
+def outcome(bars: list, day: str, at: str) -> dict:
+    """開示の後の値動き。基準は開示の直前の終値（場中・場前の開示は前の日の終値、引け後は当日の終値）。
+
+    反応＝次に始まる取引（寄り付き）の始値。寄りで買った場合＝その始値で買って、1日・5日・20日後の終値で売る。
+    """
+    idx = {d: i for i, (d, _, _) in enumerate(bars)}
+    after_close = at >= "15:30"
+    if after_close:
+        i0 = idx.get(day)
+        if i0 is None:
+            return {}
+        base, r = bars[i0][2], i0 + 1
+    else:
+        r = next((i for i, b in enumerate(bars) if b[0] >= day), None)
+        if r is None or r == 0:
+            return {}
+        base = bars[r - 1][2]
+    if r >= len(bars) or not base:
+        return dict(base=base)
+    op = bars[r][1]
+    out = dict(base=base, react_day=bars[r][0], gap=op / base - 1)
+    for n, key in ((1, "d1"), (5, "d5"), (20, "d20")):
+        j = r + n - 1
+        if j < len(bars) and op:
+            out[key] = bars[j][2] / op - 1          # 寄りで買って n 日後の終値で売る
+            out[key + "_base"] = bars[j][2] / base - 1
+    return out
+
+
+def run_tdnet(cfg, p: dict, progress=lambda m: None) -> dict:
+    from .disclosure_ai import Reader
+    from .tdnet import classify, fetch_day
+
+    n_days = max(1, min(31, int(p.get("days", 31))))
+    today = datetime.now(JST).date()
+    items, d, scanned = [], today, 0
+    while scanned < n_days:
+        if d.weekday() < 5:
+            progress(f"適時開示を集めています {d}（{scanned + 1}/{n_days}日）")
+            try:
+                for it in fetch_day(d):
+                    c = classify(it["title"])
+                    if c:
+                        items.append(dict(it, day=d.isoformat(), kind=c[0], label=c[1]))
+            except Exception as e:
+                log.info("TDnet %s を取れませんでした: %s", d, e)
+            scanned += 1
+            time.sleep(0.3)
+        d -= timedelta(days=1)
+    uniq = {}
+    for it in items:
+        uniq.setdefault((it["symbol"], it["day"], it["label"]), it)
+    items = [it for it in uniq.values() if it["symbol"][:1].isdigit()]
+    ai = {(r.get("symbol"), r.get("day"), r.get("title")): r for r in Reader(cfg.data_dir, claude=None).records()}
+    cache_path = lab_dir(cfg.data_dir) / "daily_cache.json"
+    try:
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cache = {}
+    syms = sorted({it["symbol"] for it in items})
+    for n, sym in enumerate(syms, 1):
+        if n % 10 == 1:
+            progress(f"株価を取り込んでいます {n}/{len(syms)}銘柄")
+        try:
+            _daily(sym, cache, cache_path)
+        except Exception as e:
+            log.info("日足を取れませんでした %s: %s", sym, e)
+            cache[sym] = dict(day="", bars=[])
+    try:
+        cache_path.write_text(json.dumps(cache), encoding="utf-8")
+    except OSError:
+        pass
+    rows = []
+    for it in items:
+        o = outcome(cache.get(it["symbol"], {}).get("bars", []), it["day"], it.get("time", ""))
+        a = ai.get((it["symbol"], it["day"], it["title"]), {})
+        rows.append(dict(day=it["day"], time=it.get("time", ""), symbol=it["symbol"], name=it.get("name", ""),
+                         title=it["title"], url=it.get("url", ""), kind=it["kind"], label=it["label"],
+                         growth=it.get("name", "").startswith(("Ｇ－", "G-")), verdict=a.get("verdict", ""),
+                         score=a.get("score"), per_now=a.get("per_now"), per_new=a.get("per_new"), **o))
+    rows.sort(key=lambda r: (r["day"], r["time"]), reverse=True)
+    kind_name = {"good": "良い変化", "watch": "向きは本文で確認", "bad": "悪い変化"}
+
+    def grp(key):
+        out = {}
+        for h in ("gap", "d1", "d5", "d20"):
+            for g in _group(rows, key, lambda r: r.get(h)):
+                out.setdefault(g["key"], dict(key=g["key"]))[h] = {k: v for k, v in g.items() if k != "key"}
+        return sorted(out.values(), key=lambda x: -(x.get("gap", {}).get("n", 0)))
+
+    s = _stats([r.get("d5") for r in rows if r["kind"] == "good"])
+    s.update(items=len(rows), days=n_days, good=sum(1 for r in rows if r["kind"] == "good"))
+    return dict(title=f"適時開示の後の値動き（{n_days}営業日）", summary=s, rows=rows,
+                groups=dict(種類=grp(lambda r: r["label"]), 良い悪い=grp(lambda r: kind_name[r["kind"]]),
+                            市場=grp(lambda r: "グロース" if r["growth"] else "グロース以外"),
+                            AI判定=grp(lambda r: r["verdict"] or "AI未読")))
+
+
+PAGE = (Path(__file__).with_name("lab_page.html")).read_text(encoding="utf-8") if Path(__file__).with_name(
+    "lab_page.html").exists() else ""

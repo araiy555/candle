@@ -27,6 +27,13 @@ VERDICTS = ("有望", "様子見", "見送り")
 
 PROMPT = """カレントディレクトリの {pdf} は、日本の上場企業 {symbol} {name} の適時開示「{title}」のPDFです。
 Readツールで全ページを読み、中長期投資（中小型の成長株を早めに見つけて数年持つ）の目線で評価してください。
+今の時価総額: {cap}
+
+株価は「1株当たり利益（EPS）× PER（期待）」で決まります。利益が伸びるだけでなく、市場の評価が変わって
+PERが切り上がる（人気化する）余地があるかも見てください。
+- 時価総額と、PDFにある今期の予想純利益（親会社株主に帰属する当期純利益）から、予想PER＝時価総額÷予想純利益 を計算する
+  （修正前の予想と修正後の予想の両方。PDFに数字が無い、または時価総額が不明なら null）
+- 利益は伸びるのにPERがまだ低い（例えば同業や成長率に比べて割安）なら、PERの切り上がり余地がある
 
 見るポイント:
 - 何が変わったか（業績予想の修正なら、売上・営業利益・純利益の修正前→修正後と修正率。配当・自社株買いなら規模）
@@ -35,14 +42,16 @@ Readツールで全ページを読み、中長期投資（中小型の成長株�
 - 注意点（希薄化、利益の質、会社予想が保守的か強気か など）
 
 判定の基準:
-- 有望: 本業の伸びによる大きめの良い変化で、続きそう
+- 有望: 本業の伸びによる大きめの良い変化で、続きそう（PERの切り上がり余地もあれば、なお良い）
 - 様子見: 良い変化だが小さい・一時的・判断材料が足りない
 - 見送り: 悪い変化、または良く見えて中身が弱い
 
 返答はJSONだけにしてください（前後に説明やコードブロックを付けない）。キーは次の通り、値は日本語:
 {{"verdict": "有望|様子見|見送り", "score": 1から5の整数（5が最も良い）,
  "summary": "3行以内の要約", "change": "何が変わったか（数字を入れる）",
- "growth": "成長が続きそうか、その理由", "risk": "注意点", "point": "一言でいうと"}}"""
+ "growth": "成長が続きそうか、その理由", "risk": "注意点", "point": "一言でいうと",
+ "per_now": 修正前の予想PER（数値またはnull）, "per_new": 修正後の予想PER（数値またはnull）,
+ "rerate": "PERが切り上がる余地があるか、その理由"}}"""
 
 
 def find_claude() -> str | None:
@@ -74,15 +83,22 @@ def parse_answer(text: str) -> dict:
     except (TypeError, ValueError):
         score = 3
     out = dict(verdict=verdict, score=score)
-    for k in ("summary", "change", "growth", "risk", "point"):
+    for k in ("summary", "change", "growth", "risk", "point", "rerate"):
         out[k] = str(data.get(k, "") or "").strip()
+    for k in ("per_now", "per_new"):
+        try:
+            v = float(data.get(k))
+            out[k] = round(v, 1) if 0 < v < 10000 else None
+        except (TypeError, ValueError):
+            out[k] = None
     return out
 
 
 def run_claude(pdf: Path, item: dict, claude: str, timeout: float = 600) -> dict:
     """claude -p で PDF を読ませる。プロンプトは標準入力で渡す（日本語や改行をコマンドに載せない）。"""
+    cap = item.get("cap")
     prompt = PROMPT.format(pdf=pdf.name, symbol=item.get("symbol", ""), name=item.get("name", ""),
-                           title=item.get("title", ""))
+                           title=item.get("title", ""), cap=f"{cap / 1e8:,.0f}億円" if cap else "不明")
     r = subprocess.run([claude, "-p", "--output-format", "json", "--allowedTools", "Read"],
                        input=prompt.encode("utf-8"), capture_output=True, timeout=timeout, cwd=str(pdf.parent),
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
@@ -201,10 +217,19 @@ class Reader:
                 body = "\n".join(x for x in (
                     f"{rec['time']} {rec['label']}：{rec['title']}", f"判定：{rec['verdict']}（{rec['score']}/5）{rec['point']}",
                     rec["summary"], f"変化：{rec['change']}" if rec["change"] else "",
-                    f"成長：{rec['growth']}" if rec["growth"] else "", f"注意：{rec['risk']}" if rec["risk"] else "",
+                    f"成長：{rec['growth']}" if rec["growth"] else "", _per_text(rec),
+                    f"注意：{rec['risk']}" if rec["risk"] else "",
                     rec["url"]) if x)
                 self.notify(f"{head}  {rec['symbol']} {rec['name']}", body, rec["symbol"])
         return rec
+
+
+def _per_text(rec: dict) -> str:
+    a, b = rec.get("per_now"), rec.get("per_new")
+    if a is None and b is None and not rec.get("rerate"):
+        return ""
+    f = lambda v: "不明" if v is None else f"{v:g}倍"
+    return f"PER：{f(a)} → {f(b)}　{rec.get('rerate', '')}".strip()
 
 
 PAGE = """<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -239,7 +264,7 @@ return `<div class="card"><div class="top"><span class="v ${x.verdict||'none'}">
 <span class="mut">${esc(x.day)} ${esc(x.time)}【${esc(x.label)}】${x.mine?'持ち株 ':''}${cap}</span></div>
 <div><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a></div>
 ${x.point?`<div><b>${esc(x.point)}</b></div>`:''}${x.summary?`<div class="sum">${esc(x.summary)}</div>`:''}
-${x.verdict?`<dl><dt>変化</dt><dd>${esc(x.change)}</dd><dt>成長</dt><dd>${esc(x.growth)}</dd><dt>注意</dt><dd>${esc(x.risk)}</dd></dl>`:''}
+${x.verdict?`<dl><dt>変化</dt><dd>${esc(x.change)}</dd><dt>成長</dt><dd>${esc(x.growth)}</dd>${(x.per_now!=null||x.per_new!=null||x.rerate)?`<dt>PER</dt><dd>${x.per_now??'不明'}倍 → ${x.per_new??'不明'}倍　${esc(x.rerate||'')}</dd>`:''}<dt>注意</dt><dd>${esc(x.risk)}</dd></dl>`:''}
 ${x.error?`<div class="mut">${esc(x.error)}</div>`:''}</div>`}).join('')||'<div class="card mut">まだありません</div>'}
 document.addEventListener('click',async e=>{const k=e.target.closest('[data-kabu]');if(!k)return;e.preventDefault();try{const r=await (await fetch('/api/kabu-chart?symbol='+encodeURIComponent(k.dataset.kabu),{method:'POST'})).json();if(!r.ok)alert(r.message)}catch(x){alert('kabuステーションに切り替えられませんでした')}});
 $('days').onchange=$('verdict').onchange=load;load();setInterval(load,60000);

@@ -182,6 +182,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("tdnet", help="その日の適時開示から、良い変化・悪い変化の表題を一覧にする")
     p.add_argument("day", nargs="?", help="日付（例 20261208）。省略で今日")
     p.add_argument("--ai", type=int, default=0, metavar="N", help="良い変化のうち先頭N件をAI（Claude Code）で読んで残す")
+    p = sub.add_parser("lab-run", help="検証の計算（管理画面の「検証」から呼ばれる。別プロセス用）")
+    p.add_argument("job")
+    p = sub.add_parser("lab-tdnet", help="過去約1か月の適時開示の後に株価がどう動いたかを出す（検証画面と同じ計算）")
+    p.add_argument("--days", type=int, default=31)
     p = sub.add_parser("diag", help="その日の受信記録と保存された足を調べる")
     p.add_argument("day", nargs="?", help="日付（例 20261130）。省略で今日")
     p = sub.add_parser("bars", help="保存済みの足を表示する")
@@ -405,6 +409,19 @@ def main(argv: list[str] | None = None) -> int:
                 r = reader.process(it, d.isoformat())
                 print(f"  → {r.get('verdict') or r.get('error')} {r.get('point', '')}")
             print("結果は管理画面の「開示AI」（http://localhost:8765/disclosures）で見られます")
+        return 0
+    elif args.cmd == "lab-run":
+        from .lab import run_job
+        return run_job(cfg, args.job)
+    elif args.cmd == "lab-tdnet":
+        from .lab import run_tdnet
+        r = run_tdnet(cfg, dict(days=args.days), lambda m: print(m, flush=True))
+        print(r["title"], f"{r['summary'].get('items', 0)}件")
+        for g in r["groups"]["種類"]:
+            gap, d5 = g.get("gap", {}), g.get("d5", {})
+            if gap.get("n"):
+                print(f"  {g['key']:<24} {gap['n']:>4}件  寄りの反応 平均{gap['avg'] * 100:+.1f}%"
+                      + (f"  寄りで買って5日 平均{d5['avg'] * 100:+.1f}% 勝率{d5['win'] * 100:.0f}%" if d5.get("n") else ""))
         return 0
     elif args.cmd == "diag":
         from .diag import run as diag
