@@ -346,9 +346,9 @@ class PaperEngine:
             if self.trade_enabled and (s.id != "tweezer_bottom" or self.settings.tweezer_trade == "on"):
                 self.drops[(s.id, bar.symbol, bar.end.isoformat())] = drop_pct
                 self.pending[bar.symbol].append((s.id, bar.end, low))
-            else:
+            elif self._wants(s.id):            # 通知も売買もしないサイン（毛抜き底など）は、一覧にも出さない
                 self._signal(self.mode, s.id, bar.symbol, bar.end, bar.close, low, "通知のみ",
-                                      vwap=self.vwap(bar.symbol), drop_pct=drop_pct)
+                             vwap=self.vwap(bar.symbol), drop_pct=drop_pct)
 
     def _wants(self, strategy_id: str) -> bool:
         """このサインを通知するか（起動時の対象に入っていて、管理画面でオンになっているもの）。"""
