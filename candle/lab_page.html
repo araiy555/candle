@@ -19,7 +19,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 [hidden]{display:none!important}a.mini{font-size:12px;border:1px solid var(--line);border-radius:4px;padding:0 5px;text-decoration:none}
 </style></head><body>
 <header><h1>検証</h1><a href="/">← 管理画面</a>
-<span class="tabs"><button data-tab="day" class="on">デイトレの手法</button> <button data-tab="tdnet">適時開示（中長期）</button></span>
+<span class="tabs"><button data-tab="day" class="on">デイトレの手法</button> <button data-tab="tdnet">適時開示（中長期）</button> <button data-tab="board">板の形</button></span>
 <span class="mut">計算は別のプロセスで行うので、テスト注文・本番の自動売買は遅くなりません</span></header>
 <main>
 <div id="tab-day">
@@ -65,13 +65,30 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <section><h2>開示の一覧 <select id="tdKind"><option value="good">良い変化</option><option value="watch">向きは本文で確認</option><option value="bad">悪い変化</option><option value="">すべて</option></select>
 <label class="chk" style="display:inline-flex"><input type="checkbox" id="tdGrowth"> グロースだけ</label></h2><div class="scroll"><table id="tdRows"></table></div></section>
 </div></div>
+<div id="tab-board" hidden>
+<section><h2>板の形と、その後の値動き</h2>
+<p class="mut" style="margin:0 0 8px">保存してある配信の記録（data\raw）から、銘柄ごとに10秒おきの時点を取り、その時点の「形」（買い気配の厚さ・直前の値動き・買い越し・出来高など）と、30秒・1分・5分後の値動きを調べます。
+「平均」は気配の仲値の変化、「買って売ると」は売り気配で買って買い気配で売った場合（スプレッド込み・手数料なし）。初回は1日分ごとに数十秒〜数分かかります（2回目からは速い）。</p>
+<div class="form"><div><label>何秒後を見るか</label><select id="bHorizon"><option value="60">1分後</option><option value="30">30秒後</option><option value="300">5分後</option></select></div>
+<div><label>期間（空なら全部）</label><input type="date" id="bFrom"> 〜 <input type="date" id="bTo"></div>
+<div><label>銘柄（空なら全部）</label><input type="text" id="bSymbols" placeholder="5803 6702"></div>
+<div><label>表の横</label><select id="bX"></select></div><div><label>表の縦</label><select id="bY"></select></div>
+<div><label>組み合わせの最小件数</label><input type="number" id="bMin" value="300" min="30" step="50"></div>
+<button class="main" id="runBoard">分析する</button><span id="boardStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="boardPast"></select></label></div></section>
+<div id="boardResult" hidden>
+<section><h2 id="bTitle"></h2><div class="kpis" id="bKpis"></div><div id="bNote" class="mut" style="margin-top:6px"></div></section>
+<section><h2>上がりやすい形（前半の日・後半の日のどちらでも上がっていたものだけ）</h2><div class="scroll"><table id="bBest"></table></div></section>
+<section><h2>下がりやすい形（前半・後半のどちらでも下がっていたもの）</h2><div class="scroll"><table id="bWorst"></table></div></section>
+<section><h2>形ごと <select id="bFeat"></select></h2><div class="scroll"><table id="bTable"></table></div></section>
+<section id="bGridBox"><h2 id="bGridTitle"></h2><div class="scroll"><table id="bGrid"></table></div></section>
+</div></div>
 </main>
 <script>
 const $=id=>document.getElementById(id);const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const yen=v=>v==null?'—':(v>=0?'+':'')+Math.round(v).toLocaleString()+'円';const pct=(v,d=1)=>v==null?'—':(v>=0?'+':'')+(v*100).toFixed(d)+'%';
 const cls=v=>v==null?'':v>0?'pos':v<0?'neg':'';const wr=v=>v==null?'—':Math.round(v*100)+'%';
 let tab='day',dayRes=null,tdRes=null,polling=null;
-document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));$('tab-day').hidden=tab!=='day';$('tab-tdnet').hidden=tab!=='tdnet';});
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));$('tab-day').hidden=tab!=='day';$('tab-tdnet').hidden=tab!=='tdnet';$('tab-board').hidden=tab!=='board';});
 $('strategy').onchange=()=>{const d=$('strategy').value==='dip';$('dipopts').hidden=!d;$('twopts').hidden=d};
 function judge(n,pf,avg,unit){if(!n)return['取引がありません','var(--mut)'];if(n<30)return[`件数が${n}回と少ないので、まだ偶然かもしれません（30回以上で判断）`,'var(--warn)'];
 if(pf!=null&&pf>=1.3&&avg>0)return[`勝てそう：${n}回で1回あたり ${unit(avg)}、PF ${pf.toFixed(2)}`,'var(--good)'];
@@ -81,10 +98,10 @@ if(!r.ok){alert(r.message);return}st.textContent='開始しました';poll(kind,
 function poll(kind,id,st){clearInterval(polling);polling=setInterval(async()=>{const s=await (await fetch('/api/lab/status')).json();
 if(s.running){st.textContent='計算中… '+(s.progress||'');return}clearInterval(polling);
 if(s.error){st.textContent='失敗しました：'+s.error;return}st.textContent='';await loadPast(kind);show(kind,id)},2000)}
-async function loadPast(kind){const r=await (await fetch('/api/lab/results?kind='+kind)).json();const sel=$(kind==='day'?'dayPast':'tdPast');
+async function loadPast(kind){const r=await (await fetch('/api/lab/results?kind='+kind)).json();const sel=$({day:'dayPast',tdnet:'tdPast',board:'boardPast'}[kind]);
 sel.innerHTML='<option value="">—</option>'+r.map(x=>`<option value="${esc(x.id)}">${esc(x.id.slice(4,6)+'/'+x.id.slice(6,8)+' '+x.id.slice(9,11)+':'+x.id.slice(11,13))} ${esc(x.title)}${x.summary.n!=null?' '+x.summary.n+'件':''}</option>`).join('')}
 async function show(kind,id){if(!id)return;const r=await (await fetch('/api/lab/result?id='+encodeURIComponent(id))).json();if(!r)return;
-$(kind==='day'?'dayPast':'tdPast').value=id;if(kind==='day')showDay(r);else showTd(r)}
+($(kind==='board'?'boardPast':kind==='day'?'dayPast':'tdPast')).value=id;if(kind==='day')showDay(r);else if(kind==='board')showBoard(r);else showTd(r)}
 $('dayPast').onchange=e=>show('day',e.target.value);$('tdPast').onchange=e=>show('tdnet',e.target.value);
 $('runDay').onclick=()=>{const v=id=>$(id).value,c=id=>$(id).checked;run('day',{strategy:v('strategy'),from:v('from'),to:v('to'),symbols:v('symbols').split(/[\s,、]+/).filter(Boolean),
 all_symbols:c('all_symbols'),fetch:c('fetch'),last_entry:v('last_entry'),htf_up:c('htf_up'),market:c('market'),lunch_exit:c('lunch_exit'),no_retry:c('no_retry'),
@@ -126,5 +143,24 @@ $('tdRows').innerHTML='<tr><th class="l">日時</th><th class="l">銘柄</th><th
 rows.map(x=>`<tr><td class="l">${esc(x.day.slice(5))} ${esc(x.time)}</td><td class="l">${esc(x.symbol)} ${esc(x.name)} <a class="mini" target="_blank" rel="noopener" href="https://jp.tradingview.com/chart/?symbol=TSE%3A${esc(x.symbol)}">TV</a></td><td class="l">${esc(x.label)}</td><td class="l">${esc(x.verdict||'')}</td>
 <td class="${cls(x.gap)}">${pct(x.gap)}</td><td class="${cls(x.d1)}">${pct(x.d1)}</td><td class="${cls(x.d5)}">${pct(x.d5)}</td><td class="${cls(x.d20)}">${pct(x.d20)}</td><td class="l"><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title.slice(0,40))}</a></td></tr>`).join('')}
 (async()=>{await loadPast('day');await loadPast('tdnet');const s=await (await fetch('/api/lab/status')).json();
-if(s.running)poll(s.kind,s.job,$(s.kind==='day'?'dayStatus':'tdStatus'));const d=$('dayPast').options[1],t=$('tdPast').options[1];if(d)show('day',d.value);if(t)show('tdnet',t.value)})();
+await loadPast('board');if(s.running)poll(s.kind,s.job,$(s.kind==='day'?'dayStatus':s.kind==='board'?'boardStatus':'tdStatus'));const bp=$('boardPast').options[1];if(bp)show('board',bp.value);const d=$('dayPast').options[1],t=$('tdPast').options[1];if(d)show('day',d.value);if(t)show('tdnet',t.value)})();
+const FEATS={imb:'買い気配の厚さの割合',spread:'スプレッド（ティック）',mom60:'直前1分の値動き',mom300:'直前5分の値動き',flow60:'直前1分の買い越し',vol60:'直前1分の出来高（平均の何倍）',vwap:'VWAPからの乖離',day:'その日の上げ下げ',hour:'時間帯'};
+$('bX').innerHTML='<option value="">なし</option>'+Object.entries(FEATS).map(([k,v])=>`<option value="${k}"${k==='imb'?' selected':''}>${v}</option>`).join('');
+$('bY').innerHTML='<option value="">なし</option>'+Object.entries(FEATS).map(([k,v])=>`<option value="${k}"${k==='flow60'?' selected':''}>${v}</option>`).join('');
+$('boardPast').onchange=e=>show('board',e.target.value);
+$('runBoard').onclick=()=>run('board',{horizon:+$('bHorizon').value,from:$('bFrom').value,to:$('bTo').value,symbols:$('bSymbols').value.split(/[\s,、]+/).filter(Boolean),x:$('bX').value,y:$('bY').value,min_n:+$('bMin').value},$('boardStatus'));
+let bRes=null;const p3=v=>v==null?'—':(v>=0?'+':'')+v.toFixed(3)+'%';const tk=v=>v==null?'—':(v>=0?'+':'')+v.toFixed(2);
+function brow(g){return `<td>${g.n.toLocaleString()}</td><td class="${cls(g.avg)}">${p3(g.avg)}</td><td class="${cls(g.ticks)}">${tk(g.ticks)}</td><td>${wr(g.up)}</td><td>${wr(g.dn)}</td><td class="${cls(g.exec)}">${p3(g.exec)}</td><td class="${cls(g.first)}">${p3(g.first)}</td><td class="${cls(g.second)}">${p3(g.second)}</td>`}
+const BH='<th>件数</th><th>平均</th><th>ティック</th><th>上げ</th><th>下げ</th><th>買って売ると</th><th>前半の日</th><th>後半の日</th>';
+function showBoard(r){bRes=r;$('boardResult').hidden=false;if(r.error){$('bTitle').textContent=r.error;$('bKpis').innerHTML='';return}const s=r.summary;
+$('bTitle').textContent=`${r.title}　${s.days}日・${s.symbols}銘柄（${r.finished} 計算）`;
+$('bKpis').innerHTML=[['調べた時点',(s.n||0).toLocaleString()],['全体の平均',p3(s.avg)],['上げた割合',wr(s.up)],['下げた割合',wr(s.dn)],['買って売ると（平均）',`<span class="${cls(s.exec)}">${p3(s.exec)}</span>`]].map(([a,b])=>`<div><span>${a}</span><b>${b}</b></div>`).join('');
+$('bNote').textContent=`「上げ」「下げ」は仲値が0.5ティック以上動いた割合。前半の日＝${s.first_days}、後半の日＝${s.second_days}。片方だけで上がっている形は偶然の可能性が高いので、両方で同じ向きのものだけ並べています。「買って売ると」がプラスでなければ、スプレッドに負けて利益は残りません。`;
+$('bBest').innerHTML='<tr><th class="l">形</th>'+BH+'</tr>'+r.best.map(g=>`<tr><td class="l">${esc(g.key)}</td>${brow(g)}</tr>`).join('');
+$('bWorst').innerHTML='<tr><th class="l">形</th>'+BH+'</tr>'+r.worst.map(g=>`<tr><td class="l">${esc(g.key)}</td>${brow(g)}</tr>`).join('');
+$('bFeat').innerHTML=Object.keys(r.tables).map(k=>`<option value="${k}">${esc(r.features[k])}</option>`).join('');drawBFeat();
+const G=r.grid;$('bGridBox').hidden=!G;if(G){$('bGridTitle').textContent=`縦：${r.features[G.y]} × 横：${r.features[G.x]}（上：平均、下：上げ／下げの割合・件数）`;
+const all=G.cells.flat().filter(c=>c.n).map(c=>Math.abs(c.avg));const mx=Math.max(...all,1e-9);
+$('bGrid').innerHTML='<tr><th class="l"></th>'+G.xs.map(x=>`<th>${esc(x)}</th>`).join('')+'</tr>'+G.cells.map((row,i)=>`<tr><th class="l">${esc(G.ys[i])}</th>`+row.map(c=>c.n?`<td style="background:${c.avg>=0?'rgba(21,128,61,':'rgba(185,28,28,'}${(Math.abs(c.avg)/mx*0.45).toFixed(2)})"><b>${p3(c.avg)}</b><br><span class="mut">${wr(c.up)}／${wr(c.dn)}・${c.n.toLocaleString()}</span></td>`:'<td>—</td>').join('')+'</tr>').join('')}}
+$('bFeat').onchange=drawBFeat;function drawBFeat(){$('bTable').innerHTML='<tr><th class="l">区分</th>'+BH+'</tr>'+(bRes.tables[$('bFeat').value]||[]).map(g=>`<tr><td class="l">${esc(g.key)}</td>${brow(g)}</tr>`).join('')}
 </script></body></html>

@@ -39,7 +39,7 @@ def start(data_dir, kind: str, params: dict, config: str | None = None) -> dict:
     global _proc, _job
     if _proc is not None and _proc.poll() is None:
         return dict(ok=False, message="別の検証を実行中です。終わってからもう一度押してください")
-    if kind not in ("day", "tdnet"):
+    if kind not in ("day", "tdnet", "board"):
         return dict(ok=False, message="種類が正しくありません")
     d = lab_dir(data_dir)
     job_id = datetime.now(JST).strftime("%Y%m%d_%H%M%S") + "_" + kind
@@ -107,7 +107,7 @@ def run_job(cfg, job_path: str) -> int:
         except OSError:
             pass
 
-    fn = run_day if job["kind"] == "day" else run_tdnet
+    fn = dict(day=run_day, tdnet=run_tdnet, board=run_board)[job["kind"]]
     out = fn(cfg, job.get("params", {}), progress)
     out.update(id=job["id"], kind=job["kind"], params=job.get("params", {}),
                finished=datetime.now(JST).strftime("%Y-%m-%d %H:%M"))
@@ -331,6 +331,11 @@ def run_tdnet(cfg, p: dict, progress=lambda m: None) -> dict:
                 groups=dict(種類=grp(lambda r: r["label"]), 良い悪い=grp(lambda r: kind_name[r["kind"]]),
                             市場=grp(lambda r: "グロース" if r["growth"] else "グロース以外"),
                             AI判定=grp(lambda r: r["verdict"] or "AI未読")))
+
+
+def run_board(cfg, p: dict, progress=lambda m: None) -> dict:
+    from .boardlab import analyze
+    return analyze(cfg.data_dir, cfg.data_dir / "raw", p, progress)
 
 
 PAGE = (Path(__file__).with_name("lab_page.html")).read_text(encoding="utf-8") if Path(__file__).with_name(
