@@ -62,8 +62,12 @@ class Notifier:
                     log.warning("デスクトップ通知に失敗: %s", e)
         if self.webhook_url:
             try:
-                text = f"**{title}**\n{body}"
-                # Discordは content、Slackは text を読む
-                requests.post(self.webhook_url, json={"content": text, "text": text}, timeout=10)
+                # Slackは *太字*・text、Discordは **太字**・content を読む
+                if "hooks.slack.com" in self.webhook_url:
+                    payload = {"text": f"*{title}*\n{body}"}
+                else:
+                    text = f"**{title}**\n{body}"
+                    payload = {"content": text, "text": text}
+                requests.post(self.webhook_url, json=payload, timeout=10)
             except Exception as e:
                 log.warning("Webhook通知に失敗: %s", e)
