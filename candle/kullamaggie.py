@@ -167,6 +167,7 @@ class Scanner:
         self.setups: dict[str, dict] = {}            # 今日のブレイクアウト候補（銘柄 → 内容）
         self.names: dict[str, str] = {}
         self._fired: set = set()                     # 今日すでに通知した（種類, 銘柄）
+        self._ep_seen: set = set()                   # 今日、値上がり率 +10%以上で確かめた銘柄
         self._day = None
 
     def _label(self, sym: str) -> str:
@@ -178,7 +179,7 @@ class Scanner:
         now = (now or datetime.now(JST)).astimezone(JST)
         if self._day == now.date():
             return False
-        self._day, self._fired, self.setups = now.date(), set(), {}
+        self._day, self._fired, self.setups, self._ep_seen = now.date(), set(), {}, set()
         self.names = dict(names)
         threading.Thread(target=self._run, args=(list(dict.fromkeys(symbols)),), daemon=True).start()
         return True
@@ -223,7 +224,10 @@ class Scanner:
         if found:
             lines = [f"{self._label(s['symbol'])}：上抜け {s['pivot']:,.1f}円（{s['gain_days']}日で +{s['gain'] * 100:.0f}%）"
                      for s in found[:10]]
-            self.notify("クラマギ式 ブレイクアウト候補", "\n".join(lines), None)
+            self.notify(f"クラマギ式 ブレイクアウト候補 {len(found)}件", "\n".join(lines), None)
+        else:
+            # 候補が無くても、探したことが分かるように知らせる
+            self.notify("クラマギ式 ブレイクアウト候補なし", f"今日は条件に合う銘柄がありませんでした（{len(symbols)}銘柄を確認）", None)
         return found
 
     def check_breakouts(self, prices: dict, volumes: dict, now: datetime) -> None:
@@ -239,14 +243,23 @@ class Scanner:
     # --- エピソード・ピボット -----------------------------------------------------
     def watch_ep(self, stop_at: str = "10:30", interval: float = 60.0) -> None:
         import time
+        ran = False
         while True:
             now = datetime.now(JST)
             hm = now.strftime("%H:%M")
             if hm >= stop_at or now.weekday() >= 5:
-                return
+                break
             if hm >= "09:00":
                 self.scan_ep(now)
+                ran = True
             time.sleep(interval)
+        if ran:
+            hits = sum(1 for k, _ in self._fired if k == "ep_hit")
+            seen = len(self._ep_seen)
+            if not hits:
+                self.notify("クラマギ式 エピソード・ピボットなし",
+                            f"9:00〜{stop_at} に、+10%以上の窓と大商いの両方を満たす銘柄はありませんでした"
+                            f"（値上がり率ランキングで +10%以上だった銘柄 {seen}件を確認）", None)
 
     def scan_ep(self, now: datetime) -> list[dict]:
         if self.ranking is None:
@@ -258,6 +271,7 @@ class Scanner:
             if not sym or pct is None or float(pct) < self.ep.min_gap * 100 or ("ep", sym) in self._fired:
                 continue
             self.names.setdefault(sym, r.get("SymbolName") or "")
+            self._ep_seen.add(sym)
             try:
                 e = ep_check(self.daily(sym), self.intraday(sym), self.ep)
             except Exception as ex:
@@ -269,6 +283,7 @@ class Scanner:
             if not e["ok"]:
                 continue                              # 出来高がまだ足りない。次の回にもう一度見る
             self._fired.add(("ep", sym))
+            self._fired.add(("ep_hit", sym))
             price = r.get("CurrentPrice")
             self.notify(f"クラマギ式 エピソード・ピボット  {self._label(sym)}",
                         f"{now.astimezone(JST):%H:%M} {ep_note(e, float(price) if price else None)}", sym)

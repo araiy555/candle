@@ -67,7 +67,7 @@ def test_scanner_notifies_breakout_list_and_trigger_once():
     sent = []
     sc = Scanner(lambda t, b, s: sent.append((t, b, s)), daily_fetcher=vcp_daily, pause=0)
     found = sc.scan_breakouts(["5803", "8035"], now=datetime(2027, 1, 12, 8, 50, tzinfo=JST))
-    assert len(found) == 2 and sent[0][0] == "クラマギ式 ブレイクアウト候補"
+    assert len(found) == 2 and sent[0][0] == "クラマギ式 ブレイクアウト候補 2件"
     t = datetime(2027, 1, 12, 10, 6, tzinfo=JST)
     pivot = found[0]["pivot"]
     sc.check_breakouts({"5803": pivot + 5}, {"5803": 10_000_000}, t)
@@ -87,3 +87,10 @@ def test_scanner_ep_from_ranking():
     out = sc.scan_ep(datetime(2026, 12, 7, 9, 20, tzinfo=JST))
     assert len(out) == 1 and "上抜け済み" in sent[0][1] and sent[0][0].endswith("7011 三菱重工")
     assert sc.scan_ep(datetime(2026, 12, 7, 9, 21, tzinfo=JST)) == []    # 同じ銘柄は1回だけ
+
+
+def test_scanner_says_when_there_are_no_breakout_candidates():
+    sent = []
+    sc = Scanner(lambda t, b, s: sent.append((t, b, s)), daily_fetcher=lambda s: [], pause=0)
+    assert sc.scan_breakouts(["5803"], now=datetime(2026, 12, 8, 8, 50, tzinfo=JST)) == []
+    assert sent[0][0] == "クラマギ式 ブレイクアウト候補なし" and "1銘柄" in sent[0][1]
