@@ -199,7 +199,7 @@ th,td{padding:5px 8px;text-align:right;white-space:nowrap;border-bottom:1px soli
 th{color:var(--mut);font-weight:500;font-size:12px}th.l,td.l{text-align:left}tr:last-child td{border-bottom:0}
 td.wrap{white-space:normal;text-align:left;max-width:640px}
 #list th,#list td{padding:4px 6px;font-size:13px}#list th .tag{display:none}
-tbody tr.row{cursor:pointer}tbody tr.row:hover{background:var(--calc)}
+tbody tr.row{cursor:pointer}a.mini{font-size:11px;padding:0 4px;border:1px solid var(--line,#888);border-radius:4px;text-decoration:none;margin-left:2px}tbody tr.row:hover{background:var(--calc)}
 .pos{color:var(--up)}.neg{color:var(--down)}.mut{color:var(--mut)}.miss{color:var(--warn)}
 .tag{display:inline-block;font-size:11px;padding:0 6px;border-radius:4px;border:1px solid var(--line);color:var(--mut);margin-left:4px;vertical-align:1px}
 .tag.c{background:var(--calc)}th .tag{margin-left:2px}
@@ -264,7 +264,7 @@ async function loadList(){
     a.by_hour.map(r=>({cells:[{l:1,v:r.hour+'時台'},r.n,...H.map(h=>r[h].avg==null?'<span class="mut">-</span>':pct(r[h].avg)+` <span class="mut">(${r[h].n})</span>`)]})));
   if(kind==='fvg'){const o=d.outcomes||{};$('count').textContent+=`　内訳：FVG反発 ${o.hold||0}／FVG割れ ${o.break||0}`;
     $('list').innerHTML=table([{t:'日時',l:1},{t:'銘柄',l:1},{t:'種類',l:1},'終値','FVG','押しの安値','出来高比','POC',...H.map(lab),'最大上昇','最大下落',{t:'状態',l:1}],
-      d.events.map(e=>{const q=e.acquired,c=e.computed,m=e.metrics;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:`<a href="#${e.id}">${esc(q.symbol)} ${esc(q.name||'')}</a>`},
+      d.events.map(e=>{const q=e.acquired,c=e.computed,m=e.metrics;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:symlink(e)},
         {l:1,v:m.outcome==='hold'?'<b class="ok">FVG反発</b>':'<span class="ng">FVG割れ</span>'},num(q.price,1),m.bottom==null?MISS:n(m.bottom,1)+'〜'+n(m.top,1),num(m.pullback_low,1),m.volume_ratio==null?MISS:n(m.volume_ratio,1)+'倍',m.poc==null?'<span class="mut">-</span>':n(m.poc,1),...H.map(h=>hcell(e.horizons[h])),
         e.status==='tracking'?'<span class="mut">記録中</span>':pct(c.max_up),e.status==='tracking'?'<span class="mut">記録中</span>':pct(c.max_down),
         {l:1,v:e.status==='done'?'完了':e.status==='tracking'?'<span class="mut">記録中</span>':`<span class="miss" title="${esc(e.gap_reason||'')}">途中まで（${n(q.tracked_seconds,0)}秒）</span>`}]}}));
@@ -273,27 +273,27 @@ async function loadList(){
     const res=m=>m.outcome==='target'?'<b class="ok">利確に到達</b>':m.outcome==='stop'?'<span class="ng">損切りに到達</span>':m.outcome==='timeout'?'引けまで届かず':'<span class="mut">判定中</span>';
     const buy=e=>kind!=='dip'?null:!e.trade?'<span class="mut">通知のみ</span>':e.trade.action==='entry'?'<b class="ok">買った</b>':'<span class="mut">見送り：'+esc(e.trade.action)+'</span>';
     $('list').innerHTML=table([{t:'日時',l:1},{t:'銘柄',l:1},{t:'結果',l:1},...(kind==='dip'?[{t:'売買',l:1}]:[]),'買う価格','損切り','利確','リスクリワード',kind==='va'?'前日のVAH':'上昇の真ん中',kind==='va'?'構造の安値':'上昇の起点','出来高','直前の足','20本平均',...H.map(lab),{t:'状態',l:1}],
-      d.events.map(e=>{const q=e.acquired,m=e.metrics;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:`<a href="#${e.id}">${esc(q.symbol)} ${esc(q.name||'')}</a>`},
+      d.events.map(e=>{const q=e.acquired,m=e.metrics;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:symlink(e)},
         {l:1,v:res(m)},...(kind==='dip'?[{l:1,v:buy(e)}]:[]),num(m.entry,1),num(m.stop,1),num(m.target,1),m.rr==null?MISS:'1:'+n(m.rr,1),num(kind==='va'?m.prev_vah:m.mid,1),num(kind==='va'?m.structure_low:m.leg_low,1),num(m.volume),num(m.prev_volume),num(m.avg_volume),...H.map(h=>hcell(e.horizons[h])),
         {l:1,v:e.status==='done'?'完了':e.status==='tracking'?'<span class="mut">記録中</span>':`<span class="miss" title="${esc(e.gap_reason||'')}">途中まで（${n(q.tracked_seconds,0)}秒）</span>`}]}}));
     $('listnote').textContent=(kind==='va'?'15分足の合図です。':'')+'結果は、その日の引け（15:20）までに、利確と損切りのどちらに先に届いたかです。'+(kind==='dip'?'「売買」は、テスト・本番で実際に買ったか、見送った理由です。':'実際に買えたかどうかは含みません。')+'行をクリックすると詳細を開きます。';return}
   if(kind==='open'){const o=d.outcomes||{},tot=(o.target||0)+(o.stop||0)+(o.timeout||0);$('count').textContent+=`　結果：目標に到達 ${o.target||0}／損切りに到達 ${o.stop||0}／どちらにも届かず ${o.timeout||0}`+(tot?`（到達率 ${n((o.target||0)/tot*100,0)}%）`:'');
     const res=m=>m.outcome==='target'?'<b class="ok">目標に到達</b>':m.outcome==='stop'?'<span class="ng">損切りに到達</span>':m.outcome==='timeout'?'どちらにも届かず':'<span class="mut">判定中</span>';
     $('list').innerHTML=table([{t:'日時',l:1},{t:'銘柄',l:1},{t:'結果',l:1},'結果まで','買う価格','目標','損切りの目安','厚い買い板','数量','倍率','押し',...H.map(lab),'最大上昇','最大下落',{t:'状態',l:1}],
-      d.events.map(e=>{const q=e.acquired,c=e.computed,m=e.metrics;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:`<a href="#${e.id}">${esc(q.symbol)} ${esc(q.name||'')}</a>`},
+      d.events.map(e=>{const q=e.acquired,c=e.computed,m=e.metrics;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:symlink(e)},
         {l:1,v:res(m)},m.result_seconds==null?'<span class="mut">-</span>':n(m.result_seconds,0)+'秒',num(m.entry,1),num(m.target,1),num(m.stop,1),num(m.wall_price,1),num(m.wall_qty),m.ratio==null?MISS:n(m.ratio,1)+'倍',m.pullback_ticks==null?MISS:m.pullback_ticks+'ティック',...H.map(h=>hcell(e.horizons[h])),
         e.status==='tracking'?'<span class="mut">記録中</span>':pct(c.max_up),e.status==='tracking'?'<span class="mut">記録中</span>':pct(c.max_down),
         {l:1,v:e.status==='done'?'完了':e.status==='tracking'?'<span class="mut">記録中</span>':`<span class="miss" title="${esc(e.gap_reason||'')}">途中まで（${n(q.tracked_seconds,0)}秒）</span>`}]}}));
     $('listnote').textContent='結果は、検知から5分以内に「目標（買う価格の7ティック上）」と「損切りの目安（厚い買い板の1ティック下）」のどちらに先に届いたかです。実際に買えたかどうかは含みません。行をクリックすると詳細を開きます。';return}
   if(kind==='sweep'){$('list').innerHTML=table([{t:'日時',l:1},{t:'銘柄',l:1},{t:'場面',l:1},'戻した後の株価','タッチした流動性','行き過ぎた価格','行き過ぎ幅','次のオーダーブロック','出来高比','戻すまで',...H.map(lab),'最大上昇','最大下落',{t:'状態',l:1}],
-      d.events.map(e=>{const q=e.acquired,c=e.computed,m=e.metrics;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:`<a href="#${e.id}">${esc(q.symbol)} ${esc(q.name||'')}</a>`},
+      d.events.map(e=>{const q=e.acquired,c=e.computed,m=e.metrics;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:symlink(e)},
         {l:1,v:scene(m)},num(q.price,1),num(m.level,1),num(m.sweep_low,1),m.depth_pct==null?MISS:n(m.depth_pct,2)+'%',m.target==null?'<span class="mut">-</span>':n(m.target,1),m.volume_ratio==null?MISS:n(m.volume_ratio,1)+'倍',m.reclaim_bars==null?MISS:m.reclaim_bars+'本',...H.map(h=>hcell(e.horizons[h])),
         e.status==='tracking'?'<span class="mut">記録中</span>':pct(c.max_up),e.status==='tracking'?'<span class="mut">記録中</span>':pct(c.max_down),
         {l:1,v:e.status==='done'?'完了':e.status==='tracking'?'<span class="mut">記録中</span>':`<span class="miss" title="${esc(e.gap_reason||'')}">途中まで（${n(q.tracked_seconds,0)}秒）</span>`}]}}));
     $('listnote').textContent='騰落率は、流動性にタッチして戻した足の終値からの変化です。「上にタッチ→下へ」は、下がれば見込みどおりです。行をクリックすると詳細を開きます。';return}
   if(wall){const o=d.outcomes||{};$('count').textContent+=`　内訳：吸収して突破 ${o.break||0}／取消で消えた ${o.pulled||0}／跳ね返された ${o.rejected||0}`;
     $('list').innerHTML=table([{t:'日時',l:1},{t:'銘柄',l:1},{t:'結果',l:1},'売り板の価格','最大数量','金額','約定で減少','取消で減少','補充',...H.map(lab),'最大上昇','最大下落',{t:'状態',l:1}],
-      d.events.map(e=>{const q=e.acquired,c=e.computed,m=e.metrics;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:`<a href="#${e.id}">${esc(q.symbol)} ${esc(q.name||'')}</a>`},
+      d.events.map(e=>{const q=e.acquired,c=e.computed,m=e.metrics;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:symlink(e)},
         {l:1,v:m.outcome==='break'?'<b class="ok">吸収して突破</b>':esc(m.outcome_label||'')},num(m.wall_price,1),num(m.max_qty),m.wall_value==null?MISS:n(m.wall_value/1e8,2)+'億円',
         m.executed_share==null?MISS:n(m.executed_share*100,0)+'%',m.max_qty?n(m.cancelled/m.max_qty*100,0)+'%':MISS,num(m.added),...H.map(h=>hcell(e.horizons[h])),
         e.status==='tracking'?'<span class="mut">記録中</span>':pct(c.max_up),e.status==='tracking'?'<span class="mut">記録中</span>':pct(c.max_down),
@@ -301,7 +301,7 @@ async function loadList(){
     $('listnote').textContent='騰落率は、結果が出た時点（突破・取消・跳ね返し）の株価からの変化です。約定・取消の内訳は、その間の出来高からの推定です。行をクリックすると詳細を開きます。';return}
   $('listnote').textContent='検知日時・銘柄・株価・前日比は受信した値、それ以外の列は計算した値です。行をクリックすると詳細を開きます。成立条件：吸収＝売り板の吸収、連続＝買い約定の連続、耐性＝売り圧力への耐性。';
   $('list').innerHTML=table([{t:'検知日時 '+G,l:1},{t:'銘柄 '+G,l:1},'株価 '+G,'前日比 '+G,'出来高比 '+C,'吸収 '+C,'買い連続 '+C,'売り比率 '+C,{t:'成立条件',l:1},...H.map(h=>lab(h)+' '+C),'最大上昇 '+C,'最大下落 '+C,{t:'状態',l:1}],
-    d.events.map(e=>{const q=e.acquired,c=e.computed;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:`<a href="#${e.id}">${esc(q.symbol)} ${esc(q.name||'')}</a>`},num(q.price,1),q.change_pct==null?MISS:pct(q.change_pct),
+    d.events.map(e=>{const q=e.acquired,c=e.computed;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:symlink(e)},num(q.price,1),q.change_pct==null?MISS:pct(q.change_pct),
       c.surge==null?MISS:n(c.surge,1)+'倍',c.absorb_score==null?MISS:n(c.absorb_score,1)+'倍',c.run==null?MISS:c.run+'回',c.sell_share==null?MISS:n(c.sell_share*100,0)+'%',
       {l:1,v:e.conditions.filter(x=>x.ok).map(x=>({absorb:'吸収',run:'連続',resist:'耐性'}[x.key]||esc(x.label))).join('・')},...H.map(h=>hcell(e.horizons[h])),
       e.status==='tracking'?'<span class="mut">記録中</span>':pct(c.max_up),e.status==='tracking'?'<span class="mut">記録中</span>':pct(c.max_down),
@@ -426,6 +426,8 @@ async function loadDetail(id){
     table([{t:'経過',l:1},'約定値','数量'],tp.rows.map(r=>({cells:[{l:1,v:(r.rel>=0?'+':'')+n(r.rel,1)+'秒'},num(r.price,1),num(r.volume)]})))+`<div class="note">kabuステーションの歩み値APIの応答（${n(tp.source_rows)}件）のうち、この時間帯の ${tp.rows.length}件。売り買いの向きはAPIに含まれません。</div>`;
 }
 function route(){const id=location.hash.slice(1);$('listView').hidden=!!id;$('detailView').hidden=!id;window.scrollTo(0,0);if(id)loadDetail(id);else loadList()}
+function symlink(e){const q=e.acquired,s=esc(q.symbol);return `<a href="#${e.id}">${s} ${esc(q.name||'')}</a>`+` <a href="#" data-kabu="${s}" class="mini" title="kabuステーションのチャートをこの銘柄に切り替える">kabu</a>`+` <a href="https://jp.tradingview.com/chart/?symbol=TSE%3A${s}" target="_blank" rel="noopener" class="mini" title="TradingViewでチャートを開く">TV</a>`}
+document.addEventListener('click',async e=>{const k=e.target.closest('[data-kabu]');if(!k)return;e.preventDefault();try{const r=await (await fetch('/api/kabu-chart?symbol='+encodeURIComponent(k.dataset.kabu),{method:'POST'})).json();if(!r.ok)alert(r.message)}catch(x){alert('kabuステーションに切り替えられませんでした')}});
 document.addEventListener('click',e=>{const r=e.target.closest('tr.row');if(r&&!e.target.closest('a'))location.hash=r.dataset.id});
 $('back').onclick=()=>{location.hash=''};$('reload').onclick=loadList;$('day').onchange=$('outcome').onchange=loadList;$('kind').onchange=()=>{$('outcome').value='';loadList()};
 window.addEventListener('hashchange',route);route();
