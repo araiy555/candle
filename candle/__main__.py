@@ -181,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("day", nargs="?", help="日付（例 20261127）")
     p = sub.add_parser("tdnet", help="その日の適時開示から、良い変化・悪い変化の表題を一覧にする")
     p.add_argument("day", nargs="?", help="日付（例 20261208）。省略で今日")
+    p.add_argument("--ai", type=int, default=0, metavar="N", help="良い変化のうち先頭N件をAI（Claude Code）で読んで残す")
     p = sub.add_parser("diag", help="その日の受信記録と保存された足を調べる")
     p.add_argument("day", nargs="?", help="日付（例 20261130）。省略で今日")
     p = sub.add_parser("bars", help="保存済みの足を表示する")
@@ -391,6 +392,19 @@ def main(argv: list[str] | None = None) -> int:
             if c:
                 mark = {"good": "◎", "watch": "△", "bad": "×"}[c[0]]
                 print(f"{mark} {it['time']} {it['symbol']} {it['name']}【{c[1]}】{it['title']}")
+        if args.ai:
+            from .disclosure_ai import Reader
+            reader = Reader(cfg.data_dir, daily_limit=max(args.ai, cfg.tdnet_ai_limit))
+            if not reader.claude:
+                print("Claude Code（claude コマンド）が見つかりません")
+                return 1
+            picked = [dict(it, kind=c[0], label=c[1]) for it in items
+                      if (c := classify(it["title"])) and c[0] in ("good", "watch")][:args.ai]
+            for it in picked:
+                print(f"AIで読んでいます… {it['symbol']} {it['name']} {it['title']}")
+                r = reader.process(it, d.isoformat())
+                print(f"  → {r.get('verdict') or r.get('error')} {r.get('point', '')}")
+            print("結果は管理画面の「開示AI」（http://localhost:8765/disclosures）で見られます")
         return 0
     elif args.cmd == "diag":
         from .diag import run as diag

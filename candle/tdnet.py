@@ -108,13 +108,14 @@ class Watcher:
     """当日の開示を定期的に見て、新しい「良い変化」（中小型株）と、持ち株の「悪い変化」を通知する。"""
 
     def __init__(self, notify, cap_fn=None, holdings=None, max_cap: float = 1000e8, min_cap: float = 10e8,
-                 state_path: Path | None = None, fetcher=None):
+                 state_path: Path | None = None, fetcher=None, on_picked=None):
         self.notify = notify
         self.cap_fn = cap_fn                     # 銘柄 → 時価総額（円）。取れなければ None
         self.holdings = set(holdings or [])      # 中長期で持っている銘柄（悪い変化も知らせる）
         self.max_cap, self.min_cap = max_cap, min_cap
         self.state_path = state_path
         self.fetcher = fetcher or fetch_day
+        self.on_picked = on_picked              # 選んだ開示を渡す先（AIで読む など）
         self._caps: dict[str, float | None] = {}
         self._seen: set[str] = set()
         self._seen_day = None
@@ -185,6 +186,8 @@ class Watcher:
                      for p in good[:15]]
             more = f"\n…ほか {len(good) - 15} 件" if len(good) > 15 else ""
             self.notify(f"適時開示 良い変化 {len(good)}件（中小型株）", "\n".join(lines) + more, None)
+        if picked and self.on_picked:
+            self.on_picked(picked, now.strftime("%Y-%m-%d"))
         return picked
 
     def start(self, interval: float = 900.0) -> bool:

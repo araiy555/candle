@@ -76,3 +76,8 @@ stop_method = "server"
 future = "NK225"           # 日経225先物（直近限月）
 future_exchange = 2        # 2=日通し, 23=日中
 topix = "151"              # TOPIX
+
+[tdnet]
+# 適時開示（良い変化）のPDFを、このPCの Claude Code に読ませて要約・判定する1日の上限件数（0でAIを使わない）
+# 結果は管理画面の「開示AI」に残り、「有望」と持ち株の開示はSlack等にも通知する
+ai_daily_limit = 30

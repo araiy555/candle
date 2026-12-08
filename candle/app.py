@@ -108,8 +108,17 @@ class App:
             v = (client.symbol_info(symbol) or {}).get("TotalMarketValue")
             return float(v) if v else None
 
+        on_picked = None
+        if self.cfg.tdnet_ai_limit > 0:
+            from .disclosure_ai import Reader
+            reader = Reader(self.cfg.data_dir, self.notify, daily_limit=self.cfg.tdnet_ai_limit)
+            on_picked = reader.submit
+            if reader.claude:
+                log.info("開示をAI（Claude Code）で読みます（1日 %d 件まで）", self.cfg.tdnet_ai_limit)
+            else:
+                log.info("Claude Code（claude コマンド）が見つからないため、開示はAIで読まずに表題だけ残します")
         self.tdnet = Watcher(self.notify or (lambda *a: None), cap_fn=cap, holdings=holdings,
-                             state_path=self.cfg.data_dir / "tdnet_seen.json")
+                             state_path=self.cfg.data_dir / "tdnet_seen.json", on_picked=on_picked)
         self.tdnet.start()
         log.info("適時開示のチェックを始めました（持ち株 %d 銘柄）", len(holdings))
 
