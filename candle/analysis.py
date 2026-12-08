@@ -257,10 +257,20 @@ def analyze_signals(db_path, date_from: str | None = None, date_to: str | None =
             events = conn.execute(
                 "SELECT id, time, price, metrics, horizons, max_price, min_price, status"
                 + (", kind" if has_kind else ", 'squeeze' AS kind") + " FROM squeeze_events ORDER BY time").fetchall()
-            paths: dict[int, list] = {}
-            for r in conn.execute("SELECT event_id, price FROM squeeze_ticks WHERE rel>0 AND price IS NOT NULL "
-                                  "ORDER BY event_id, rel"):
-                paths.setdefault(r[0], []).append(r[1])
+            # 検知の後、+take% / -cut% に最初に届いた時刻（上向き・下向きの両方）。約定の数が多いので、
+            # 1件ずつ Python に持ってこず、データベースの中でまとめて求める
+            hits: dict[int, tuple] = {}
+            sql = ("SELECT t.event_id,"
+                   " MIN(CASE WHEN t.price >= e.price * ? THEN t.rel END),"
+                   " MIN(CASE WHEN t.price <= e.price * ? THEN t.rel END),"
+                   " MIN(CASE WHEN t.price <= e.price * ? THEN t.rel END),"
+                   " MIN(CASE WHEN t.price >= e.price * ? THEN t.rel END)"
+                   " FROM squeeze_ticks t JOIN squeeze_events e ON e.id = t.event_id"
+                   " WHERE t.rel > 0 AND t.price IS NOT NULL AND substr(e.time,1,10) >= ? AND substr(e.time,1,10) <= ?"
+                   " GROUP BY t.event_id")
+            for r in conn.execute(sql, (1 + take / 100, 1 - cut / 100, 1 - take / 100, 1 + cut / 100,
+                                        date_from or "0000", date_to or "9999")):
+                hits[r[0]] = (r[1], r[2], r[3], r[4])     # 上にtake, 下にcut, 下にtake, 上にcut
         finally:
             conn.close()
     except sqlite3.Error:
@@ -281,7 +291,7 @@ def analyze_signals(db_path, date_from: str | None = None, date_to: str | None =
         hz = json.loads(e["horizons"] or "{}")
         buckets.setdefault(key, []).append(dict(
             base=e["price"], hz=hz, hi=e["max_price"], lo=e["min_price"], done=e["status"] == "done",
-            path=paths.get(e["id"], []), hour=int(e["time"][11:13]), m=m))
+            hit=hits.get(e["id"], (None,) * 4), hour=int(e["time"][11:13]), m=m))
 
     out = []
     for kind, pick, label, d in SIGNAL_KINDS:
@@ -304,14 +314,11 @@ def analyze_signals(db_path, date_from: str | None = None, date_to: str | None =
         sims = []
         for r in done:
             res = None
-            for p in r["path"]:
-                x = d * (p / r["base"] - 1) * 100
-                if x >= take:
-                    res = take
-                    break
-                if x <= -cut:
-                    res = -cut
-                    break
+            win_at, lose_at = (r["hit"][0], r["hit"][1]) if d > 0 else (r["hit"][2], r["hit"][3])
+            if win_at is not None and (lose_at is None or win_at <= lose_at):
+                res = take
+            elif lose_at is not None:
+                res = -cut
             if res is None:
                 res = ret(r, "300")
             if res is not None:
