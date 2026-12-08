@@ -87,6 +87,21 @@ def _aggregate(events: list[dict]) -> dict:
                 avg_max_down=sum(downs) / len(downs) if downs else None)
 
 
+def _attach_trades(db_path, events: list[dict]) -> None:
+    """割安ゾーンの押し目の検知に、実際に買ったか・見送った理由（signals に保存したもの）を付ける。"""
+    try:
+        with _connect(db_path) as conn:
+            rows = conn.execute("SELECT symbol, substr(time,1,16), mode, action FROM signals "
+                                "WHERE strategy_id='dip_buy'").fetchall()
+    except sqlite3.OperationalError:
+        return
+    acts = {(r[0], r[1]): (r[2], r[3]) for r in rows}
+    for e in events:
+        q = e["acquired"]
+        hit = acts.get((q["symbol"], str(q["time"])[:16]))
+        e["trade"] = dict(mode=hit[0], action=hit[1]) if hit else None
+
+
 def list_events(db_path, date_from: str | None = None, date_to: str | None = None,
                 kind: str = "squeeze", outcome: str | None = None) -> dict:
     """検知の一覧（新しい順）と集計。kind は 'squeeze' か 'wall'（大口の売り板）。"""
@@ -112,6 +127,8 @@ def list_events(db_path, date_from: str | None = None, date_to: str | None = Non
     except sqlite3.OperationalError:
         rows, days = [], []      # まだ1件も記録がない
     events = [_summary(r) for r in rows]
+    if kind == "dip":
+        _attach_trades(db_path, events)
     counts: dict[str, int] = {}
     for e in events:
         key = e["metrics"].get("outcome")
@@ -254,11 +271,12 @@ async function loadList(){
     $('listnote').textContent='騰落率は、サインが出た足の終値からの変化です。FVG反発は上がれば見込みどおり、FVG割れは下がれば見込みどおりです。集計は反発と割れを合わせた値です。行をクリックすると詳細を開きます。';return}
   if(kind==='va'||kind==='dip'){const o=d.outcomes||{},tot=(o.target||0)+(o.stop||0)+(o.timeout||0);$('count').textContent+=`　結果：利確に到達 ${o.target||0}／損切りに到達 ${o.stop||0}／引けまで届かず ${o.timeout||0}`+(tot?`（利確の割合 ${n((o.target||0)/tot*100,0)}%）`:'');
     const res=m=>m.outcome==='target'?'<b class="ok">利確に到達</b>':m.outcome==='stop'?'<span class="ng">損切りに到達</span>':m.outcome==='timeout'?'引けまで届かず':'<span class="mut">判定中</span>';
-    $('list').innerHTML=table([{t:'日時',l:1},{t:'銘柄',l:1},{t:'結果',l:1},'買う価格','損切り','利確','リスクリワード',kind==='va'?'前日のVAH':'上昇の真ん中',kind==='va'?'構造の安値':'上昇の起点','出来高','直前の足','20本平均',...H.map(lab),{t:'状態',l:1}],
+    const buy=e=>kind!=='dip'?null:!e.trade?'<span class="mut">通知のみ</span>':e.trade.action==='entry'?'<b class="ok">買った</b>':'<span class="mut">見送り：'+esc(e.trade.action)+'</span>';
+    $('list').innerHTML=table([{t:'日時',l:1},{t:'銘柄',l:1},{t:'結果',l:1},...(kind==='dip'?[{t:'売買',l:1}]:[]),'買う価格','損切り','利確','リスクリワード',kind==='va'?'前日のVAH':'上昇の真ん中',kind==='va'?'構造の安値':'上昇の起点','出来高','直前の足','20本平均',...H.map(lab),{t:'状態',l:1}],
       d.events.map(e=>{const q=e.acquired,m=e.metrics;return {attr:` class="row" data-id="${e.id}"`,cells:[{l:1,v:dt(q.time)},{l:1,v:`<a href="#${e.id}">${esc(q.symbol)} ${esc(q.name||'')}</a>`},
-        {l:1,v:res(m)},num(m.entry,1),num(m.stop,1),num(m.target,1),m.rr==null?MISS:'1:'+n(m.rr,1),num(kind==='va'?m.prev_vah:m.mid,1),num(kind==='va'?m.structure_low:m.leg_low,1),num(m.volume),num(m.prev_volume),num(m.avg_volume),...H.map(h=>hcell(e.horizons[h])),
+        {l:1,v:res(m)},...(kind==='dip'?[{l:1,v:buy(e)}]:[]),num(m.entry,1),num(m.stop,1),num(m.target,1),m.rr==null?MISS:'1:'+n(m.rr,1),num(kind==='va'?m.prev_vah:m.mid,1),num(kind==='va'?m.structure_low:m.leg_low,1),num(m.volume),num(m.prev_volume),num(m.avg_volume),...H.map(h=>hcell(e.horizons[h])),
         {l:1,v:e.status==='done'?'完了':e.status==='tracking'?'<span class="mut">記録中</span>':`<span class="miss" title="${esc(e.gap_reason||'')}">途中まで（${n(q.tracked_seconds,0)}秒）</span>`}]}}));
-    $('listnote').textContent=(kind==='va'?'15分足の合図です。':'')+'結果は、その日の引け（15:20）までに、利確と損切りのどちらに先に届いたかです。実際に買えたかどうかは含みません。行をクリックすると詳細を開きます。';return}
+    $('listnote').textContent=(kind==='va'?'15分足の合図です。':'')+'結果は、その日の引け（15:20）までに、利確と損切りのどちらに先に届いたかです。'+(kind==='dip'?'「売買」は、テスト・本番で実際に買ったか、見送った理由です。':'実際に買えたかどうかは含みません。')+'行をクリックすると詳細を開きます。';return}
   if(kind==='open'){const o=d.outcomes||{},tot=(o.target||0)+(o.stop||0)+(o.timeout||0);$('count').textContent+=`　結果：目標に到達 ${o.target||0}／損切りに到達 ${o.stop||0}／どちらにも届かず ${o.timeout||0}`+(tot?`（到達率 ${n((o.target||0)/tot*100,0)}%）`:'');
     const res=m=>m.outcome==='target'?'<b class="ok">目標に到達</b>':m.outcome==='stop'?'<span class="ng">損切りに到達</span>':m.outcome==='timeout'?'どちらにも届かず':'<span class="mut">判定中</span>';
     $('list').innerHTML=table([{t:'日時',l:1},{t:'銘柄',l:1},{t:'結果',l:1},'結果まで','買う価格','目標','損切りの目安','厚い買い板','数量','倍率','押し',...H.map(lab),'最大上昇','最大下落',{t:'状態',l:1}],
