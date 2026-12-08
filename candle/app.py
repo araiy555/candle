@@ -43,6 +43,7 @@ class App:
         self._hist_queue: queue.Queue = queue.Queue()   # 取り込んだ過去データ（別スレッド → 受信スレッド）
         self._hist_started = False
         self.kull = None                # クラマギ式の候補探し（公開データを使うときだけ）
+        self.tdnet = None               # 適時開示のチェック（中長期の補助）
 
     # --- 受信側（collector）から呼ばれる ---------------------------------------
     def setup(self, store) -> None:
@@ -84,6 +85,33 @@ class App:
         self.engine.load_history(symbols, minutes)
         self.fetch_history(symbols)
         self.start_kullamaggie(symbols, names)
+        self.start_tdnet()
+
+    def start_tdnet(self) -> None:
+        """適時開示（TDnet）を15分ごとに見て、中小型株の良い変化と、持ち株の悪い変化を通知する（別スレッド）。
+
+        持ち株は data/long_holdings.txt に銘柄コードを1行に1つ書く（中長期で持っている銘柄）。
+        """
+        if self.tdnet is not None or not self.cfg.fetch_history or os.environ.get("CANDLE_NO_HISTORY"):
+            return
+        from .tdnet import Watcher
+        path = self.cfg.data_dir / "long_holdings.txt"
+        try:
+            holdings = [x.strip() for x in path.read_text(encoding="utf-8").splitlines() if x.strip()[:1].isalnum()]
+        except OSError:
+            holdings = []
+
+        def cap(symbol):
+            client = self.client
+            if client is None:
+                return None
+            v = (client.symbol_info(symbol) or {}).get("TotalMarketValue")
+            return float(v) if v else None
+
+        self.tdnet = Watcher(self.notify or (lambda *a: None), cap_fn=cap, holdings=holdings,
+                             state_path=self.cfg.data_dir / "tdnet_seen.json")
+        self.tdnet.start()
+        log.info("適時開示のチェックを始めました（持ち株 %d 銘柄）", len(holdings))
 
     # --- クラマギ式（通知のみ） ---------------------------------------------------
     def start_kullamaggie(self, symbols: list[str], names: dict[str, str]) -> None:

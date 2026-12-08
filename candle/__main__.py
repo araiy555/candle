@@ -179,6 +179,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("dipcheck", help="保存した足で、割安ゾーンの押し目のルールどおりに売買した場合の結果")
     p.add_argument("symbol", nargs="?")
     p.add_argument("day", nargs="?", help="日付（例 20261127）")
+    p = sub.add_parser("tdnet", help="その日の適時開示から、良い変化・悪い変化の表題を一覧にする")
+    p.add_argument("day", nargs="?", help="日付（例 20261208）。省略で今日")
     p = sub.add_parser("diag", help="その日の受信記録と保存された足を調べる")
     p.add_argument("day", nargs="?", help="日付（例 20261130）。省略で今日")
     p = sub.add_parser("bars", help="保存済みの足を表示する")
@@ -377,6 +379,19 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "dipcheck":
         from .dipcheck import run as dipcheck
         return dipcheck(cfg, args.symbol, args.day)
+    elif args.cmd == "tdnet":
+        from .tdnet import classify, fetch_day
+        import datetime as _dt
+        from .bars import JST as _JST
+        d = _dt.datetime.strptime(args.day, "%Y%m%d").date() if args.day else _dt.datetime.now(_JST).date()
+        items = fetch_day(d)
+        print(f"{d} の適時開示 {len(items)} 件")
+        for it in items:
+            c = classify(it["title"])
+            if c:
+                mark = {"good": "◎", "watch": "△", "bad": "×"}[c[0]]
+                print(f"{mark} {it['time']} {it['symbol']} {it['name']}【{c[1]}】{it['title']}")
+        return 0
     elif args.cmd == "diag":
         from .diag import run as diag
         return diag(cfg, args.day)
