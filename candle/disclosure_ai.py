@@ -46,7 +46,18 @@ Readツールで全ページを読み、中長期投資（中小型の成長株�
 
 
 def find_claude() -> str | None:
-    return shutil.which("claude")
+    """claude コマンドの場所。PATH に無くても、よくあるインストール先を探す。"""
+    found = shutil.which("claude")
+    if found:
+        return found
+    import os
+    home = Path.home()
+    for p in (home / ".local" / "bin" / "claude.exe", home / ".local" / "bin" / "claude",
+              Path(os.environ.get("APPDATA", home)) / "npm" / "claude.cmd",
+              Path(os.environ.get("LOCALAPPDATA", home)) / "Programs" / "claude" / "claude.exe"):
+        if p.exists():
+            return str(p)
+    return None
 
 
 def parse_answer(text: str) -> dict:

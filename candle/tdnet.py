@@ -95,8 +95,14 @@ def fetch_day(day: date, getter=None, max_pages: int = 30) -> list[dict]:
     return out
 
 
+# 新しい情報ではない定期の報告（自己株式の取得状況・取得結果 など）は除く
+ROUTINE = ("取得状況", "取得結果", "取得終了", "行使状況", "月次")
+
+
 def classify(title: str) -> tuple[str, str] | None:
     """表題から ('bad'|'good'|'watch', 説明) を返す。当てはまらなければ None。"""
+    if any(w in title for w in ROUTINE):
+        return None
     for kind, words in (("bad", BAD), ("good", GOOD), ("watch", WATCH)):
         for word, label in words:
             if word in title:
