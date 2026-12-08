@@ -333,7 +333,9 @@ class PaperEngine:
             if key in self.seen:
                 continue
             self.seen.add(key)
-            log.info("サイン %s %s %s 安値%s", s.name, bar.symbol, bar.end.strftime("%H:%M"), low)
+            # 通知しないサイン（毛抜き底など）は、黒い画面にも出さない
+            (log.info if self._wants(s.id) else log.debug)("サイン %s %s %s 安値%s", s.name, bar.symbol,
+                                                           bar.end.strftime("%H:%M"), low)
             if self.notify and self._wants(s.id):
                 label = f"{bar.symbol} {self.names.get(bar.symbol) or ''}".strip()
                 self._notify(f"{s.name}  {label}",
