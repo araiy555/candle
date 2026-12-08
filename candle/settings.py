@@ -9,7 +9,7 @@ STOP_MODES = {"pattern_low": "パターンの安値", "percent": "買値から�
 TRAIL_MODES = {"r_step": "リスク幅（R）ごとに引き上げ", "percent": "高値から一定率（%）下に追従",
                "yen": "高値から一定額（円）下に追従", "none": "トレーリングなし"}
 
-TWEEZER_NOTIFY = False          # 毛抜き底を通知するか（テストでは True にして、通知の仕組みを確かめる）
+TWEEZER_NOTIFY = False          # True なら、管理画面のチェックに関係なく毛抜き底を通知する（テスト用）
 DEFAULT_TWEEZER_TRADE = "off"   # 初期値（テストでは on に切り替えて、売買の動きを確かめる）
 OLD_NOTIFY = "tweezer_bottom,squeeze,fvg_hold,fvg_break,wall_break,liq_sweep,open_dip"
 
@@ -90,9 +90,11 @@ class TradeSettings:
             raise ValueError("1回の上限は、合計の上限以下にしてください")
 
     def notifies(self, strategy_id: str) -> bool:
-        if strategy_id == "tweezer_bottom" and not TWEEZER_NOTIFY:
-            return False          # 毛抜き底は通知しない（通知の選択肢からも外した）
-        return strategy_id in self.notify_on.split(",")
+        on = self.notify_on.split(",")
+        if strategy_id == "tweezer_bottom":
+            # 毛抜き底は、管理画面でチェックしたときだけ通知する（初期値はオフ。前の設定の tweezer_bottom は数えない）
+            return TWEEZER_NOTIFY or "tweezer_on" in on
+        return strategy_id in on
 
     def initial_stop(self, entry: float, pattern_low: float) -> float:
         """買値とパターン安値から初期の損切りラインを決める。"""
