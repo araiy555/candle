@@ -186,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("job")
     p = sub.add_parser("lab-tdnet", help="過去約1か月の適時開示の後に株価がどう動いたかを出す（検証画面と同じ計算）")
     p.add_argument("--days", type=int, default=31)
+    p = sub.add_parser("s3peek", help="S3のデータの中身の形を表示する（読み取りだけ）")
+    p.add_argument("symbol", nargs="?", default="7203")
     p = sub.add_parser("diag", help="その日の受信記録と保存された足を調べる")
     p.add_argument("day", nargs="?", help="日付（例 20261130）。省略で今日")
     p = sub.add_parser("bars", help="保存済みの足を表示する")
@@ -423,6 +425,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {g['key']:<24} {gap['n']:>4}件  寄りの反応 平均{gap['avg'] * 100:+.1f}%"
                       + (f"  寄りで買って5日 平均{d5['avg'] * 100:+.1f}% 勝率{d5['win'] * 100:.0f}%" if d5.get("n") else ""))
         return 0
+    elif args.cmd == "s3peek":
+        from .s3data import peek
+        return peek(args.symbol)
     elif args.cmd == "diag":
         from .diag import run as diag
         return diag(cfg, args.day)
