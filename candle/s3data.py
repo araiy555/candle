@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -204,6 +205,68 @@ def _show_bytes(data: bytes, n: int = 1500) -> str:
     return "（文字ではない）16進: " + data[:96].hex(" ")
 
 
+def _range(key: str, spec: str) -> bytes:
+    """S3 のファイルの一部だけ取る（spec 例: bytes=-65536）。"""
+    import tempfile
+    fd, tmp = tempfile.mkstemp()
+    os.close(fd)
+    try:
+        subprocess.run([aws(), "s3api", "get-object", "--bucket", BUCKET.replace("s3://", ""), "--key", key,
+                        "--range", spec, tmp], capture_output=True, timeout=120,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
+        with open(tmp, "rb") as f:
+            return f.read()
+    finally:
+        os.remove(tmp)
+
+
+def _zip_members(key: str) -> str:
+    """大きい zip/npz：末尾の目次から中身の一覧を取り、各中身の先頭（npyなら形）を見る。"""
+    import struct
+    import zlib
+    tail = _range(key, "bytes=-131072")
+    i = tail.rfind(b"PK\x05\x06")
+    if i < 0:
+        return "（目次が読めず）"
+    n, size, off = struct.unpack("<HII", tail[i + 10:i + 20])
+    cd = tail[len(tail) - (len(tail) - i) - size:i] if size <= i else b""
+    out, pos = [], 0
+    while pos + 46 <= len(cd) and len(out) < 12:
+        method = struct.unpack("<H", cd[pos + 10:pos + 12])[0]
+        csz, usz = struct.unpack("<II", cd[pos + 20:pos + 28])
+        nlen, elen, clen = struct.unpack("<HHH", cd[pos + 28:pos + 34])
+        loff = struct.unpack("<I", cd[pos + 42:pos + 46])[0]
+        name = cd[pos + 46:pos + 46 + nlen].decode("utf-8", "replace")
+        extra = cd[pos + 46 + nlen:pos + 46 + nlen + elen]
+        if 0xFFFFFFFF in (csz, usz, loff):            # zip64
+            vals, j = [], 4
+            while j + 8 <= len(extra):
+                vals.append(struct.unpack("<Q", extra[j:j + 8])[0])
+                j += 8
+            it = iter(vals)
+            usz = next(it, usz) if usz == 0xFFFFFFFF else usz
+            csz = next(it, csz) if csz == 0xFFFFFFFF else csz
+            loff = next(it, loff) if loff == 0xFFFFFFFF else loff
+        pos += 46 + nlen + elen + clen
+        head = _range(key, f"bytes={loff}-{loff + 4096}")
+        if head[:4] == b"PK\x03\x04":
+            hn, he = struct.unpack("<HH", head[26:30])
+            body = head[30 + hn + he:]
+            try:
+                body = body if method == 0 else zlib.decompressobj(-15).decompress(body, 4096)
+            except zlib.error:
+                body = b""
+        else:
+            body = b""
+        if body[:6] == b"\x93NUMPY":
+            hl = struct.unpack("<H", body[8:10])[0]
+            desc = body[10:10 + hl].decode("latin1").strip()
+        else:
+            desc = _show_bytes(body, 600).replace("\n", " | ")[:400]
+        out.append(f"  {name}（{usz / 1e6:.1f}MB）: {desc}")
+    return f"[zip 中身{n}個]\n" + "\n".join(out)
+
+
 def describe(key: str) -> str:
     """ファイルの先頭を読んで、形式（gz/zip/npz/parquet/文字）と中身の先頭を返す。"""
     import gzip
@@ -220,6 +283,8 @@ def describe(key: str) -> str:
             return "[gz] " + _show_bytes(gzip.GzipFile(fileobj=io.BytesIO(data)).read(4096))
         except (EOFError, OSError, zlib.error):
             return "[gz] 読めず"
+    if data[:4] == b"PK\x03\x04" and len(data) >= 262144:
+        return _zip_members(key)
     if data[:4] == b"PK\x03\x04":                       # zip / npz：先頭のいくつかの中身を見る
         out, pos = [], 0
         while pos + 30 <= len(data) and data[pos:pos + 4] == b"PK\x03\x04" and len(out) < 6:
@@ -264,8 +329,16 @@ def probe(prefixes=None, max_depth: int = 5) -> int:
         if files:
             sizes = [int(f.split()[2]) for f in files if len(f.split()) >= 4 and f.split()[2].isdigit()]
             print(f"{'  ' * level}  ファイル例: {files[0]}  …  {files[-1]}  合計 {sum(sizes) / 1e9:.2f}GB")
-            for f in ([files[0]] if len(files) == 1 else [files[0], files[-1]])[:2]:
+            import re as _re
+            groups = {}
+            for f in files:
+                groups.setdefault(_re.sub(r"\d", "#", f.split()[-1]), []).append(f)
+            picks = [g[len(g) // 2] for g in groups.values()][:8]
+            if len(groups) > 1:
+                print(f"{'  ' * level}  名前の種類: " + "  ".join(f"{k}×{len(v)}" for k, v in list(groups.items())[:12]))
+            for f in picks:
                 key = pre + f.split()[-1]
+                print(f"{'  ' * level}  （{f.split()[2] if len(f.split()) > 2 else '?'}バイト）")
                 print(f"{'  ' * level}  ▼ {key}")
                 for line in describe(key).splitlines()[:30]:
                     print(f"{'  ' * level}    {line[:300]}")
