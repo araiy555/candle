@@ -413,25 +413,30 @@ def bincheck(day: str = "2026-06-16", group: str = "001") -> int:
     """板データの列の意味を確かめる：一番行が多い銘柄の板を、同じ日のS3歩み値と時刻で突き合わせて並べる。"""
     import gzip
     import io
-    import numpy as np
+    from array import array
+    from collections import Counter
     base = f"research/data/board/sec2/{day}_{group}"
     cf = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     raw = subprocess.run([aws(), "s3", "cp", f"{BUCKET}/{base}.bin.gz", "-"], capture_output=True, timeout=600,
                          creationflags=cf).stdout
     codes = subprocess.run([aws(), "s3", "cp", f"{BUCKET}/{base}.codes", "-"], capture_output=True, timeout=60,
                            creationflags=cf).stdout.decode().split()
-    a = np.frombuffer(gzip.decompress(raw), dtype="<u4").reshape(-1, 20)
-    f = a.view("<f4")
-    key = a[:, 0]
-    ci, tt = key & 0xFFFF, key >> 16
-    print(f"行 {len(a)}  時刻の値 最小 {tt.min()} 最大 {tt.max()}  時刻0の行 {(tt == 0).sum()}")
-    print("時刻の値の分布（1000ごとの行数）:", np.bincount(tt // 1000).tolist())
-    print("時刻が前の行より戻る回数:", int((np.diff(tt.astype(np.int64)) < 0).sum()))
-    cnt = np.bincount(ci, minlength=len(codes))
-    top = int(np.argsort(cnt)[-1])
+    buf = gzip.decompress(raw)
+    u, fl = array("I"), array("f")
+    u.frombytes(buf)
+    fl.frombytes(buf)
+    n = len(u) // 20
+    ci = [u[i * 20] & 0xFFFF for i in range(n)]
+    tt = [u[i * 20] >> 16 for i in range(n)]
+    print(f"行 {n}  時刻の値 最小 {min(tt)} 最大 {max(tt)}  時刻0の行 {tt.count(0)}")
+    dist = Counter(t // 1000 for t in tt)
+    print("時刻の値の分布（1000ごとの行数）:", [dist.get(k, 0) for k in range(max(dist) + 1)])
+    print("時刻が前の行より戻る回数:", sum(1 for i in range(1, n) if tt[i] < tt[i - 1]))
+    cnt = Counter(ci)
+    top = cnt.most_common(1)[0][0]
     code = codes[top] if top < len(codes) else str(top)
     print(f"一番行が多い銘柄: {code}（番号 {top}、{cnt[top]}行）")
-    sel = np.where(ci == top)[0]
+    sel = [i for i in range(n) if ci[i] == top]
     trades = []
     tk = f"tick/tick_trades/dt={day}/equities_trades_{day.replace('-', '')}.csv.gz"
     p = subprocess.Popen([aws(), "s3", "cp", f"{BUCKET}/{tk}", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -441,27 +446,29 @@ def bincheck(day: str = "2026-06-16", group: str = "001") -> int:
             x = line.split(",")
             hh, mm, ss = x[2].split(":")
             trades.append((int(hh) * 3600 + int(mm) * 60 + float(ss), float(x[4]), float(x[5])))
-        elif trades and not line.startswith(code):
+        elif trades:
             break
     p.kill()
     print(f"同じ日の歩み値 {len(trades)}件  最初 {trades[:3]}")
-    tr = np.array(trades) if trades else np.zeros((0, 3))
 
     def hms(s):
         s = int(s)
         return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}"
-    if len(tr):
-        print("歩み値の最初の時刻", hms(tr[0, 0]), "最後", hms(tr[-1, 0]))
-    print("\n列: 時刻の値 | f1..f19（0の列も出す） || その前後2秒の歩み値（件数・株数・最後の値段）")
-    picks = list(sel[:15]) + list(sel[len(sel) // 3: len(sel) // 3 + 25])
+    if trades:
+        print("歩み値の最初の時刻", hms(trades[0][0]), "最後", hms(trades[-1][0]))
+    import bisect
+    tts = [x[0] for x in trades]
+    print("\n列: 時刻の値 | f1..f19 || その直前2秒の歩み値（件数・株数・最後の値段）")
+    picks = sel[:15] + sel[len(sel) // 3: len(sel) // 3 + 25]
     for i in picks:
-        v = [round(float(x), 1) if x == x else None for x in f[i, 1:]]
-        out = f"{int(tt[i]):6d} | " + " ".join(str(x) for x in v)
+        v = [round(x, 1) if x == x else None for x in fl[i * 20 + 1:i * 20 + 20]]
+        out = f"{tt[i]:6d} | " + " ".join(str(x) for x in v)
         for base_h in (8, 9):
-            s0 = base_h * 3600 + int(tt[i])
-            m = (tr[:, 0] >= s0 - 2) & (tr[:, 0] < s0) if len(tr) else []
-            if len(tr) and m.any():
-                out += f" || 起点{base_h}時→{hms(s0)} 約定{int(m.sum())}件 {int(tr[m, 2].sum())}株 最後{tr[m, 1][-1]:g}"
+            s0 = base_h * 3600 + tt[i]
+            lo, hi = bisect.bisect_left(tts, s0 - 2), bisect.bisect_left(tts, s0)
+            if hi > lo:
+                w = trades[lo:hi]
+                out += f" || 起点{base_h}時→{hms(s0)} 約定{len(w)}件 {int(sum(x[2] for x in w))}株 最後{w[-1][1]:g}"
         print(out)
     print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
     return 0
