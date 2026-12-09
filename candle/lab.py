@@ -154,6 +154,8 @@ def _replay(cfg, days: dict, index: dict, p: dict, strategy: str, minutes: int):
     from .settings import TradeSettings
 
     settings = TradeSettings.load(cfg.data_dir / "settings.json")
+    # 地合い：先物の代わり（日経平均／1321）とTOPIXの代わり（1306）。監視銘柄の下落はいつも見る
+    mkt = dict(index=index.get("fut") or None, topix=index.get("topix") or None) if p.get("market", True) else {}
     if strategy == "dip":
         dp = DipParams()
         dp = _replace(dp, last_entry=str(p.get("last_entry") or dp.last_entry), htf_up=bool(p.get("htf_up", True)),
@@ -161,10 +163,9 @@ def _replay(cfg, days: dict, index: dict, p: dict, strategy: str, minutes: int):
                       be_at=float(p.get("be_at", dp.be_at)), runner_pct=float(p.get("runner_pct", 0) or 0),
                       stop_buffer=float(p.get("stop_buffer_pct", dp.stop_buffer * 100)) / 100,
                       min_rr=float(p.get("min_rr", dp.min_rr)), no_retry=bool(p.get("no_retry", True)))
-        trades = dipcheck.replay_engine(days, settings, strategy="dip", dip_params=dp,
-                                        index=index if p.get("market", True) else None)
+        trades = dipcheck.replay_engine(days, settings, strategy="dip", dip_params=dp, **mkt)
         return trades, "押し目買い（割安ゾーン）"
-    trades = dipcheck.replay_engine(days, settings, htf=bool(p.get("htf_down_skip")))
+    trades = dipcheck.replay_engine(days, settings, htf=bool(p.get("htf_down_skip")), **mkt)
     return trades, f"毛抜き底（{minutes}分足）"
 
 
@@ -183,7 +184,7 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
     else:
         progress("足を読み込んでいます")
         days, names = dipcheck._load(cfg.db_path, minutes, None, None)
-        index = {d: bars for (sym, d), bars in days.items() if sym == dipcheck.INDEX}
+        index = dict(fut={d: bars for (sym, d), bars in days.items() if sym == dipcheck.INDEX}, topix={})
         want = {s for s in p.get("symbols", []) if s.isalnum()}
         keep = sorted({d for _, d in days if d <= day})[-6:]
         days = {k: v for k, v in days.items() if k[1] in keep and k[0] != dipcheck.INDEX and (not want or k[0] in want)}
@@ -201,7 +202,7 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
     s.update(day=day, symbols=len(bars))
     return dict(title=f"シミュレーション {day} {title}", summary=s, day=day, minutes=minutes, trades=rows, bars=bars,
                 names={k: names.get(k, "") for k in bars},
-                index=[[b.start.strftime("%H:%M"), b.close] for b in index.get(day, [])])
+                index=[[b.start.strftime("%H:%M"), b.close] for b in index["fut"].get(day, [])])
 
 
 def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
@@ -222,7 +223,7 @@ def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
         store.close()
         progress("足を読み込んでいます")
         days, names = dipcheck._load(cfg.db_path, minutes, None, None)
-        index = {d: bars for (sym, d), bars in days.items() if sym == dipcheck.INDEX}
+        index = dict(fut={d: bars for (sym, d), bars in days.items() if sym == dipcheck.INDEX}, topix={})
         if not p.get("all_symbols"):
             days = {k: v for k, v in days.items() if k[0] in symbols}
         days = {k: v for k, v in days.items() if k[0] != dipcheck.INDEX}
@@ -241,7 +242,7 @@ def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
         eq.append(round(cum))
     s = _stats([r["pnl"] for r in rows])
     s.update(max_dd=round(dd), avg_r=(sum(r["r"] for r in rows if r["r"] is not None) / len(rows)) if rows else None,
-             days=len({d for _, d in days}), symbols=len({s for s, _ in days}), index=bool(index))
+             days=len({d for _, d in days}), symbols=len({s for s, _ in days}), index=bool(index["fut"]), topix=bool(index["topix"]))
     return dict(title=title, summary=s, equity=eq, trades=rows, minutes=minutes,
                 groups=dict(日別=_group(rows, lambda r: r["day"], lambda r: r["pnl"]),
                             時間帯=_group(rows, lambda r: r["hour"], lambda r: r["pnl"]),
@@ -255,14 +256,14 @@ def _load_s3_minutes(cfg, p: dict, minutes: int, progress):
     """S3 の1分足から、日ごとの売買代金の上位 N 銘柄の足を読む（初回はダウンロード）。"""
     import sqlite3
 
-    from .s3lab import INDEX_PROXY, available_days, five_minute, minute_day
+    from .s3lab import INDEX_PROXY, TOPIX_PROXY, available_days, five_minute, minute_day
     top = max(5, min(100, int(p.get("top", 50))))
     progress("S3にある日付を調べています")
     d_from, d_to = p.get("from") or "0000", p.get("to") or "9999"
     sel = [d for d in available_days("minute") if d_from <= d <= d_to]
     sel = sel[-max(1, min(250, int(p.get("max_days", 60)))):]
     want = {s for s in p.get("symbols", []) if s.isalnum()}
-    days, index = {}, {}
+    days, index, topix = {}, {}, {}
     for n, day in enumerate(sel, 1):
         progress(f"S3の1分足を読んでいます {day}（{n}/{len(sel)}日。初回は1日10〜30秒。2回目からは速い）")
         try:
@@ -274,6 +275,9 @@ def _load_s3_minutes(cfg, p: dict, minutes: int, progress):
             if sym == INDEX_PROXY:
                 index[day] = bars
                 continue
+            if sym == TOPIX_PROXY:
+                topix[day] = bars
+                continue
             if want and sym not in want:
                 continue
             days[(sym, day)] = five_minute(bars) if minutes == 5 else bars
@@ -283,7 +287,7 @@ def _load_s3_minutes(cfg, p: dict, minutes: int, progress):
         conn.close()
     except sqlite3.Error:
         names = {}
-    return days, index, names
+    return days, dict(fut=index, topix=topix), names
 
 
 def day_bars(db_path, symbol: str, day: str, minutes: int = 1, data_dir=None) -> list:

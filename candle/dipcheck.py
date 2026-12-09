@@ -270,6 +270,7 @@ def fetch(store, symbols: list[str]) -> bool:
 
 
 INDEX = "N225"   # 日経平均（先物の過去の1分足は取れないので、代わりに使う）
+TOPIX = "TOPIX"  # TOPIX（S3では 1306＝TOPIX連動型ETF の足を使う）
 
 
 def fetch_index(store, now: int) -> int:
@@ -298,14 +299,16 @@ def fetch_index(store, now: int) -> int:
 # --- 毛抜き底：実際のプログラム（テストモード）に、過去の足を1本ずつ流して確かめる -------------------------
 
 def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "tweezer",
-                  index: dict | None = None, dip_params=None) -> list:
+                  index: dict | None = None, dip_params=None, topix: dict | None = None) -> list:
     """保存した足を、時刻順に、テストモードのエンジンへ流す。設定画面の内容で売買した結果（取引の一覧）を返す。
 
     足の中の値動きは「始値→（陽線なら安値→高値、陰線なら高値→安値）→終値」の順とみなす。
     VWAP は足から計算する。地合い（先物・TOPIX）は過去の分が無いので見ない。
     htf=True なら、1時間足が下降のときは見送る。htf="up" なら、1時間足が上昇のときだけ買う。
     strategy="dip" なら、割安ゾーンの押し目だけで売買する（毛抜き底は売買しない）。
-    index に日経平均の足（日付 → 足の並び）を渡すと、地合い（始値からの下げ）で新規買いを止める判定もする。
+    index に日経平均の足（日付 → 足の並び）を渡すと、地合い（先物の急落・始値からの下げ）の判定もする。
+    topix にTOPIXの足を渡すと、TOPIXの下げも地合いの判定に入れる。監視銘柄の下落（その日の銘柄の7割以上が
+    5分前より安い）は、いつも判定に入れる（テスト自動売買と同じ）。
     """
     from dataclasses import replace as _replace
 
@@ -326,21 +329,25 @@ def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "twee
     eng.sweep_on, eng.fvg_kinds, eng.va_on, eng.dip_on, eng.walls, eng.opening = False, set(), False, dip, None, None
     if dip_params is not None:
         eng.dip_params = dip_params
-    if index:
-        eng.market.set_sources({INDEX: "fut"}, {"fut": "日経平均"}, {})
+    if index or topix:
+        src = ({INDEX: "fut"} if index else {}) | ({TOPIX: "topix"} if topix else {})
+        eng.market.set_sources(src, {"fut": "日経平均", "topix": "TOPIX"}, {})
     by_day: dict = defaultdict(list)
     for (sym, d), bars in days.items():
         by_day[d].append((sym, bars))
     past: dict = defaultdict(list)
     for d in sorted(by_day):
         vw: dict = defaultdict(lambda: [0.0, 0.0])
+        eng.watchlist = [sym for sym, _ in by_day[d]]      # 監視銘柄の下落（地合い）の判定用
         stream = sorted((b.start, sym, b) for sym, bars in by_day[d] for b in bars)
-        stream = sorted(stream + [(b.start, INDEX, b) for b in (index or {}).get(d, [])], key=lambda x: (x[0], x[1] != INDEX))
+        stream = sorted(stream + [(b.start, INDEX, b) for b in (index or {}).get(d, [])]
+                        + [(b.start, TOPIX, b) for b in (topix or {}).get(d, [])],
+                        key=lambda x: (x[0], x[1] not in (INDEX, TOPIX)))
         last_clock = None
         for _, sym, b in stream:
-            if sym == INDEX:                                 # 日経平均は地合いの判定にだけ使う
-                eng.on_price(INDEX, b.open, b.start + timedelta(seconds=1))
-                eng.on_price(INDEX, b.close, b.start + timedelta(seconds=59))
+            if sym in (INDEX, TOPIX):                        # 日経平均・TOPIXは地合いの判定にだけ使う
+                eng.on_price(sym, b.open, b.start + timedelta(seconds=1))
+                eng.on_price(sym, b.close, b.start + timedelta(seconds=59))
                 continue
             pv = vw[sym]
             pv[0] += (b.high + b.low + b.close) / 3 * b.volume

@@ -24,7 +24,7 @@ def _fake_download(tmp_path):
 def test_minute_day_keeps_top_by_value_without_etf(tmp_path, monkeypatch):
     monkeypatch.setattr(s3lab, "_download", _fake_download(tmp_path))
     bars = s3lab.minute_day(tmp_path, "2026-11-20", 1)
-    assert set(bars) == {"7203", "1321"} and len(bars["7203"]) == 5
+    assert set(bars) == {"7203", "1321", "1306"} and len(bars["7203"]) == 5
     assert s3lab.top_symbols(tmp_path, "2026-11-20")[:2] == ["7203", "9984"]
     assert len(s3lab.five_minute(bars["7203"])) == 1
     assert s3lab.cached_minute_bars(tmp_path, "7203", "2026-11-20")[0][0] == "09:00"

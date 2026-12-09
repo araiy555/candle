@@ -19,6 +19,7 @@ from pathlib import Path
 from .bars import JST, Bar
 
 INDEX_PROXY = "1321"          # 日経平均の代わり（地合いの判定用）。下げ率だけ使うので値の違いは問題ない
+TOPIX_PROXY = "1306"          # TOPIXの代わり（TOPIX連動型ETF）
 
 
 def _is_etf(code: str) -> bool:
@@ -75,7 +76,7 @@ def minute_day(data_dir, day: str, top: int = 50) -> dict[str, list[Bar]]:
         ranked = [c for c, _ in sorted(value.items(), key=lambda x: -x[1]) if not _is_etf(c)]
         top_path.parent.mkdir(parents=True, exist_ok=True)
         top_path.write_text("\n".join(ranked[:500]), encoding="utf-8")
-        keep = set(ranked[:keep_n]) | {INDEX_PROXY}
+        keep = set(ranked[:keep_n]) | {INDEX_PROXY, TOPIX_PROXY}
         cache.parent.mkdir(parents=True, exist_ok=True)
         with gzip.open(cache, "wt", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
@@ -84,7 +85,7 @@ def minute_day(data_dir, day: str, top: int = 50) -> dict[str, list[Bar]]:
                 for r in rows.get(code, []):
                     w.writerow([code, r["Time"], r["O"], r["H"], r["L"], r["C"], r["Vo"]])
         os.remove(tmp)
-    want = set(top_symbols(data_dir, day)[:top]) | {INDEX_PROXY} if top else None
+    want = set(top_symbols(data_dir, day)[:top]) | {INDEX_PROXY, TOPIX_PROXY} if top else None
     out: dict = defaultdict(list)
     y, m, dd = (int(x) for x in day.split("-"))
     with gzip.open(cache, "rt", encoding="utf-8", newline="") as f:
