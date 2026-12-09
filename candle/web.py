@@ -481,7 +481,7 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                     res = lab.result(dd, q.get("id", ""))
                 elif u.path == "/api/lab/bars" and q.get("symbol", "").isalnum() and db_path:
                     res = lab.day_bars(db_path, q["symbol"][:10], q.get("day", "")[:10],
-                                       5 if q.get("minutes") == "5" else 1)
+                                       5 if q.get("minutes") == "5" else 1, data_dir=dd)
                 else:
                     return self._send(b"not found", "text/plain", 404)
                 self._send(json.dumps(res, ensure_ascii=False).encode("utf-8"), "application/json")

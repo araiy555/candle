@@ -58,56 +58,79 @@ def _num(v):
         return None
 
 
-def build_day(raw_path: Path) -> list[dict]:
-    """1日分の配信の記録から、10秒おきの時点の特徴とその後の値動きを作る。"""
-    series: dict = defaultdict(lambda: dict(t=[], price=[], ask=[], bid=[], askq=[], bidq=[], cum=[], buy=[], sell=[], vwap=[]))
-    last: dict = {}
+def _raw_records(raw_path: Path):
     with open(raw_path, encoding="utf-8") as f:
         for line in f:
             try:
-                m = json.loads(line)
+                yield json.loads(line)
             except ValueError:
                 continue
-            sym = m.get("Symbol")
-            recv = m.get("recv") or ""
-            if not sym or len(recv) < 19:
+
+
+def build_day(raw_path: Path) -> list[dict]:
+    """1日分の配信の記録から、10秒おきの時点の特徴とその後の値動きを作る。"""
+    return build_rows(_raw_records(raw_path))
+
+
+def build_rows(records, trades_only: bool = False) -> list[dict]:
+    """配信（または歩み値）の並びから、10秒おきの時点の特徴とその後の値動きを作る。
+
+    trades_only=True（歩み値。気配が無い）なら、気配の代わりに約定値を使い、約定の向きは値の上げ下げで推定する。
+    買って売った場合は、スプレッドを1ティックとみなして（半分ずつ不利に）計算する。
+    """
+    series: dict = defaultdict(lambda: dict(t=[], price=[], ask=[], bid=[], askq=[], bidq=[], cum=[], buy=[], sell=[], vwap=[]))
+    last: dict = {}
+    for m in records:
+        sym = m.get("Symbol")
+        recv = m.get("recv") or ""
+        if not sym or len(recv) < 19:
+            continue
+        sec = _sec(recv[11:19])
+        if _session(sec) is None:
+            continue
+        price, cum = _num(m.get("CurrentPrice")), m.get("TradingVolume")
+        if trades_only:
+            if price is None or cum is None:
                 continue
-            sec = _sec(recv[11:19])
-            if _session(sec) is None:
-                continue
-            price, cum = _num(m.get("CurrentPrice")), m.get("TradingVolume")
+            ask = bid = price
+            askq = bidq = None
+        else:
             ask, bid = _num(m.get("BidPrice")), _num(m.get("AskPrice"))      # 逆の呼び方に注意
             askq, bidq = _num(m.get("BidQty")), _num(m.get("AskQty"))
             if price is None or cum is None or ask is None or bid is None or ask < bid:
                 continue
-            cum = float(cum)
-            st = last.setdefault(sym, dict(cum=None, ask=None, bid=None, price=None, buy=0.0, sell=0.0))
-            vol = cum - st["cum"] if st["cum"] is not None else 0.0
-            if vol > 0:
-                if st["ask"] is not None and price >= st["ask"]:
-                    st["buy"] += vol
-                elif st["bid"] is not None and price <= st["bid"]:
-                    st["sell"] += vol
-                elif st["price"] is not None and price > st["price"]:
-                    st["buy"] += vol
-                elif st["price"] is not None and price < st["price"]:
-                    st["sell"] += vol
-            st.update(cum=cum, ask=ask, bid=bid, price=price)
-            s = series[sym]
-            if s["t"] and s["t"][-1] == sec:          # 同じ秒は最後の値だけ残す
-                for k in ("price", "ask", "bid", "askq", "bidq", "cum", "buy", "sell", "vwap"):
-                    s[k].pop()
-                s["t"].pop()
-            s["t"].append(sec)
-            s["price"].append(price)
-            s["ask"].append(ask)
-            s["bid"].append(bid)
-            s["askq"].append(askq or 0.0)
-            s["bidq"].append(bidq or 0.0)
-            s["cum"].append(cum)
-            s["buy"].append(st["buy"])
-            s["sell"].append(st["sell"])
-            s["vwap"].append(_num(m.get("VWAP")))
+        cum = float(cum)
+        st = last.setdefault(sym, dict(cum=None, ask=None, bid=None, price=None, buy=0.0, sell=0.0))
+        vol = cum - st["cum"] if st["cum"] is not None else 0.0
+        if vol > 0 and trades_only:
+            side = (1 if price > st["price"] else -1 if price < st["price"] else st.get("side", 0)) if st["price"] else 0
+            st["side"] = side
+            st["buy" if side > 0 else "sell"] += vol if side else 0
+        elif vol > 0:
+            if st["ask"] is not None and price >= st["ask"]:
+                st["buy"] += vol
+            elif st["bid"] is not None and price <= st["bid"]:
+                st["sell"] += vol
+            elif st["price"] is not None and price > st["price"]:
+                st["buy"] += vol
+            elif st["price"] is not None and price < st["price"]:
+                st["sell"] += vol
+        st.update(cum=cum, ask=ask, bid=bid, price=price)
+        s = series[sym]
+        if s["t"] and s["t"][-1] == sec:          # 同じ秒は最後の値だけ残す
+            for k in ("price", "ask", "bid", "askq", "bidq", "cum", "buy", "sell", "vwap"):
+                s[k].pop()
+            s["t"].pop()
+        s["t"].append(sec)
+        s["price"].append(price)
+        s["ask"].append(ask)
+        s["bid"].append(bid)
+        s["askq"].append(askq or 0.0)
+        s["bidq"].append(bidq or 0.0)
+        s["cum"].append(cum)
+        s["buy"].append(st["buy"])
+        s["sell"].append(st["sell"])
+        s["vwap"].append(_num(m.get("VWAP")))
     rows = []
     for sym, s in series.items():
         t = s["t"]
@@ -126,8 +149,8 @@ def build_day(raw_path: Path) -> list[dict]:
             tick = tick_size(price)
             row = dict(sym=sym, t=g)
             q = s["askq"][i] + s["bidq"][i]
-            row["imb"] = s["bidq"][i] / q if q else None
-            row["spread"] = round((ask - bid) / tick) if tick else None
+            row["imb"] = s["bidq"][i] / q if q and not trades_only else None
+            row["spread"] = round((ask - bid) / tick) if tick and not trades_only else None
             for w, key in ((60, "mom60"), (300, "mom300")):
                 j = bisect.bisect_right(t, g - w) - 1
                 row[key] = (price / s["price"][j] - 1) * 100 if j >= 0 and _session(t[j]) == ses else None
@@ -155,7 +178,10 @@ def build_day(raw_path: Path) -> list[dict]:
                 mid2 = (s["ask"][k] + s["bid"][k]) / 2
                 row[f"r{h}"] = (mid2 / mid - 1) * 100                       # 気配の仲値の変化（%）
                 row[f"k{h}"] = (mid2 - mid) / tick                          # 同じ（ティック）
-                row[f"x{h}"] = (s["bid"][k] / ask - 1) * 100                # 売り気配で買って、買い気配で売った場合（%）
+                if trades_only:                                             # スプレッド1ティックとみなす
+                    row[f"x{h}"] = ((mid2 - tick / 2) / (mid + tick / 2) - 1) * 100
+                else:
+                    row[f"x{h}"] = (s["bid"][k] / ask - 1) * 100            # 売り気配で買って、買い気配で売った場合（%）
                 ok = True
             if ok:
                 rows.append(row)
@@ -189,6 +215,41 @@ def _cache(data_dir: Path, day: str, raw: Path) -> list[dict]:
         for r in rows:
             f.write("\t".join("" if r.get(c) is None else (r[c] if isinstance(r[c], str) else f"{r[c]:.6g}") for c in COLS) + "\n")
     return rows
+
+
+def _cache_s3(data_dir: Path, day: str, top: int) -> list[dict]:
+    """S3 の歩み値から作った表（1日分）。無ければ作る（ダウンロードあり）。"""
+    from .s3lab import tick_records
+    d = Path(data_dir) / "lab" / "board_s3"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / f"{day.replace('-', '')}_top{top}.tsv"
+    if p.exists():
+        return _read_tsv(p) or []
+    rows = build_rows(tick_records(data_dir, day, top), trades_only=True)
+    _write_tsv(p, rows)
+    return rows
+
+
+def _read_tsv(p: Path) -> list[dict] | None:
+    with open(p, encoding="utf-8") as f:
+        head = f.readline().rstrip("\n").split("\t")
+        if head[:1] != [f"v{VERSION}"]:
+            return None
+        cols = head[1:]
+        out = []
+        for line in f:
+            v = line.rstrip("\n").split("\t")
+            out.append({c: (x if c in ("sym", "hour") else (None if x == "" else float(x))) for c, x in zip(cols, v)})
+        return out
+
+
+def _write_tsv(p: Path, rows: list[dict]) -> None:
+    tmp = p.with_suffix(".part")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\t".join([f"v{VERSION}", *COLS]) + "\n")
+        for r in rows:
+            f.write("\t".join("" if r.get(c) is None else (r[c] if isinstance(r[c], str) else f"{r[c]:.6g}") for c in COLS) + "\n")
+    tmp.replace(p)
 
 
 def _quantile_edges(vals: list[float], n: int = 5) -> list[float]:
@@ -250,18 +311,41 @@ def analyze(data_dir, raw_dir, p: dict, progress=lambda m: None) -> dict:
     raw_dir = Path(raw_dir)
     h = int(p.get("horizon", 60)) if int(p.get("horizon", 60)) in HORIZONS else 60
     d_from, d_to = (p.get("from") or "0000").replace("-", ""), (p.get("to") or "9999").replace("-", "")
-    files = sorted(x for x in raw_dir.glob("*.jsonl") if d_from <= x.stem <= d_to)
-    if not files:
-        return dict(title="板の分析", summary=dict(n=0, days=0), error=f"配信の記録（{raw_dir}）がありません")
+    s3 = p.get("source") == "s3"
     rows, days = [], []
-    for n, f in enumerate(files, 1):
-        progress(f"配信の記録を読んでいます {f.stem}（{n}/{len(files)}日。初回は1日数十秒〜数分）")
-        day_rows = _cache(data_dir, f.stem, f)
-        if day_rows:
-            days.append(f.stem)
-            for r in day_rows:
-                r["d"] = f.stem
-            rows.extend(day_rows)
+    if s3:
+        from .s3lab import available_days
+        top = max(5, min(100, int(p.get("top", 50))))
+        progress("S3にある日付を調べています")
+        sel = [d for d in available_days("tick") if d_from <= d.replace("-", "") <= d_to]
+        sel = sel[-max(1, min(120, int(p.get("max_days", 20)))):]
+        if not sel:
+            return dict(title="板の分析", summary=dict(n=0, days=0), error="その期間の歩み値がS3にありません")
+        for n, day in enumerate(sel, 1):
+            progress(f"S3の歩み値を読んでいます {day}（{n}/{len(sel)}日。初回は1日1〜3分。2回目からは速い）")
+            try:
+                day_rows = _cache_s3(data_dir, day, top)
+            except Exception as e:
+                progress(f"{day} を読めませんでした: {e}")
+                continue
+            key = day.replace("-", "")
+            if day_rows:
+                days.append(key)
+                for r in day_rows:
+                    r["d"] = key
+                rows.extend(day_rows)
+    else:
+        files = sorted(x for x in raw_dir.glob("*.jsonl") if d_from <= x.stem <= d_to)
+        if not files:
+            return dict(title="板の分析", summary=dict(n=0, days=0), error=f"配信の記録（{raw_dir}）がありません")
+        for n, f in enumerate(files, 1):
+            progress(f"配信の記録を読んでいます {f.stem}（{n}/{len(files)}日。初回は1日数十秒〜数分）")
+            day_rows = _cache(data_dir, f.stem, f)
+            if day_rows:
+                days.append(f.stem)
+                for r in day_rows:
+                    r["d"] = f.stem
+                rows.extend(day_rows)
     sym = [s for s in p.get("symbols", []) if s.isalnum()]
     if sym:
         rows = [r for r in rows if r["sym"] in sym]
@@ -330,5 +414,6 @@ def analyze(data_dir, raw_dir, p: dict, progress=lambda m: None) -> dict:
     s.update(days=len(days), symbols=len({r["sym"] for r in rows}), horizon=h,
              first_days=f"{fmt(days[0])}〜{fmt(days[half - 1])}" if half else "なし",
              second_days=f"{fmt(days[half])}〜{fmt(days[-1])}" if days else "なし")
-    return dict(title=f"板の形と{TARGETS[h]}の値動き", summary=s, tables=tables, best=best, worst=worst, grid=grid,
+    s.update(source="s3" if s3 else "raw")
+    return dict(title=("S3の歩み値：" if s3 else "") + f"値動きの形と{TARGETS[h]}の値動き", summary=s, tables=tables, best=best, worst=worst, grid=grid,
                 features={k: v[0] for k, v in FEATURES.items()}, horizon=h)

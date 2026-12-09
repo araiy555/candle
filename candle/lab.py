@@ -145,21 +145,24 @@ def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
 
     strategy = "dip" if p.get("strategy", "dip") == "dip" else "tweezer"
     minutes = 1 if strategy == "dip" else int(p.get("minutes", 5))
-    store = Store(cfg.db_path)
-    symbols = [s for s in dipcheck._symbols(store, [s for s in p.get("symbols", []) if s.isalnum()])
-               if s != dipcheck.INDEX]
-    if p.get("fetch"):
-        progress(f"Yahooから過去の足を取り込んでいます（{len(symbols)}銘柄。今日取り込み済みの銘柄は飛ばす）")
-        dipcheck.fetch(store, symbols)
-    store.close()
-    progress("足を読み込んでいます")
-    days, names = dipcheck._load(cfg.db_path, minutes, None, None)
-    index = {d: bars for (sym, d), bars in days.items() if sym == dipcheck.INDEX}
-    if not p.get("all_symbols"):
-        days = {k: v for k, v in days.items() if k[0] in symbols}
-    days = {k: v for k, v in days.items() if k[0] != dipcheck.INDEX}
-    d_from, d_to = p.get("from") or "0000", p.get("to") or "9999"
-    days = {k: v for k, v in days.items() if d_from <= k[1] <= d_to}
+    if p.get("source") == "s3":
+        days, index, names = _load_s3_minutes(cfg, p, minutes, progress)
+    else:
+        store = Store(cfg.db_path)
+        symbols = [s for s in dipcheck._symbols(store, [s for s in p.get("symbols", []) if s.isalnum()])
+                   if s != dipcheck.INDEX]
+        if p.get("fetch"):
+            progress(f"Yahooから過去の足を取り込んでいます（{len(symbols)}銘柄。今日取り込み済みの銘柄は飛ばす）")
+            dipcheck.fetch(store, symbols)
+        store.close()
+        progress("足を読み込んでいます")
+        days, names = dipcheck._load(cfg.db_path, minutes, None, None)
+        index = {d: bars for (sym, d), bars in days.items() if sym == dipcheck.INDEX}
+        if not p.get("all_symbols"):
+            days = {k: v for k, v in days.items() if k[0] in symbols}
+        days = {k: v for k, v in days.items() if k[0] != dipcheck.INDEX}
+        d_from, d_to = p.get("from") or "0000", p.get("to") or "9999"
+        days = {k: v for k, v in days.items() if d_from <= k[1] <= d_to}
     settings = TradeSettings.load(cfg.data_dir / "settings.json")
     progress(f"売買を再現しています（{len({d for _, d in days})}日・{len({s for s, _ in days})}銘柄）")
     if strategy == "dip":
@@ -202,7 +205,42 @@ def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
                                        key=lambda g: -g.get("total", 0))))
 
 
-def day_bars(db_path, symbol: str, day: str, minutes: int = 1) -> list:
+def _load_s3_minutes(cfg, p: dict, minutes: int, progress):
+    """S3 の1分足から、日ごとの売買代金の上位 N 銘柄の足を読む（初回はダウンロード）。"""
+    import sqlite3
+
+    from .s3lab import INDEX_PROXY, available_days, five_minute, minute_day
+    top = max(5, min(100, int(p.get("top", 50))))
+    progress("S3にある日付を調べています")
+    d_from, d_to = p.get("from") or "0000", p.get("to") or "9999"
+    sel = [d for d in available_days("minute") if d_from <= d <= d_to]
+    sel = sel[-max(1, min(250, int(p.get("max_days", 60)))):]
+    want = {s for s in p.get("symbols", []) if s.isalnum()}
+    days, index = {}, {}
+    for n, day in enumerate(sel, 1):
+        progress(f"S3の1分足を読んでいます {day}（{n}/{len(sel)}日。初回は1日10〜30秒。2回目からは速い）")
+        try:
+            by_sym = minute_day(cfg.data_dir, day, 100 if want else top)
+        except Exception as e:
+            progress(f"{day} を読めませんでした: {e}")
+            continue
+        for sym, bars in by_sym.items():
+            if sym == INDEX_PROXY:
+                index[day] = bars
+                continue
+            if want and sym not in want:
+                continue
+            days[(sym, day)] = five_minute(bars) if minutes == 5 else bars
+    try:
+        conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
+        names = dict(conn.execute("SELECT symbol, name FROM names"))
+        conn.close()
+    except sqlite3.Error:
+        names = {}
+    return days, index, names
+
+
+def day_bars(db_path, symbol: str, day: str, minutes: int = 1, data_dir=None) -> list:
     """チャート表示用：その日の足（保存してある分）。"""
     import sqlite3
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
@@ -218,6 +256,9 @@ def day_bars(db_path, symbol: str, day: str, minutes: int = 1) -> list:
             continue
         seen.add(t)
         out.append([t, r[1], r[2], r[3], r[4], r[5]])
+    if not out and data_dir is not None:
+        from .s3lab import cached_minute_bars
+        out = cached_minute_bars(data_dir, symbol, day)
     return out
 
 

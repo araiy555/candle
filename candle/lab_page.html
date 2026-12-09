@@ -24,11 +24,14 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <main>
 <div id="tab-day">
 <section><h2>条件</h2><div class="form">
+<div><label>データ</label><select id="source"><option value="s3">S3（全銘柄から、日ごとの売買代金上位）</option><option value="local">手元（candleが受信した分）</option></select></div>
+<div class="s3o"><label>1日の銘柄数（売買代金の上位）</label><input type="number" id="top" value="50" min="5" max="100"></div>
+<div class="s3o"><label>日数（新しい方から。最大250）</label><input type="number" id="maxDays" value="60" min="1" max="250"></div>
 <div><label>手法</label><select id="strategy"><option value="dip">押し目買い（割安ゾーン）</option><option value="tweezer">毛抜き底</option></select></div>
 <div><label>期間（空なら全部）</label><input type="date" id="from"> 〜 <input type="date" id="to"></div>
-<div><label>銘柄（空なら今の監視銘柄。スペース区切り）</label><input type="text" id="symbols" placeholder="5803 6702"></div>
-<label class="chk"><input type="checkbox" id="all_symbols"> 保存してある全部の銘柄</label>
-<label class="chk"><input type="checkbox" id="fetch"> 先にYahooから過去の足を取り込む（数分かかる）</label>
+<div><label>銘柄（空なら上位全部／手元なら今の監視銘柄。スペース区切り）</label><input type="text" id="symbols" placeholder="5803 6702"></div>
+<label class="chk loc"><input type="checkbox" id="all_symbols"> 保存してある全部の銘柄</label>
+<label class="chk loc"><input type="checkbox" id="fetch"> 先にYahooから過去の足を取り込む（数分かかる）</label>
 </div><div class="form" id="dipopts" style="margin-top:10px">
 <div><label>この時刻より後は買わない</label><input type="text" id="last_entry" value="11:30" style="width:70px"></div>
 <label class="chk"><input type="checkbox" id="htf_up" checked> 1時間足が上向きのときだけ</label>
@@ -67,9 +70,12 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 </div></div>
 <div id="tab-board" hidden>
 <section><h2>板の形と、その後の値動き</h2>
-<p class="mut" style="margin:0 0 8px">保存してある配信の記録（data\raw）から、銘柄ごとに10秒おきの時点を取り、その時点の「形」（買い気配の厚さ・直前の値動き・買い越し・出来高など）と、30秒・1分・5分後の値動きを調べます。
+<p class="mut" style="margin:0 0 8px">S3の歩み値、または保存してある配信の記録（data\raw）から、銘柄ごとに10秒おきの時点を取り、その時点の「形」（買い気配の厚さ・直前の値動き・買い越し・出来高など）と、30秒・1分・5分後の値動きを調べます。
 「平均」は気配の仲値の変化、「買って売ると」は売り気配で買って買い気配で売った場合（スプレッド込み・手数料なし）。初回は1日分ごとに数十秒〜数分かかります（2回目からは速い）。</p>
-<div class="form"><div><label>何秒後を見るか</label><select id="bHorizon"><option value="60">1分後</option><option value="30">30秒後</option><option value="300">5分後</option></select></div>
+<div class="form"><div><label>データ</label><select id="bSource"><option value="s3">S3の歩み値（全銘柄から売買代金上位。気配は無い）</option><option value="local">手元の配信の記録（気配あり・一部）</option></select></div>
+<div class="bs3"><label>1日の銘柄数</label><input type="number" id="bTop" value="50" min="5" max="100"></div>
+<div class="bs3"><label>日数（新しい方から。最大120）</label><input type="number" id="bDays" value="20" min="1" max="120"></div>
+<div><label>何秒後を見るか</label><select id="bHorizon"><option value="60">1分後</option><option value="30">30秒後</option><option value="300">5分後</option></select></div>
 <div><label>期間（空なら全部）</label><input type="date" id="bFrom"> 〜 <input type="date" id="bTo"></div>
 <div><label>銘柄（空なら全部）</label><input type="text" id="bSymbols" placeholder="5803 6702"></div>
 <div><label>表の横</label><select id="bX"></select></div><div><label>表の縦</label><select id="bY"></select></div>
@@ -103,7 +109,8 @@ sel.innerHTML='<option value="">—</option>'+r.map(x=>`<option value="${esc(x.i
 async function show(kind,id){if(!id)return;const r=await (await fetch('/api/lab/result?id='+encodeURIComponent(id))).json();if(!r)return;
 ($(kind==='board'?'boardPast':kind==='day'?'dayPast':'tdPast')).value=id;if(kind==='day')showDay(r);else if(kind==='board')showBoard(r);else showTd(r)}
 $('dayPast').onchange=e=>show('day',e.target.value);$('tdPast').onchange=e=>show('tdnet',e.target.value);
-$('runDay').onclick=()=>{const v=id=>$(id).value,c=id=>$(id).checked;run('day',{strategy:v('strategy'),from:v('from'),to:v('to'),symbols:v('symbols').split(/[\s,、]+/).filter(Boolean),
+const srcSync=()=>{const s3=$('source').value==='s3';document.querySelectorAll('.s3o').forEach(e=>e.hidden=!s3);document.querySelectorAll('.loc').forEach(e=>e.hidden=s3)};$('source').onchange=srcSync;srcSync();
+$('runDay').onclick=()=>{const v=id=>$(id).value,c=id=>$(id).checked;run('day',{source:v('source'),top:+v('top'),max_days:+v('maxDays'),strategy:v('strategy'),from:v('from'),to:v('to'),symbols:v('symbols').split(/[\s,、]+/).filter(Boolean),
 all_symbols:c('all_symbols'),fetch:c('fetch'),last_entry:v('last_entry'),htf_up:c('htf_up'),market:c('market'),lunch_exit:c('lunch_exit'),no_retry:c('no_retry'),
 stop_buffer_pct:+v('stop_buffer_pct'),min_rr:+v('min_rr'),be_at:+v('be_at'),runner_pct:+v('runner_pct'),minutes:+v('minutes'),htf_down_skip:c('htf_down_skip')},$('dayStatus'))};
 $('runTd').onclick=()=>run('tdnet',{days:+$('tdDays').value},$('tdStatus'));
@@ -148,14 +155,15 @@ const FEATS={imb:'買い気配の厚さの割合',spread:'スプレッド（テ�
 $('bX').innerHTML='<option value="">なし</option>'+Object.entries(FEATS).map(([k,v])=>`<option value="${k}"${k==='imb'?' selected':''}>${v}</option>`).join('');
 $('bY').innerHTML='<option value="">なし</option>'+Object.entries(FEATS).map(([k,v])=>`<option value="${k}"${k==='flow60'?' selected':''}>${v}</option>`).join('');
 $('boardPast').onchange=e=>show('board',e.target.value);
-$('runBoard').onclick=()=>run('board',{horizon:+$('bHorizon').value,from:$('bFrom').value,to:$('bTo').value,symbols:$('bSymbols').value.split(/[\s,、]+/).filter(Boolean),x:$('bX').value,y:$('bY').value,min_n:+$('bMin').value},$('boardStatus'));
+const bSync=()=>{document.querySelectorAll('.bs3').forEach(e=>e.hidden=$('bSource').value!=='s3')};$('bSource').onchange=bSync;bSync();
+$('runBoard').onclick=()=>run('board',{source:$('bSource').value,top:+$('bTop').value,max_days:+$('bDays').value,horizon:+$('bHorizon').value,from:$('bFrom').value,to:$('bTo').value,symbols:$('bSymbols').value.split(/[\s,、]+/).filter(Boolean),x:$('bX').value,y:$('bY').value,min_n:+$('bMin').value},$('boardStatus'));
 let bRes=null;const p3=v=>v==null?'—':(v>=0?'+':'')+v.toFixed(3)+'%';const tk=v=>v==null?'—':(v>=0?'+':'')+v.toFixed(2);
 function brow(g){return `<td>${g.n.toLocaleString()}</td><td class="${cls(g.avg)}">${p3(g.avg)}</td><td class="${cls(g.ticks)}">${tk(g.ticks)}</td><td>${wr(g.up)}</td><td>${wr(g.dn)}</td><td class="${cls(g.exec)}">${p3(g.exec)}</td><td class="${cls(g.first)}">${p3(g.first)}</td><td class="${cls(g.second)}">${p3(g.second)}</td>`}
 const BH='<th>件数</th><th>平均</th><th>ティック</th><th>上げ</th><th>下げ</th><th>買って売ると</th><th>前半の日</th><th>後半の日</th>';
 function showBoard(r){bRes=r;$('boardResult').hidden=false;if(r.error){$('bTitle').textContent=r.error;$('bKpis').innerHTML='';return}const s=r.summary;
 $('bTitle').textContent=`${r.title}　${s.days}日・${s.symbols}銘柄（${r.finished} 計算）`;
 $('bKpis').innerHTML=[['調べた時点',(s.n||0).toLocaleString()],['全体の平均',p3(s.avg)],['上げた割合',wr(s.up)],['下げた割合',wr(s.dn)],['買って売ると（平均）',`<span class="${cls(s.exec)}">${p3(s.exec)}</span>`]].map(([a,b])=>`<div><span>${a}</span><b>${b}</b></div>`).join('');
-$('bNote').textContent=`「上げ」「下げ」は仲値が0.5ティック以上動いた割合。前半の日＝${s.first_days}、後半の日＝${s.second_days}。片方だけで上がっている形は偶然の可能性が高いので、両方で同じ向きのものだけ並べています。「買って売ると」がプラスでなければ、スプレッドに負けて利益は残りません。`;
+$('bNote').textContent=(s.source==='s3'?'S3の歩み値には気配（板）が無いので、買い気配の厚さ・スプレッドは出ません。値動きは約定値、約定の向きは値の上げ下げで推定、「買って売ると」はスプレッドを1ティックとみなした計算です。':'')+`「上げ」「下げ」は仲値が0.5ティック以上動いた割合。前半の日＝${s.first_days}、後半の日＝${s.second_days}。片方だけで上がっている形は偶然の可能性が高いので、両方で同じ向きのものだけ並べています。「買って売ると」がプラスでなければ、スプレッドに負けて利益は残りません。`;
 $('bBest').innerHTML='<tr><th class="l">形</th>'+BH+'</tr>'+r.best.map(g=>`<tr><td class="l">${esc(g.key)}</td>${brow(g)}</tr>`).join('');
 $('bWorst').innerHTML='<tr><th class="l">形</th>'+BH+'</tr>'+r.worst.map(g=>`<tr><td class="l">${esc(g.key)}</td>${brow(g)}</tr>`).join('');
 $('bFeat').innerHTML=Object.keys(r.tables).map(k=>`<option value="${k}">${esc(r.features[k])}</option>`).join('');drawBFeat();
