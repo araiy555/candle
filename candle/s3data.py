@@ -351,3 +351,59 @@ def probe(prefixes=None, max_depth: int = 5) -> int:
         walk(p, 0)
     print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
     return 0
+
+
+def binlook(key: str = "research/data/board/sec2/2026-06-16_001.bin.gz") -> int:
+    """板データ（.bin.gz）の並び方を調べる：全部取ってきて、1行の大きさと最初の数行を数字で表示する。"""
+    import gzip
+    import struct
+    if not aws():
+        print("aws コマンドが見つかりません")
+        return 1
+    base = key[:-len(".bin.gz")] if key.endswith(".bin.gz") else key
+    raw = subprocess.run([aws(), "s3", "cp", f"{BUCKET}/{key}", "-"], capture_output=True, timeout=600,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0).stdout
+    data = gzip.decompress(raw)
+    meta, codes = {}, []
+    try:
+        meta = json.loads(subprocess.run([aws(), "s3", "cp", f"{BUCKET}/{base}.json", "-"], capture_output=True,
+                                         timeout=60).stdout or b"{}")
+        codes = subprocess.run([aws(), "s3", "cp", f"{BUCKET}/{base}.codes", "-"], capture_output=True,
+                               timeout=60).stdout.decode().split()
+    except Exception as e:
+        print("付属ファイルが読めず:", e)
+    rows = int(meta.get("rows") or 0)
+    U = len(data)
+    print(f"ファイル {key}\n  圧縮 {len(raw)}バイト → 展開 {U}バイト  行数 {rows}  銘柄 {len(codes)}  最初の銘柄 {codes[:5]}")
+    if rows:
+        for hdr in (0, 4, 8, 16, 32, 64):
+            if (U - hdr) % rows == 0:
+                print(f"  先頭 {hdr}バイトを除くと 1行 {(U - hdr) // rows}バイト ちょうど")
+        print(f"  展開 ÷ 行数 = {U / rows:.3f}")
+    print("  先頭 int32:", list(struct.unpack("<16i", data[:64])))
+    print("  先頭 hex:")
+    for i in range(0, 512, 32):
+        print("   ", f"{i:4d}", data[i:i + 32].hex(" "))
+
+    def show(off: int, size: int, label: str):
+        rec = data[off:off + size]
+        n = size // 4
+        f = struct.unpack(f"<{n}f", rec[:n * 4])
+        i = struct.unpack(f"<{n}i", rec[:n * 4])
+        print(f"  {label} @{off}:")
+        print("    float32:", [round(x, 2) if x == x and abs(x) < 1e12 else None for x in f])
+        print("    int32  :", list(i))
+
+    size = None
+    if rows:
+        for hdr in (0, 4, 8, 16, 32, 64):
+            if (U - hdr) % rows == 0:
+                size = (U - hdr) // rows
+                for k in (0, 1, 2, 3, rows // 2, rows // 2 + 1):
+                    show(hdr + k * size, size, f"{k}行目（1行{size}バイト・先頭{hdr}）")
+                break
+    if size is None:
+        for k in range(4):
+            show(k * 128, 128, f"128バイト区切り {k}")
+    print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
+    return 0
