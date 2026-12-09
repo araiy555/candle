@@ -157,3 +157,52 @@ def cached_minute_bars(data_dir, symbol: str, day: str) -> list:
             if r["Code"] == symbol:
                 out.append([r["Time"][:5], float(r["O"]), float(r["H"]), float(r["L"]), float(r["C"]), float(r["Vo"])])
     return out
+
+
+def _is_stock_code(code: str) -> bool:
+    c = code.strip()
+    return len(c) in (4, 5) and c[:4].isalnum() and c[:1].isdigit() and (len(c) == 4 or c[4] == "0")
+
+
+def scan_codes(data_dir, day: str, kind: str = "minute") -> list[dict]:
+    """株価のファイルの中で、株（4桁の銘柄コード）以外の番号を探す（先物などを見つけるため）。"""
+    import tempfile
+    key = (f"minute_bars/dt={day}/equities_bars_minute_{day.replace('-', '')}.csv.gz" if kind == "minute"
+           else f"tick/tick_trades/dt={day}/equities_trades_{day.replace('-', '')}.csv.gz")
+    tmp = s3_dir(data_dir) / "tmp" / f"scan_{kind}_{day}.csv.gz"
+    _download(key, tmp)
+    stats: dict = {}
+    try:
+        with gzip.open(tmp, "rt", encoding="utf-8", newline="") as f:
+            first = f.readline()
+            has_head = not first[:1].isdigit() and "Code" in first
+            if not has_head:
+                f.seek(0)
+            for line in f:
+                p = line.rstrip("\n").split(",")
+                if kind == "minute":
+                    if len(p) < 9:
+                        continue
+                    code, t, price, vol = p[1], p[2], p[6], p[7]
+                else:
+                    if len(p) < 6:
+                        continue
+                    code, t, price, vol = p[0], p[2], p[4], p[5]
+                if _is_stock_code(code):
+                    continue
+                st = stats.setdefault(code, dict(code=code, n=0, vol=0.0, lo=None, hi=None, first=t, last=t))
+                try:
+                    px, v = float(price), float(vol or 0)
+                except ValueError:
+                    continue
+                st["n"] += 1
+                st["vol"] += v
+                st["lo"] = px if st["lo"] is None else min(st["lo"], px)
+                st["hi"] = px if st["hi"] is None else max(st["hi"], px)
+                st["first"], st["last"] = min(st["first"], t), max(st["last"], t)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    return sorted(stats.values(), key=lambda x: -x["n"])

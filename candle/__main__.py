@@ -191,6 +191,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("s3ls", help="S3の中のフォルダとファイルを並べる（読み取りだけ）")
     p.add_argument("prefix", nargs="?", default="")
     p.add_argument("--depth", type=int, default=2)
+    p = sub.add_parser("s3codes", help="S3の株価のファイルの中の、株以外の番号（先物など）を一覧にする")
+    p.add_argument("day", nargs="?", help="日付（例 2026-11-20）。省略で一番新しい日")
+    p.add_argument("--tick", action="store_true", help="1分足ではなく歩み値のファイルを調べる（大きいので時間がかかる）")
     p = sub.add_parser("diag", help="その日の受信記録と保存された足を調べる")
     p.add_argument("day", nargs="?", help="日付（例 20261130）。省略で今日")
     p = sub.add_parser("bars", help="保存済みの足を表示する")
@@ -427,6 +430,17 @@ def main(argv: list[str] | None = None) -> int:
             if gap.get("n"):
                 print(f"  {g['key']:<24} {gap['n']:>4}件  寄りの反応 平均{gap['avg'] * 100:+.1f}%"
                       + (f"  寄りで買って5日 平均{d5['avg'] * 100:+.1f}% 勝率{d5['win'] * 100:.0f}%" if d5.get("n") else ""))
+        return 0
+    elif args.cmd == "s3codes":
+        from .s3lab import available_days, scan_codes
+        kind = "tick" if args.tick else "minute"
+        day = args.day or available_days(kind)[-1]
+        print(f"{day} の{'歩み値' if args.tick else '1分足'}のファイルを調べています…")
+        rows = scan_codes(cfg.data_dir, day, kind)
+        print(f"株以外の番号 {len(rows)}個（件数の多い順）")
+        for r in rows[:60]:
+            print(f"  {r['code']:<14} {r['n']:>7,}件  出来高 {r['vol']:>14,.0f}  値 {r['lo']:,}〜{r['hi']:,}  {r['first']}〜{r['last']}")
+        print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
         return 0
     elif args.cmd == "s3ls":
         from .s3data import browse
