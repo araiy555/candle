@@ -172,3 +172,109 @@ def browse(prefix: str = "", depth: int = 2) -> int:
     walk(prefix, 0)
     print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
     return 0
+
+
+PROBES = ("flex/", "research/data/board/", "research/data/ob/", "research/data/ob10/", "research/data/ob12/",
+          "tick/futures_raw/", "research/data/fut/", "tick_features/")
+
+
+def _read_head(key: str, size: int) -> bytes:
+    r = subprocess.Popen([aws(), "s3", "cp", f"{BUCKET}/{key}", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
+    buf = b""
+    while len(buf) < size:
+        chunk = r.stdout.read(size - len(buf))
+        if not chunk:
+            break
+        buf += chunk
+    r.kill()
+    return buf
+
+
+def _show_bytes(data: bytes, n: int = 1500) -> str:
+    """中身を表示用の文字にする。文字なら先頭の行、そうでなければ16進。"""
+    text = data[:n].decode("utf-8", "replace")
+    if text.count("�") < len(text) * 0.05:
+        return "\n".join(text.splitlines()[:8])
+    try:
+        sj = data[:n].decode("cp932")
+        return "\n".join(sj.splitlines()[:8])
+    except UnicodeDecodeError:
+        pass
+    return "（文字ではない）16進: " + data[:96].hex(" ")
+
+
+def describe(key: str) -> str:
+    """ファイルの先頭を読んで、形式（gz/zip/npz/parquet/文字）と中身の先頭を返す。"""
+    import gzip
+    import io
+    import struct
+    import zlib
+    data = _read_head(key, 262144)
+    if not data:
+        return "（空）"
+    if data[:4] == b"PAR1":
+        return "（Parquet形式）"
+    if data[:2] == b"\x1f\x8b":
+        try:
+            return "[gz] " + _show_bytes(gzip.GzipFile(fileobj=io.BytesIO(data)).read(4096))
+        except (EOFError, OSError, zlib.error):
+            return "[gz] 読めず"
+    if data[:4] == b"PK\x03\x04":                       # zip / npz：先頭のいくつかの中身を見る
+        out, pos = [], 0
+        while pos + 30 <= len(data) and data[pos:pos + 4] == b"PK\x03\x04" and len(out) < 6:
+            method, csize = struct.unpack("<H", data[pos + 8:pos + 10])[0], struct.unpack("<I", data[pos + 18:pos + 22])[0]
+            nlen, elen = struct.unpack("<HH", data[pos + 26:pos + 30])
+            name = data[pos + 30:pos + 30 + nlen].decode("utf-8", "replace")
+            start = pos + 30 + nlen + elen
+            raw = data[start:start + (csize if csize not in (0, 0xFFFFFFFF) else 65536)]
+            try:
+                body = raw if method == 0 else zlib.decompressobj(-15).decompress(raw, 4096)
+            except zlib.error:
+                body = b""
+            if name.endswith(".npy") and body[:6] == b"\x93NUMPY":
+                hl = struct.unpack("<H", body[8:10])[0]
+                out.append(f"  {name}: {body[10:10 + hl].decode('latin1').strip()}")
+            else:
+                out.append(f"  {name}:\n    " + _show_bytes(body).replace("\n", "\n    "))
+            if csize in (0, 0xFFFFFFFF):
+                break
+            pos = start + csize
+        return "[zip]\n" + "\n".join(out)
+    return _show_bytes(data)
+
+
+def probe(prefixes=None, max_depth: int = 5) -> int:
+    """板データの場所を探す：各フォルダを奥まで下り、最初と最後のファイルの中身の先頭を表示する。"""
+    if not aws():
+        print("aws コマンドが見つかりません")
+        return 1
+
+    def walk(pre: str, level: int):
+        try:
+            items = ls(pre)
+        except Exception as e:
+            print(f"{'  ' * level}読めませんでした {pre}: {e}")
+            return
+        dirs = [x.split()[-1] for x in items if x.strip().startswith("PRE")]
+        files = [x.strip() for x in items if not x.strip().startswith("PRE")]
+        files = [f for f in files if f.split()[-1] != "0"]
+        print(f"{'  ' * level}{pre}  フォルダ{len(dirs)}個 ファイル{len(files)}個"
+              + (f"（{dirs[0]} 〜 {dirs[-1]}）" if dirs else ""))
+        if files:
+            sizes = [int(f.split()[2]) for f in files if len(f.split()) >= 4 and f.split()[2].isdigit()]
+            print(f"{'  ' * level}  ファイル例: {files[0]}  …  {files[-1]}  合計 {sum(sizes) / 1e9:.2f}GB")
+            for f in ([files[0]] if len(files) == 1 else [files[0], files[-1]])[:2]:
+                key = pre + f.split()[-1]
+                print(f"{'  ' * level}  ▼ {key}")
+                for line in describe(key).splitlines()[:30]:
+                    print(f"{'  ' * level}    {line[:300]}")
+        if dirs and level + 1 < max_depth:
+            for d in ([dirs[0]] if len(dirs) == 1 else [dirs[0], dirs[-1]]):
+                walk(pre + d, level + 1)
+
+    for p in (prefixes or PROBES):
+        print(f"\n######## {p}")
+        walk(p, 0)
+    print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
+    return 0

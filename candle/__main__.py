@@ -191,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("s3ls", help="S3の中のフォルダとファイルを並べる（読み取りだけ）")
     p.add_argument("prefix", nargs="?", default="")
     p.add_argument("--depth", type=int, default=2)
+    p = sub.add_parser("s3probe", help="S3の板データなどの場所と中身の形を調べる（読み取りだけ）")
+    p.add_argument("prefix", nargs="*")
     p = sub.add_parser("s3codes", help="S3の株価のファイルの中の、株以外の番号（先物など）を一覧にする")
     p.add_argument("day", nargs="?", help="日付（例 2026-11-20）。省略で一番新しい日")
     p.add_argument("--tick", action="store_true", help="1分足ではなく歩み値のファイルを調べる（大きいので時間がかかる）")
@@ -445,6 +447,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "s3ls":
         from .s3data import browse
         return browse(args.prefix, args.depth)
+    elif args.cmd == "s3probe":
+        from .s3data import probe
+        return probe(args.prefix or None)
     elif args.cmd == "s3peek":
         from .s3data import peek
         return peek(args.symbol)
