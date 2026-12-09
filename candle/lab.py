@@ -39,7 +39,7 @@ def start(data_dir, kind: str, params: dict, config: str | None = None) -> dict:
     global _proc, _job
     if _proc is not None and _proc.poll() is None:
         return dict(ok=False, message="別の検証を実行中です。終わってからもう一度押してください")
-    if kind not in ("day", "tdnet", "board"):
+    if kind not in ("day", "tdnet", "board", "sim"):
         return dict(ok=False, message="種類が正しくありません")
     d = lab_dir(data_dir)
     job_id = datetime.now(JST).strftime("%Y%m%d_%H%M%S") + "_" + kind
@@ -107,7 +107,7 @@ def run_job(cfg, job_path: str) -> int:
         except OSError:
             pass
 
-    fn = dict(day=run_day, tdnet=run_tdnet, board=run_board)[job["kind"]]
+    fn = dict(day=run_day, tdnet=run_tdnet, board=run_board, sim=run_sim)[job["kind"]]
     out = fn(cfg, job.get("params", {}), progress)
     out.update(id=job["id"], kind=job["kind"], params=job.get("params", {}),
                finished=datetime.now(JST).strftime("%Y-%m-%d %H:%M"))
@@ -135,12 +135,77 @@ def _group(rows: list[dict], key, val) -> list[dict]:
 
 
 # --- 1. デイトレ ---------------------------------------------------------------------
-def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
+def _trade_row(t, names: dict) -> dict:
+    risk = t.entry_price - t.initial_stop
+    return dict(symbol=t.symbol, name=names.get(t.symbol, ""), day=t.entry_time.strftime("%Y-%m-%d"),
+                entry_time=t.entry_time.strftime("%H:%M"), exit_time=t.exit_time.strftime("%H:%M"),
+                entry=round(t.entry_price, 2), exit=round(t.exit_price, 2), stop=round(t.initial_stop, 2),
+                qty=t.qty, reason=t.exit_reason or "", pnl=round(t.pnl()),
+                r=round(t.r_multiple(), 2) if risk > 0 else None,
+                hour=t.entry_time.strftime("%H") + "時台", week="月火水木金土日"[t.entry_time.weekday()])
+
+
+def _replay(cfg, days: dict, index: dict, p: dict, strategy: str, minutes: int):
+    """実際のプログラム（テストモード）に足を流して、売買の結果を返す。"""
     from dataclasses import replace as _replace
 
     from . import dipcheck
     from .discount import DipParams
     from .settings import TradeSettings
+
+    settings = TradeSettings.load(cfg.data_dir / "settings.json")
+    if strategy == "dip":
+        dp = DipParams()
+        dp = _replace(dp, last_entry=str(p.get("last_entry") or dp.last_entry), htf_up=bool(p.get("htf_up", True)),
+                      lunch_exit="11:25" if p.get("lunch_exit", True) else "",
+                      be_at=float(p.get("be_at", dp.be_at)), runner_pct=float(p.get("runner_pct", 0) or 0),
+                      stop_buffer=float(p.get("stop_buffer_pct", dp.stop_buffer * 100)) / 100,
+                      min_rr=float(p.get("min_rr", dp.min_rr)), no_retry=bool(p.get("no_retry", True)))
+        trades = dipcheck.replay_engine(days, settings, strategy="dip", dip_params=dp,
+                                        index=index if p.get("market", True) else None)
+        return trades, "押し目買い（割安ゾーン）"
+    trades = dipcheck.replay_engine(days, settings, htf=bool(p.get("htf_down_skip")))
+    return trades, f"毛抜き底（{minutes}分足）"
+
+
+def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
+    """シミュレーション用：1日分を再現して、その日の足（全銘柄）と売買をまとめて返す。画面で1本ずつ流して見せる。
+
+    1時間足の向きを見るため、前の5営業日分も一緒に流す（結果はその日の分だけ返す）。
+    """
+    from . import dipcheck
+
+    strategy = "dip" if p.get("strategy", "dip") == "dip" else "tweezer"
+    minutes = 1 if strategy == "dip" else int(p.get("minutes", 5))
+    day = (p.get("day") or "9999-99-99")[:10]
+    if p.get("source") == "s3":
+        days, index, names = _load_s3_minutes(cfg, dict(p, to=day, max_days=6, **{"from": ""}), minutes, progress)
+    else:
+        progress("足を読み込んでいます")
+        days, names = dipcheck._load(cfg.db_path, minutes, None, None)
+        index = {d: bars for (sym, d), bars in days.items() if sym == dipcheck.INDEX}
+        want = {s for s in p.get("symbols", []) if s.isalnum()}
+        keep = sorted({d for _, d in days if d <= day})[-6:]
+        days = {k: v for k, v in days.items() if k[1] in keep and k[0] != dipcheck.INDEX and (not want or k[0] in want)}
+    dates = sorted({d for _, d in days})
+    if not dates:
+        return dict(title="シミュレーション", error="その日の足がありません", summary=dict(n=0))
+    day = dates[-1]
+    progress(f"{day} の売買を再現しています（{len({s for s, d in days if d == day})}銘柄）")
+    trades, title = _replay(cfg, days, index, p, strategy, minutes)
+    rows = [_trade_row(t, names) for t in sorted(trades, key=lambda t: t.entry_time)
+            if t.entry_time.strftime("%Y-%m-%d") == day]
+    bars = {sym: [[b.start.strftime("%H:%M"), b.open, b.high, b.low, b.close, b.volume] for b in v]
+            for (sym, d), v in days.items() if d == day}
+    s = _stats([r["pnl"] for r in rows])
+    s.update(day=day, symbols=len(bars))
+    return dict(title=f"シミュレーション {day} {title}", summary=s, day=day, minutes=minutes, trades=rows, bars=bars,
+                names={k: names.get(k, "") for k in bars},
+                index=[[b.start.strftime("%H:%M"), b.close] for b in index.get(day, [])])
+
+
+def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
+    from . import dipcheck
     from .store import Store
 
     strategy = "dip" if p.get("strategy", "dip") == "dip" else "tweezer"
@@ -163,30 +228,11 @@ def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
         days = {k: v for k, v in days.items() if k[0] != dipcheck.INDEX}
         d_from, d_to = p.get("from") or "0000", p.get("to") or "9999"
         days = {k: v for k, v in days.items() if d_from <= k[1] <= d_to}
-    settings = TradeSettings.load(cfg.data_dir / "settings.json")
     progress(f"売買を再現しています（{len({d for _, d in days})}日・{len({s for s, _ in days})}銘柄）")
-    if strategy == "dip":
-        dp = DipParams()
-        dp = _replace(dp, last_entry=str(p.get("last_entry") or dp.last_entry), htf_up=bool(p.get("htf_up", True)),
-                      lunch_exit="11:25" if p.get("lunch_exit", True) else "",
-                      be_at=float(p.get("be_at", dp.be_at)), runner_pct=float(p.get("runner_pct", 0) or 0),
-                      stop_buffer=float(p.get("stop_buffer_pct", dp.stop_buffer * 100)) / 100,
-                      min_rr=float(p.get("min_rr", dp.min_rr)), no_retry=bool(p.get("no_retry", True)))
-        trades = dipcheck.replay_engine(days, settings, strategy="dip", dip_params=dp,
-                                        index=index if p.get("market", True) else None)
-        title = "押し目買い（割安ゾーン）"
-    else:
-        trades = dipcheck.replay_engine(days, settings, htf=bool(p.get("htf_down_skip")))
-        title = f"毛抜き底（{minutes}分足）"
+    trades, title = _replay(cfg, days, index, p, strategy, minutes)
     rows = []
     for t in sorted(trades, key=lambda t: t.exit_time):
-        risk = t.entry_price - t.initial_stop
-        rows.append(dict(symbol=t.symbol, name=names.get(t.symbol, ""), day=t.entry_time.strftime("%Y-%m-%d"),
-                         entry_time=t.entry_time.strftime("%H:%M"), exit_time=t.exit_time.strftime("%H:%M"),
-                         entry=round(t.entry_price, 2), exit=round(t.exit_price, 2), stop=round(t.initial_stop, 2),
-                         qty=t.qty, reason=t.exit_reason or "", pnl=round(t.pnl()),
-                         r=round(t.r_multiple(), 2) if risk > 0 else None,
-                         hour=t.entry_time.strftime("%H") + "時台", week="月火水木金土日"[t.entry_time.weekday()]))
+        rows.append(_trade_row(t, names))
     eq, cum, peak, dd = [], 0.0, 0.0, 0.0
     for r in rows:
         cum += r["pnl"]
