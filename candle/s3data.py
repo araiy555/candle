@@ -122,3 +122,53 @@ def peek(symbol: str = "7203", base: str = BASE) -> int:
                 print(f"読めませんでした: {e}")
     print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
     return 0
+
+
+def browse(prefix: str = "", depth: int = 2) -> int:
+    """S3 の中を見る：prefix の下のフォルダとファイルを並べ、フォルダは depth 段まで下りる。
+
+    名前に future / futures / 先物 / nk225 などを含むフォルダは、一番新しい中身の先頭も表示する。
+    """
+    if not aws():
+        print("aws コマンドが見つかりません")
+        return 1
+    hints = ("fut", "先物", "nk225", "n225", "nikkei", "index", "topix", "deriv", "option", "osaka", "ose")
+
+    def walk(pre: str, level: int):
+        try:
+            items = ls(pre)
+        except Exception as e:
+            print(f"{'  ' * level}読めませんでした {pre}: {e}")
+            return
+        dirs = [x.split()[-1] for x in items if x.strip().startswith("PRE")]
+        files = [x.strip() for x in items if not x.strip().startswith("PRE")]
+        dated = [d for d in dirs if d.startswith(("dt=", "date=", "20", "19"))]
+        show = dirs if len(dated) < 5 else [d for d in dirs if d not in dated]
+        if len(dated) >= 5:
+            print(f"{'  ' * level}{pre}  日付のフォルダ {len(dated)}個（{dated[0]} 〜 {dated[-1]}）")
+        for d in show[:60]:
+            print(f"{'  ' * level}{pre}{d}")
+            if level + 1 < depth or any(h in d.lower() for h in hints):
+                walk(pre + d, level + 1)
+        if len(show) > 60:
+            print(f"{'  ' * level}…ほか{len(show) - 60}個のフォルダ")
+        for f in files[:8]:
+            print(f"{'  ' * level}{pre}{f.split()[-1]}  （{f}）")
+        if len(files) > 8:
+            print(f"{'  ' * level}…ほか{len(files) - 8}個のファイル")
+        target = None
+        if dated and any(h in pre.lower() for h in hints):
+            target = pre + dated[-1]
+        elif files and any(h in pre.lower() for h in hints):
+            target = pre
+        if target:
+            sub = ls(target) if target != pre else items
+            fs = [x.split()[-1] for x in sub if not x.strip().startswith("PRE")]
+            if fs:
+                print(f"{'  ' * level}  中身の先頭（{target}{fs[0]}）:")
+                for line in head_of(target + fs[0]).splitlines():
+                    print(f"{'  ' * level}    {line}")
+
+    walk(prefix, 0)
+    print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
+    return 0
