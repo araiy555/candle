@@ -145,7 +145,7 @@ def _trade_row(t, names: dict) -> dict:
                 hour=t.entry_time.strftime("%H") + "時台", week="月火水木金土日"[t.entry_time.weekday()])
 
 
-def _replay(cfg, days: dict, index: dict, p: dict, strategy: str, minutes: int):
+def _replay(cfg, days: dict, index: dict, p: dict, strategy: str, minutes: int, signals_out: list | None = None):
     """実際のプログラム（テストモード）に足を流して、売買の結果を返す。"""
     from dataclasses import replace as _replace
 
@@ -163,9 +163,9 @@ def _replay(cfg, days: dict, index: dict, p: dict, strategy: str, minutes: int):
                       be_at=float(p.get("be_at", dp.be_at)), runner_pct=float(p.get("runner_pct", 0) or 0),
                       stop_buffer=float(p.get("stop_buffer_pct", dp.stop_buffer * 100)) / 100,
                       min_rr=float(p.get("min_rr", dp.min_rr)), no_retry=bool(p.get("no_retry", True)))
-        trades = dipcheck.replay_engine(days, settings, strategy="dip", dip_params=dp, **mkt)
+        trades = dipcheck.replay_engine(days, settings, strategy="dip", dip_params=dp, signals_out=signals_out, **mkt)
         return trades, "押し目買い（割安ゾーン）"
-    trades = dipcheck.replay_engine(days, settings, htf=bool(p.get("htf_down_skip")), **mkt)
+    trades = dipcheck.replay_engine(days, settings, htf=bool(p.get("htf_down_skip")), signals_out=signals_out, **mkt)
     return trades, f"毛抜き底（{minutes}分足）"
 
 
@@ -219,7 +219,8 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
         return dict(title="シミュレーション", error="その日の足がありません", summary=dict(n=0))
     shown = dates[-ndays:]
     progress(f"{shown[0]}〜{shown[-1]} の売買を再現しています（{len({s for s, d in days if d in shown})}銘柄）")
-    trades, title = _replay(cfg, days, index, p, strategy, minutes)
+    sigs: list = []
+    trades, title = _replay(cfg, days, index, p, strategy, minutes, sigs)
     sessions, rows_all = [], []
     for n, d in enumerate(shown, 1):
         rows = [_trade_row(t, names) for t in sorted(trades, key=lambda t: t.entry_time)
@@ -231,7 +232,10 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
         if strategy == "dip":
             progress(f"割高・割安ゾーンを計算しています {d}（{n}/{len(shown)}日）")
             zones = {sym: dip_zones(v) for (sym, dd), v in days.items() if dd == d}
-        sessions.append(dict(day=d, trades=rows, bars=bars, zones=zones, summary=_stats([r["pnl"] for r in rows]),
+        # 合図（買った・見送った）。見送りは理由つき（1時間足が上向きでない・資金の上限 など）
+        signals = sorted(([x["time"][11:16], x["symbol"], x["price"], x["action"], x["note"] or ""] for x in sigs
+                          if x["time"][:10] == d), key=lambda x: x[0])
+        sessions.append(dict(day=d, trades=rows, bars=bars, zones=zones, signals=signals, summary=_stats([r["pnl"] for r in rows]),
                              index=[[b.start.strftime("%H:%M"), b.close] for b in index["fut"].get(d, [])]))
     s = _stats([r["pnl"] for r in rows_all])
     syms = {sym for x in sessions for sym in x["bars"]}

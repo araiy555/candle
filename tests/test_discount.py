@@ -375,3 +375,24 @@ def test_sim_zones_match_what_the_rule_sees():
     z = [q for q in zones if q[0] <= t][-1]
     assert (z[2], z[3]) == (sig.metrics["leg_low"], sig.metrics["leg_high"])
     assert zones[0][1] is None                     # 足が少ないうちは上昇なし
+
+
+def test_sim_returns_signals_with_skip_reason(tmp_path):
+    from datetime import timedelta
+    from candle import lab
+    from candle.config import Config
+    from candle.store import Store
+    cfg = Config(data_dir=tmp_path, bar_minutes=1)
+    st = Store(cfg.db_path)
+    base = bars(UP + DOWN + BOUNCE + CONFIRM + AFTER)
+    for n in range(2):
+        st.save_bars([type(b)(b.symbol, b.start + timedelta(days=n), 1, b.open, b.high, b.low, b.close, b.volume,
+                              b.ticks, b.complete, b.vwap) for b in base])
+    day2 = (base[0].start + timedelta(days=1)).strftime("%Y-%m-%d")
+    ok = lab.run_sim(cfg, dict(source="local", day=day2, ndays=2, htf_up=False, last_entry="14:30"))
+    assert [len(x["trades"]) for x in ok["sessions"]] == [1, 1]
+    assert all(x["signals"] and x["signals"][0][3] == "entry" for x in ok["sessions"])
+    skip = lab.run_sim(cfg, dict(source="local", day=day2, ndays=1, htf_up=True, last_entry="14:30"))
+    (sess,) = skip["sessions"]
+    assert not sess["trades"] and sess["signals"][0][3] == "1時間足が上向きでない"   # 見送りは理由つきで返す
+    assert sess["zones"]["5803"]

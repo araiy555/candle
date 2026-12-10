@@ -299,7 +299,8 @@ def fetch_index(store, now: int) -> int:
 # --- 毛抜き底：実際のプログラム（テストモード）に、過去の足を1本ずつ流して確かめる -------------------------
 
 def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "tweezer",
-                  index: dict | None = None, dip_params=None, topix: dict | None = None) -> list:
+                  index: dict | None = None, dip_params=None, topix: dict | None = None,
+                  signals_out: list | None = None) -> list:
     """保存した足を、時刻順に、テストモードのエンジンへ流す。設定画面の内容で売買した結果（取引の一覧）を返す。
 
     足の中の値動きは「始値→（陽線なら安値→高値、陰線なら高値→安値）→終値」の順とみなす。
@@ -367,6 +368,9 @@ def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "twee
         eng.on_clock(end)
         for sym, bars in by_day[d]:
             past[sym] += bars
+    if signals_out is not None:      # 合図（買ったもの・見送ったものと理由）。シミュレーションの画面に出す
+        signals_out += [x for x in eng.store.recent_signals("paper", 1_000_000)
+                        if x["strategy_id"] == ("dip_buy" if dip else "tweezer_bottom")]
     return [t for t in eng.store.load_trades("paper") if not t.is_open]
 
 

@@ -227,7 +227,7 @@ $('player').hidden=false;$('simMain').hidden=false;$('simLog').innerHTML='';simD
 const ss=r.sessions;
 $('simStatus').textContent=(ss.length>1?`${ss[0].day}〜${ss[ss.length-1].day}（${ss.length}日）`:r.day)+`・${Object.keys(ss[ss.length-1].bars).length}銘柄を読み込みました。「▶ 開始」で流します`+(ss.length>1?'（日の終わりで次の日へ続けます）':'')}
 function simDay(k){const r=simAll,x=r.sessions[k];simK=k;simPrev=r.sessions.slice(0,k).reduce((a,y)=>a+y.trades.reduce((b,z)=>b+z.pnl,0),0);
-sim={...x,names:r.names,minutes:r.minutes,zones:x.zones||{}};
+sim={...x,names:r.names,minutes:r.minutes,zones:x.zones||{},signals:x.signals||[]};
 const t=new Set();Object.values(sim.bars).forEach(b=>b.forEach(y=>t.add(y[0])));sim.times=[...t].sort();
 sim.byTime={};Object.entries(sim.bars).forEach(([s,b])=>{sim.byTime[s]={};b.forEach((y,i)=>sim.byTime[s][y[0]]=i)});
 const traded=new Set(sim.trades.map(y=>y.symbol));sim.syms=Object.keys(sim.bars).sort((a,b)=>(traded.has(b)-traded.has(a)));sim.traded=traded;
@@ -242,9 +242,12 @@ $('play').textContent='❚❚ 一時停止';simT=setInterval(stepSim,60000/+$('s
 $('speed').onchange=()=>{if(simT){stopSim();$('play').click()}};
 $('reset').onclick=()=>{stopSim();$('simLog').innerHTML='';simDay(0)};
 function stepSim(){if(simIdx>=sim.times.length-1){const dp=realized(sim.times[simIdx])-simPrev;
+  const sn=sim.signals.length,sk=sim.signals.filter(q=>q[3]!=='entry').length;
+  if(simAll.sessions[0].signals)logSim(`<span class="mut">${sim.day}：合図 ${sn}回（うち見送り ${sk}回）${sn?'':'　この日は手法の条件に合う押し目がありませんでした'}</span>`);
   if(simK<simAll.sessions.length-1){logSim(`<b>${sim.day} 大引け。この日 ${yen(dp)}　ここまでの合計 ${yen(simPrev+dp)}</b>`);simDay(simK+1);return}
   stopSim();logSim(`<b>${sim.day} 大引け。${simAll.sessions.length>1?'この日 '+yen(dp)+'　'+simAll.sessions.length+'日の合計 ':'合計 '}${yen(simPrev+dp)}</b>`);return}
 simIdx++;const t=sim.times[simIdx];
+sim.signals.forEach(q=>{if(q[0]===t&&q[3]!=='entry')logSim(`${t} <span class="mut">合図 ${esc(q[1])} ${esc((sim.names[q[1]]||'').slice(0,8))} ${Number(q[2]).toLocaleString()} → <b>見送り：${esc(q[3])}</b></span>`)});
 sim.trades.forEach(x=>{if(x.entry_time===t){logSim(`${t} <b>買い</b> ${esc(x.symbol)} ${esc(x.name)} ${x.entry.toLocaleString()}（損切り ${x.stop.toLocaleString()}）`);if($('follow').checked)simSel=x.symbol}
 if(x.exit_time===t)logSim(`${t} <b>売り</b> ${esc(x.symbol)} ${x.exit.toLocaleString()} ${esc(x.reason)} <span class="${cls(x.pnl)}">${yen(x.pnl)}</span>`)});renderSim()}
 function logSim(h){const d=document.createElement('div');d.innerHTML=h;d.style.borderBottom='1px solid var(--line)';$('simLog').prepend(d)}
@@ -280,6 +283,7 @@ if($('simZone').checked&&z&&z[1]!=null){const zl=z[2],zh=z[3],zm=(zl+zh)/2,x0=xi
 bars.forEach((b,i)=>{const up=b[4]>=b[1],c=up?'var(--good)':'var(--bad)',cx=i*bw+bw/2;g+=`<line x1="${cx}" x2="${cx}" y1="${y(b[2])}" y2="${y(b[3])}" stroke="${c}"/><rect x="${cx-bw*.35}" width="${Math.max(bw*.7,1)}" y="${y(Math.max(b[1],b[4]))}" height="${Math.max(Math.abs(y(b[1])-y(b[4])),1)}" fill="${c}"/>`;
 pv+=(b[2]+b[3]+b[4])/3*b[5];vv+=b[5];if(vv)vw+=`${cx.toFixed(1)},${y(pv/vv).toFixed(1)} `});
 g+=`<polyline points="${vw}" fill="none" stroke="var(--warn)" stroke-width="1.2" opacity=".8"/>`;
+sim.signals.filter(q=>q[1]===s&&q[0]<=t&&q[3]!=='entry').forEach(q=>{const cx=xi(q[0]),py=y(q[2]);g+=`<path d="M${cx},${py+8} l-6,10 h12 z" fill="var(--mut)"><title>見送り：${esc(q[3])}</title></path><text x="${cx}" y="${py+32}" font-size="11" text-anchor="middle" fill="var(--mut)">見送り</text>`});
 tr.forEach(x=>{const ex=xi(x.entry_time),done=x.exit_time<=t,xx=done?xi(x.exit_time):bars.length*bw;
 g+=`<line x1="${ex}" x2="${xx}" y1="${y(x.stop)}" y2="${y(x.stop)}" stroke="var(--bad)" stroke-dasharray="4 3"/><line x1="${ex}" x2="${xx}" y1="${y(x.entry)}" y2="${y(x.entry)}" stroke="var(--acc)" stroke-dasharray="2 3"/>`+
 `<circle cx="${ex}" cy="${y(x.entry)}" r="6" fill="var(--acc)"/><text x="${ex+8}" y="${y(x.entry)-8}" font-size="13" fill="var(--acc)">買い ${x.entry.toLocaleString()}</text>`+
