@@ -339,7 +339,7 @@ def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "twee
     for d in sorted(by_day):
         vw: dict = defaultdict(lambda: [0.0, 0.0])
         eng.watchlist = [sym for sym, _ in by_day[d]]      # 監視銘柄の下落（地合い）の判定用
-        stream = sorted((b.start, sym, b) for sym, bars in by_day[d] for b in bars)
+        stream = sorted(((b.start, sym, b) for sym, bars in by_day[d] for b in bars), key=lambda x: (x[0], x[1]))
         stream = sorted(stream + [(b.start, INDEX, b) for b in (index or {}).get(d, [])]
                         + [(b.start, TOPIX, b) for b in (topix or {}).get(d, [])],
                         key=lambda x: (x[0], x[1] not in (INDEX, TOPIX)))

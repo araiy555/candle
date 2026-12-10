@@ -67,6 +67,8 @@ def minute_day(data_dir, day: str, top: int = 50) -> dict[str, list[Bar]]:
         value: dict = defaultdict(float)
         with gzip.open(tmp, "rt", encoding="utf-8", newline="") as f:
             for r in csv.DictReader(f):
+                if len(r["Code"]) == 5 and r["Code"][4] != "0":
+                    continue          # 優先株など（5桁目が0でないもの）は、4桁にすると普通株と重なるので使わない
                 code = r["Code"][:4]
                 rows[code].append(r)
                 try:
@@ -99,8 +101,13 @@ def minute_day(data_dir, day: str, top: int = 50) -> dict[str, list[Bar]]:
             except (ValueError, TypeError):
                 continue
             out[code].append(Bar(code, datetime(y, m, dd, hh, mm, tzinfo=JST), 1, o, h, l, c, v, 0, True))
-    for bars in out.values():
-        bars.sort(key=lambda b: b.start)
+    for code, bars in out.items():
+        # 前に保存した分には、同じ4桁の別の株（優先株など）が混ざっていることがある。同じ時刻は出来高の多いほうだけ残す
+        best: dict = {}
+        for x in bars:
+            if x.start not in best or x.volume > best[x.start].volume:
+                best[x.start] = x
+        out[code] = sorted(best.values(), key=lambda b: b.start)
     return dict(out)
 
 

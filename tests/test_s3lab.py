@@ -37,3 +37,23 @@ def test_board_from_s3_ticks(tmp_path, monkeypatch):
     assert any((r["flow60"] or 0) > 0.3 for r in rows) and any(r["x60"] is not None for r in rows)
     assert boardlab._cache_s3(tmp_path, "2026-11-20", 50) == boardlab._read_tsv(
         tmp_path / "lab" / "board_s3" / "20261120_top50.tsv")
+
+
+def test_minute_day_skips_preferred_share_with_same_4digits(tmp_path, monkeypatch):
+    def dl(key, dest):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(dest, "wt", encoding="utf-8") as f:
+            f.write("Date,Code,Time,O,H,L,C,Vo,Va\n")
+            for code, px in (("25930", 100), ("25935", 50)):     # 普通株と優先株（4桁にすると同じ 2593）
+                for m in range(3):
+                    f.write(f"2026-11-20,{code},09:0{m},{px},{px},{px},{px},10,1e9\n")
+    monkeypatch.setattr(s3lab, "_download", dl)
+    bars = s3lab.minute_day(tmp_path, "2026-11-20", 5)["2593"]
+    assert len(bars) == 3 and {b.close for b in bars} == {100}
+    # 前に保存した分（優先株が混ざったもの）でも、同じ時刻は1本だけにする
+    cache = tmp_path / "lab" / "s3" / "minute" / "2026-11-20.csv.gz"
+    if not cache.exists():
+        cache = next(tmp_path.rglob("minute/2026-11-20.csv.gz"))
+    with gzip.open(cache, "at", encoding="utf-8") as f:
+        f.write("2593,09:00,50,50,50,50,1\n")
+    assert len(s3lab.minute_day(tmp_path, "2026-11-20", 5)["2593"]) == 3
