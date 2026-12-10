@@ -84,6 +84,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div><label>リスクリワードの下限</label><input type="number" id="min_rr" value="2" step="0.5" min="0"></div>
 <div><label>買値へ上げる利益（R）</label><input type="number" id="be_at" value="2" step="0.5" min="0"></div>
 <div><label>利確せず高値の何%下に追従（0=しない）</label><input type="number" id="runner_pct" value="0" step="0.1" min="0"></div>
+<label class="chk" style="flex-basis:100%"><input type="checkbox" id="compare"> <b>今のルールと、追加の条件（寄り付き15分の上昇を使わない／深い押しだけ／VWAPが下向きなら買わない／3つ全部）を比べて、まとめを出す</b>（5通り計算するので時間が5倍かかる）</label>
 </div><div class="form" id="twopts" style="margin-top:10px" hidden>
 <div><label>足</label><select id="minutes"><option value="5">5分足</option><option value="1">1分足</option></select></div>
 <label class="chk"><input type="checkbox" id="htf_down_skip"> 1時間足が下降なら見送る</label>
@@ -91,6 +92,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 </div><div style="margin-top:10px;display:flex;gap:10px;align-items:center"><button class="main" id="runDay">検証する</button><span id="dayStatus" class="mut"></span>
 <span style="flex:1"></span><label class="mut">前の結果 <select id="dayPast"></select></label></div></section>
 <div id="dayResult" hidden>
+<section id="dayReportBox" hidden><h2>まとめ（比べた結果）</h2><div id="dayReport" style="line-height:1.8"></div><div class="scroll" style="margin-top:8px"><table id="dayCompare"></table></div></section>
 <section><h2 id="dayTitle"></h2><div class="kpis" id="dayKpis"></div><div id="dayVerdict"></div></section>
 <section><h2>損益の推移（決済順に足していった合計）</h2><svg id="eq" viewBox="0 0 1000 220" preserveAspectRatio="none" style="height:220px"></svg></section>
 <section><h2>切り口ごと <select id="dayGroup"></select></h2><div class="scroll"><table id="dayGroupTable"></table></div></section>
@@ -154,9 +156,12 @@ $('dayPast').onchange=e=>show('day',e.target.value);$('tdPast').onchange=e=>show
 const srcSync=()=>{const s3=$('source').value==='s3';document.querySelectorAll('.s3o').forEach(e=>e.hidden=!s3);document.querySelectorAll('.loc').forEach(e=>e.hidden=s3)};$('source').onchange=srcSync;srcSync();
 $('runDay').onclick=()=>{const v=id=>$(id).value,c=id=>$(id).checked;run('day',{source:v('source'),top:+v('top'),max_days:+v('maxDays'),strategy:v('strategy'),from:v('from'),to:v('to'),symbols:v('symbols').split(/[\s,、]+/).filter(Boolean),
 all_symbols:c('all_symbols'),fetch:c('fetch'),last_entry:v('last_entry'),htf_up:c('htf_up'),market:c('market'),lunch_exit:c('lunch_exit'),no_retry:c('no_retry'),
-stop_buffer_pct:+v('stop_buffer_pct'),min_rr:+v('min_rr'),be_at:+v('be_at'),runner_pct:+v('runner_pct'),minutes:+v('minutes'),htf_down_skip:c('htf_down_skip')},$('dayStatus'))};
+stop_buffer_pct:+v('stop_buffer_pct'),min_rr:+v('min_rr'),be_at:+v('be_at'),runner_pct:+v('runner_pct'),minutes:+v('minutes'),htf_down_skip:c('htf_down_skip'),compare:c('compare')},$('dayStatus'))};
 $('runTd').onclick=()=>run('tdnet',{days:+$('tdDays').value},$('tdStatus'));
-function showDay(r){dayRes=r;$('dayResult').hidden=false;const s=r.summary;$('dayTitle').textContent=`${r.title}　${s.days}日・${s.symbols}銘柄（${r.finished} 計算）`;
+function showDay(r){dayRes=r;$('dayResult').hidden=false;const s=r.summary;
+const cp=r.compare||[];$('dayReportBox').hidden=!cp.length;if(cp.length){const b=cp[0].total||0;
+  $('dayReport').innerHTML=(r.report||[]).map(x=>`<div${x.startsWith('まとめ')?' style="font-weight:700;font-size:15px"':x.startsWith('注意')?' class="mut"':''}>${esc(x)}</div>`).join('');
+  $('dayCompare').innerHTML='<tr><th class="l">条件</th><th>回数</th><th>勝率</th><th>合計</th><th>今のルールとの差</th><th>1回あたり</th><th>PF</th><th>最大の落ち込み</th></tr>'+cp.map((c,i)=>`<tr${i?'':' style="font-weight:700"'}><td class="l">${esc(c.name)}</td><td>${c.n||0}</td><td>${wr(c.win)}</td><td class="${cls(c.total)}">${yen(c.total)}</td><td class="${cls((c.total||0)-b)}">${i?yen((c.total||0)-b):'—'}</td><td class="${cls(c.avg)}">${yen(c.avg)}</td><td>${c.pf==null?'—':c.pf.toFixed(2)}</td><td>${c.max_dd?'-'+c.max_dd.toLocaleString()+'円':'—'}</td></tr>`).join('')}$('dayTitle').textContent=`${r.title}　${s.days}日・${s.symbols}銘柄（${r.finished} 計算）`;
 $('dayKpis').innerHTML=[['回数',s.n||0],['勝率',wr(s.win)],['合計',`<span class="${cls(s.total)}">${yen(s.total)}</span>`],['1回あたり',`<span class="${cls(s.avg)}">${yen(s.avg)}</span>`],
 ['期待値',s.avg_r==null?'—':(s.avg_r>=0?'+':'')+s.avg_r.toFixed(2)+'R'],['PF（総利益÷総損失）',s.pf==null?'—':s.pf.toFixed(2)],['最大の落ち込み',s.max_dd==null?'—':'-'+s.max_dd.toLocaleString()+'円']].map(([a,b])=>`<div><span>${a}</span><b>${b}</b></div>`).join('');
 const [t,c]=judge(s.n,s.pf,s.avg,yen);$('dayVerdict').innerHTML=`<span class="verdict" style="color:${c}">${esc(t)}</span> <span class="mut">地合いの判定：${s.index?'先物の代わり（日経平均／1321）':'先物なし'}・${s.topix?'TOPIXの代わり（1306）':'TOPIXなし'}・監視銘柄の下落。手数料は含まず、買いは0.05%不利に約定したとみなす</span>`;

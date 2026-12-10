@@ -38,6 +38,10 @@ class DipParams:
     be_at: float = 2.0           # 損切りを買値へ上げる利益（R）。2.0 なら +2Rで買値、+3Rで+1R…（前は1.0）
     no_retry: bool = True        # その日に負けた銘柄は、もう買わない
     runner_pct: float = 0.0      # 0より大きいと、利確の値段に届いても売らず、そこから高値の runner_pct % 下に追従する
+    # 以下は検証用の追加条件（初期値は使わない＝テスト売買は今までどおり）
+    skip_open_leg_min: int = 0   # 0より大きいと、上昇の起点が寄り付きからこの分数以内なら使わない（寄り付きの急騰だけの上昇）
+    max_entry_pos: float = 0.5   # 買う値段が、上昇の安値からこの割合より下のときだけ（0.5＝真ん中。0.4ならもっと深い押し）
+    vwap_down_skip: bool = False # True なら、VWAPより下で、VWAPが下向き（10本前より下）のときは買わない
 
 
 @dataclass
@@ -114,6 +118,10 @@ def detect(bars: Sequence[Bar], p: DipParams | None = None, trace: dict | None =
     il, ih = leg
     low, high = min(b.low for b in bars[il:ih + 1]), bars[ih].high
     mid = (low + high) / 2
+    if p.skip_open_leg_min > 0:
+        st = bars[il].start
+        if (st.hour - 9) * 60 + st.minute < p.skip_open_leg_min:
+            return _stop(trace, 0, f"上昇の起点が寄り付きから{p.skip_open_leg_min}分以内（寄り付きの急騰）なので使わない")
     after = bars[ih + 1:]
     if len(after) < 2:
         return _stop(trace, 1)
@@ -154,6 +162,15 @@ def detect(bars: Sequence[Bar], p: DipParams | None = None, trace: dict | None =
            (f"FVG {fvgs[-1][0]:,.1f}〜{fvgs[-1][1]:,.1f}" if fvgs else "")
     if cur.close > mid:
         return _stop(trace, 6)                                   # 戻りすぎて、買う値段が割高ゾーン（真ん中より上）になった
+    if p.max_entry_pos < 0.5 and cur.close > low + (high - low) * p.max_entry_pos:
+        return _stop(trace, 6, f"買う値段が上昇の下から{p.max_entry_pos * 100:.0f}%より上（押しが浅い）")
+    if p.vwap_down_skip:
+        def _vw(bs):
+            v = sum(b.volume for b in bs)
+            return sum((b.high + b.low + b.close) / 3 * b.volume for b in bs) / v if v else None
+        now, before = _vw(bars), _vw(bars[:-10])
+        if now and before and cur.close < now and now < before:
+            return _stop(trace, 6, f"VWAP（{now:,.1f}）より下で、VWAPが下向き")
     stop = dip * (1 - p.stop_buffer)
     risk = cur.close - stop
     if risk <= 0:

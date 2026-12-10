@@ -163,7 +163,10 @@ def _replay(cfg, days: dict, index: dict, p: dict, strategy: str, minutes: int, 
                       lunch_exit="11:25" if p.get("lunch_exit", True) else "",
                       be_at=float(p.get("be_at", dp.be_at)), runner_pct=float(p.get("runner_pct", 0) or 0),
                       stop_buffer=float(p.get("stop_buffer_pct", dp.stop_buffer * 100)) / 100,
-                      min_rr=float(p.get("min_rr", dp.min_rr)), no_retry=bool(p.get("no_retry", True)))
+                      min_rr=float(p.get("min_rr", dp.min_rr)), no_retry=bool(p.get("no_retry", True)),
+                      skip_open_leg_min=int(p.get("skip_open_leg_min", 0) or 0),
+                      max_entry_pos=float(p.get("max_entry_pos", 0.5) or 0.5),
+                      vwap_down_skip=bool(p.get("vwap_down_skip", False)))
         trades = dipcheck.replay_engine(days, settings, strategy="dip", dip_params=dp, signals_out=signals_out, trace_out=trace_out, **mkt)
         return trades, "押し目買い（割安ゾーン）"
     trades = dipcheck.replay_engine(days, settings, htf=bool(p.get("htf_down_skip")), signals_out=signals_out, **mkt)
@@ -254,6 +257,54 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
                 sessions=sessions, names={k: names.get(k, "") for k in syms})
 
 
+DIP_VARIANTS = (
+    ("今のルール", {}),
+    ("寄り付き15分以内に始まった上昇は使わない", dict(skip_open_leg_min=15)),
+    ("深い押しだけ（上昇の下から4割より下で買う）", dict(max_entry_pos=0.4)),
+    ("VWAPより下でVWAPが下向きなら買わない", dict(vwap_down_skip=True)),
+    ("3つ全部", dict(skip_open_leg_min=15, max_entry_pos=0.4, vwap_down_skip=True)),
+)
+
+
+def _summary_of(rows: list) -> dict:
+    s = _stats([r["pnl"] for r in rows])
+    cum = peak = dd = 0.0
+    for r in rows:
+        cum += r["pnl"]
+        peak = max(peak, cum)
+        dd = max(dd, peak - cum)
+    s.update(max_dd=round(dd), days_traded=len({r["day"] for r in rows}))
+    return s
+
+
+def dip_report(compare: list, dates: list, nsym: int) -> list:
+    """比べた結果を、ふつうの言葉でまとめる（数行）。どれをテスト売買に入れるかは、使う人が決める。"""
+    def line(c):
+        if not c.get("n"):
+            return f"{c['name']}：売買 0回"
+        pf = "—" if c.get("pf") is None else f"{c['pf']:.2f}"
+        return (f"{c['name']}：{c['n']}回・勝率 {c['win'] * 100:.0f}%・合計 {c['total']:+,.0f}円・"
+                f"1回あたり {c['avg']:+,.0f}円・PF {pf}・最大の落ち込み -{c['max_dd']:,.0f}円")
+    base = compare[0]
+    out = [f"期間 {dates[0]}〜{dates[-1]}（{len(dates)}日・{nsym}銘柄）。売買の条件は管理画面の設定のまま。",
+           "■ " + line(base)]
+    for c in compare[1:]:
+        diff = (c.get("total") or 0) - (base.get("total") or 0)
+        out.append("・" + line(c) + f"　→ 今のルールより {diff:+,.0f}円（回数 {(c.get('n') or 0) - (base.get('n') or 0):+d}）")
+    ok = [c for c in compare[1:] if (c.get("n") or 0) >= 10]
+    best = max(ok, key=lambda c: c["total"], default=None)
+    if best is None or best["total"] <= (base.get("total") or 0):
+        out.append("まとめ：追加の条件で、今のルールより良くなるものはありませんでした。今のルールのままでよさそうです。")
+    else:
+        better_pf = (best.get("pf") or 0) >= (base.get("pf") or 0)
+        out.append(f"まとめ：いちばん良かったのは「{best['name']}」で、合計が {best['total'] - (base.get('total') or 0):+,.0f}円"
+                   f"{'、PFも上がりました' if better_pf else '。ただしPFは下がりました'}。"
+                   "テスト売買に入れるかどうかは決めてください（入れるときは言ってください）。")
+    if (base.get("n") or 0) < 30:
+        out.append("注意：売買の回数が30回より少ないので、差は偶然かもしれません。期間を長くすると確かになります。")
+    return out
+
+
 def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
     from . import dipcheck
     from .store import Store
@@ -278,8 +329,19 @@ def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
         days = {k: v for k, v in days.items() if k[0] != dipcheck.INDEX}
         d_from, d_to = p.get("from") or "0000", p.get("to") or "9999"
         days = {k: v for k, v in days.items() if d_from <= k[1] <= d_to}
-    progress(f"売買を再現しています（{len({d for _, d in days})}日・{len({s for s, _ in days})}銘柄）")
-    trades, title = _replay(cfg, days, index, p, strategy, minutes)
+    nd, ns = len({d for _, d in days}), len({s for s, _ in days})
+    compare = []
+    if p.get("compare") and strategy == "dip":
+        # 今のルールと、追加条件を1つずつ・全部入れたものを、同じ期間・銘柄で比べる
+        for k, (name, extra) in enumerate(DIP_VARIANTS, 1):
+            progress(f"比べています {k}/{len(DIP_VARIANTS)}：{name}（{nd}日・{ns}銘柄。1つ数分かかります）")
+            tr, title = _replay(cfg, days, index, dict(p, **extra), strategy, minutes)
+            if k == 1:
+                trades = tr                     # 今のルールの分は、下の結果にそのまま使う
+            compare.append(dict(name=name, **_summary_of([_trade_row(t, names) for t in sorted(tr, key=lambda t: t.exit_time)])))
+    if not compare:
+        progress(f"売買を再現しています（{nd}日・{ns}銘柄）")
+        trades, title = _replay(cfg, days, index, p, strategy, minutes)
     rows = []
     for t in sorted(trades, key=lambda t: t.exit_time):
         rows.append(_trade_row(t, names))
@@ -292,7 +354,9 @@ def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
     s = _stats([r["pnl"] for r in rows])
     s.update(max_dd=round(dd), avg_r=(sum(r["r"] for r in rows if r["r"] is not None) / len(rows)) if rows else None,
              days=len({d for _, d in days}), symbols=len({s for s, _ in days}), index=bool(index["fut"]), topix=bool(index["topix"]))
-    return dict(title=title, summary=s, equity=eq, trades=rows, minutes=minutes,
+    dates = sorted({d for _, d in days})
+    report = dip_report(compare, dates, ns) if compare else []
+    return dict(title=title, summary=s, equity=eq, trades=rows, minutes=minutes, compare=compare, report=report,
                 groups=dict(日別=_group(rows, lambda r: r["day"], lambda r: r["pnl"]),
                             時間帯=_group(rows, lambda r: r["hour"], lambda r: r["pnl"]),
                             曜日=_group(rows, lambda r: r["week"], lambda r: r["pnl"]),

@@ -414,3 +414,36 @@ def test_dip_funnel_counts_how_far_each_symbol_got(tmp_path, monkeypatch):
     (d,) = r["days"].values()
     assert d["symbols"] == 1 and d["reach"][:3] == [1, 1, 1]
     assert any("合図" in x for x in lines) and any("1. 上昇あり" in x for x in lines)
+
+
+def test_extra_conditions_for_comparison():
+    from dataclasses import replace
+    day = bars(UP + DOWN + BOUNCE + CONFIRM)
+    p = discount.DipParams()
+    assert discount.detect(day, p) is not None
+    tr = {}
+    assert discount.detect(day, replace(p, max_entry_pos=0.4), tr) is None and "押しが浅い" in tr["why"]   # 1,022 は下から44%
+    assert discount.detect(day, replace(p, skip_open_leg_min=15)) is not None                         # 9:30 からの上昇は使う
+    early = bars(UP + DOWN + BOUNCE + CONFIRM, start=(9, 0))
+    tr = {}
+    assert discount.detect(early, replace(p, skip_open_leg_min=15), tr) is None and "寄り付き" in tr["why"]
+
+
+def test_run_day_compares_variants_and_writes_summary(tmp_path):
+    from datetime import timedelta
+    from candle import lab
+    from candle.config import Config
+    from candle.store import Store
+    cfg = Config(data_dir=tmp_path, bar_minutes=1)
+    st = Store(cfg.db_path)
+    base = bars(UP + DOWN + BOUNCE + CONFIRM + AFTER)
+    for n in range(3):
+        st.save_bars([type(b)(b.symbol, b.start + timedelta(days=n), 1, b.open, b.high, b.low, b.close, b.volume,
+                              b.ticks, b.complete, b.vwap) for b in base])
+    st.save_watchlist("2026-11-24", [dict(rank=1, symbol="5803", name="フジクラ")])
+    r = lab.run_day(cfg, dict(source="local", all_symbols=True, htf_up=False, last_entry="14:30", compare=True))
+    names = [c["name"] for c in r["compare"]]
+    assert names[0] == "今のルール" and len(names) == 5
+    assert r["compare"][0]["n"] == r["summary"]["n"] == 3
+    assert r["compare"][2]["n"] == 0                       # 深い押しだけ：この足では買わない
+    assert any(x.startswith("まとめ") for x in r["report"]) and any(x.startswith("注意") for x in r["report"])
