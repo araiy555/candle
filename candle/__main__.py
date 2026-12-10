@@ -195,6 +195,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("prefix", nargs="*")
     p = sub.add_parser("s3bin", help="S3の板データ（.bin.gz）の並び方を調べる（読み取りだけ）")
     p.add_argument("key", nargs="?", default="research/data/board/sec2/2026-06-16_001.bin.gz")
+    p = sub.add_parser("dipwhy", help="押し目買い（割安ゾーン）が売買しない理由を、S3の1分足で日ごとに数える")
+    p.add_argument("day", nargs="?", default="", help="最後の日（例 2026-11-02）。省略で一番新しい日")
+    p.add_argument("--days", type=int, default=5)
+    p.add_argument("--top", type=int, default=50)
     p = sub.add_parser("s3bincheck", help="板データの列の意味を歩み値と突き合わせて確かめる（読み取りだけ）")
     p.add_argument("day", nargs="?", default="2026-06-16")
     p.add_argument("group", nargs="?", default="001")
@@ -455,6 +459,10 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "s3bin":
         from .s3data import binlook
         return binlook(args.key)
+    elif args.cmd == "dipwhy":
+        from .lab import dip_funnel
+        dip_funnel(cfg, args.day, args.days, args.top)
+        return 0
     elif args.cmd == "s3bincheck":
         from .s3data import bincheck
         return bincheck(args.day, args.group)

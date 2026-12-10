@@ -396,3 +396,19 @@ def test_sim_returns_signals_with_skip_reason(tmp_path):
     (sess,) = skip["sessions"]
     assert not sess["trades"] and sess["signals"][0][3] == "1時間足が上向きでない"   # 見送りは理由つきで返す
     assert sess["zones"]["5803"]
+
+
+def test_dip_funnel_counts_how_far_each_symbol_got(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from candle import lab
+    from candle.config import Config
+    base = bars(UP + DOWN + BOUNCE + CONFIRM + AFTER)
+    days = {("5803", (base[0].start + timedelta(days=n)).strftime("%Y-%m-%d")):
+            [type(b)(b.symbol, b.start + timedelta(days=n), 1, b.open, b.high, b.low, b.close, b.volume, b.ticks,
+                     b.complete, b.vwap) for b in base] for n in range(2)}
+    monkeypatch.setattr(lab, "_load_s3_minutes", lambda *a: (days, dict(fut={}, topix={}), {"5803": "フジクラ"}))
+    lines = []
+    r = lab.dip_funnel(Config(data_dir=tmp_path), ndays=1, out=lines.append)
+    (d,) = r["days"].values()
+    assert d["symbols"] == 1 and d["reach"][:3] == [1, 1, 1]
+    assert any("合図" in x for x in lines) and any("1. 上昇あり" in x for x in lines)

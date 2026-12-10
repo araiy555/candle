@@ -86,67 +86,81 @@ def _confirm_htf(bars: Sequence[Bar], ih: int, j: int, minutes: int, vol_mult: f
     return confirm
 
 
-def detect(bars: Sequence[Bar], p: DipParams | None = None) -> DipSignal | None:
-    """最後の足が確定した時点で、割安ゾーンの押し目から戻し始めたかを判定する。bars は当日の足。"""
+STAGES = ("上昇あり", "割安ゾーンまで押した", "割高ゾーンから落ちてきた", "戻り高値を終値で抜けた", "買える時刻（11:30まで）",
+          "内部流動性かFVGにタッチ", "買う値段が割安ゾーンの中", "リスクリワードが足りる")
+
+
+def _stop(trace, passed: int):
+    """判定をどこまで通ったか（trace["passed"]）を残して None を返す。調査用。"""
+    if trace is not None:
+        trace["passed"] = passed
+    return None
+
+
+def detect(bars: Sequence[Bar], p: DipParams | None = None, trace: dict | None = None) -> DipSignal | None:
+    """最後の足が確定した時点で、割安ゾーンの押し目から戻し始めたかを判定する。bars は当日の足。
+
+    trace に dict を渡すと、条件をいくつ通ったか（STAGES の何番目まで）を passed に入れる（買える合図なら 8）。
+    """
     p = p or DipParams()
     n = len(bars)
     if n < 10:
-        return None
+        return _stop(trace, 0)
     cur = bars[-1]
     # 上昇は、押しの手前までで探す（押しの最中に高値が変わらないよう、最後の数本は除く）
     leg = find_leg(bars[:-1], FvgParams(leg_lookback=400, min_leg=p.min_leg))
     if leg is None:
-        return None
+        return _stop(trace, 0)
     il, ih = leg
     low, high = min(b.low for b in bars[il:ih + 1]), bars[ih].high
     mid = (low + high) / 2
     after = bars[ih + 1:]
     if len(after) < 2:
-        return None
+        return _stop(trace, 1)
     # 押しの安値（高値の後のいちばん安い足）。そこから recent 本以内に戻し始めていること
     j = min(range(ih + 1, n), key=lambda i: (bars[i].low, -i))
     dip = bars[j].low
     if not (low < dip < mid) or n - 1 - j > p.recent or j == n - 1:
-        return None
+        return _stop(trace, 1)
     if not any(b.high > mid for b in bars[ih:j]):
-        return None                                   # 割高ゾーンから落ちてきたこと
+        return _stop(trace, 2)                                   # 割高ゾーンから落ちてきたこと
     # 上昇の確認：押しの途中の、最後の戻り高値を、終値で上に抜けた
     # 戻り高値＝押しの途中で最後に戻した（陽線の）足から、押しの安値の直前までの高値。
     # 一直線に下げた（陽線が無い）ときは、押しの安値の直前の足の高値
     if p.confirm_tf > 1:
         confirm = _confirm_htf(bars, ih, j, p.confirm_tf, p.vol_mult)
         if confirm is None:
-            return None
+            return _stop(trace, 3)
     else:
         ups = [k for k in range(ih + 1, j) if bars[k].close > bars[k].open]
         confirm = max(b.high for b in bars[ups[-1]:j]) if ups else bars[j - 1].high
         if not cur.close > confirm:
-            return None
+            return _stop(trace, 3)
         if any(b.close > confirm for b in bars[j + 1:-1]):
-            return None                               # すでに抜けていた（そのとき判定済み）
+            return _stop(trace, 3)                               # すでに抜けていた（そのとき判定済み）
         if p.vol_mult > 0:
             prev = [b.volume for b in bars[-21:-1]]
             if not prev or cur.volume < p.vol_mult * sum(prev) / len(prev):
-                return None                           # 抜けた足の出来高が少ない（買いが入っていない）
+                return _stop(trace, 3)                           # 抜けた足の出来高が少ない（買いが入っていない）
     if cur.start.strftime("%H:%M") >= p.last_entry:
-        return None
+        return _stop(trace, 4)
     tol = dip * p.touch_tol
     # タッチしたもの：割安ゾーンの内部流動性（押しの前にできた、まだ割られていなかった安値）か、FVG
     pool = [lv for lv in leg_lows(bars, il, ih) if lv <= mid and dip <= lv + tol]
     fvgs = [(b, t) for _, b, t in find_fvgs(bars, il, ih, FvgParams().min_gap) if (b + t) / 2 <= mid and dip <= t + tol]
     if not pool and not fvgs:
-        return None
+        return _stop(trace, 5)
     what = (f"内部流動性 {max(pool):,.1f}" if pool else "") + ("・" if pool and fvgs else "") + \
            (f"FVG {fvgs[-1][0]:,.1f}〜{fvgs[-1][1]:,.1f}" if fvgs else "")
     if cur.close > mid:
-        return None                                   # 戻りすぎて、買う値段が割高ゾーン（真ん中より上）になった
+        return _stop(trace, 6)                                   # 戻りすぎて、買う値段が割高ゾーン（真ん中より上）になった
     stop = dip * (1 - p.stop_buffer)
     risk = cur.close - stop
     if risk <= 0:
-        return None
+        return _stop(trace, 7)
     rr = (high - cur.close) / risk
     if rr < p.min_rr:
-        return None                                   # 利確までの値幅が、損切りまでの値幅の2倍に足りない
+        return _stop(trace, 7)                                   # 利確までの値幅が、損切りまでの値幅の2倍に足りない
     note = (f"上昇 {low:,.1f}→{high:,.1f} の割安ゾーン（{mid:,.1f}以下）まで押して、{what} にタッチ。"
             f"押しの安値 {dip:,.1f} から上げて、戻り高値 {confirm:,.1f} を抜けた。買い {cur.close:,.1f}／損切り {stop:,.1f}／利確 {high:,.1f}"
             f"（リスクリワード 1:{rr:.1f}）")
@@ -163,6 +177,8 @@ def detect(bars: Sequence[Bar], p: DipParams | None = None) -> DipSignal | None:
         dict(key="rr", label="リスクリワード1:2以上", ok=rr >= 2,
              text=f"損切りまで {risk:,.1f}円、利確（上昇の高値）まで {high - cur.close:,.1f}円。1:{rr:.1f}。"),
     ]
+    if trace is not None:
+        trace["passed"] = len(STAGES)
     metrics = dict(entry=cur.close, stop=stop, dip=dip, confirm=confirm, target=high, rr=round(rr, 2), leg_low=low, leg_high=high, mid=mid,
                    pool=max(pool) if pool else None, fvg=list(fvgs[-1]) if fvgs else None,
                    leg_time=bars[ih].start.isoformat(), outcome=None, outcome_label="判定中", result_seconds=None)

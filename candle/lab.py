@@ -476,3 +476,51 @@ def run_board(cfg, p: dict, progress=lambda m: None) -> dict:
 
 PAGE = (Path(__file__).with_name("lab_page.html")).read_text(encoding="utf-8") if Path(__file__).with_name(
     "lab_page.html").exists() else ""
+
+
+def dip_funnel(cfg, day: str = "", ndays: int = 5, top: int = 50, out=print) -> dict:
+    """押し目買い（割安ゾーン）が売買しない理由を調べる。S3の1分足で、条件をどこまで通ったかを日ごとに数える。
+
+    銘柄×日ごとに、その日の足を1本ずつ判定して、いちばん先まで通った条件を数える。
+    最後に、実際のテスト売買と同じ流し方で出た合図（買った・見送った理由）も数える。
+    """
+    from collections import Counter
+
+    from .discount import STAGES, DipParams, detect
+    ndays = max(1, min(20, int(ndays)))
+    days, index, names = _load_s3_minutes(cfg, dict(source="s3", top=top, to=day or "9999", max_days=ndays + 5,
+                                                    **{"from": ""}), 1, lambda m: out("  " + m))
+    dates = sorted({d for _, d in days})[-ndays:]
+    p = DipParams()
+    result = dict(days={})
+    for d in dates:
+        reach, best = Counter(), []
+        for (sym, dd), bars in days.items():
+            if dd != d:
+                continue
+            far = 0
+            for k in range(10, len(bars)):
+                tr: dict = {}
+                detect(bars[max(0, k + 1 - 330):k + 1], p, tr)
+                far = max(far, tr.get("passed", 0))
+            for i in range(1, far + 1):
+                reach[i] += 1
+            best.append((far, sym))
+        n = len([1 for s, dd in days if dd == d])
+        out(f"\n{d}（{n}銘柄）　その日のどこかで、条件をここまで通った銘柄の数")
+        for i, name in enumerate(STAGES, 1):
+            out(f"  {i}. {name:<16} {reach[i]:>3}銘柄")
+        near = sorted(best, reverse=True)[:5]
+        out("  いちばん先まで通った銘柄: " + "、".join(f"{s} {names.get(s, '')}（{f}/{len(STAGES)}）" for f, s in near))
+        result["days"][d] = dict(symbols=n, reach=[reach[i] for i in range(1, len(STAGES) + 1)])
+    sigs: list = []
+    trades, _ = _replay(cfg, days, index, {}, "dip", 1, sigs)
+    shown = [x for x in sigs if x["time"][:10] in dates]
+    why = Counter("買った" if x["action"] == "entry" else "見送り：" + x["action"] for x in shown)
+    out(f"\nテスト売買と同じ流し方での合図 {len(shown)}回" + ("" if shown else "（条件をすべて通った足がありません）"))
+    for k, v in why.most_common():
+        out(f"  {k}: {v}回")
+    done = [t for t in trades if t.entry_time.strftime("%Y-%m-%d") in dates]
+    out(f"売買 {len(done)}回　合計 {sum(t.pnl() for t in done):+,.0f}円")
+    result.update(signals=dict(why), trades=len(done))
+    return result
