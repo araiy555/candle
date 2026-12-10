@@ -119,3 +119,16 @@ def test_engine_stop_result_and_notify_switch(tmp_path):
     e3.on_board("7203", board(400, 400, wall=(397, 200000), opening=395, high=404), T0)
     e3.on_board("7203", board(400, 400, wall=(397, 200000), opening=395, high=404), T0 + timedelta(seconds=5))
     assert sent3 == []                                                # 株価の下限より安い銘柄は対象外
+
+
+def test_signal_list_follows_notify_checkboxes(tmp_path):
+    from candle.patterns import NOTIFY_CHOICES
+    e, store, _ = engine(tmp_path)
+    e.notify_ids = set(NOTIFY_CHOICES)                     # 実際の起動と同じく、通知の候補はすべて見張る
+    store.add_signal(e.mode, "squeeze", "4498", T0, 2266.0, 2261.0, "通知のみ", "x", None)
+    store.add_signal(e.mode, "va_break", "6723", T0, 2742.0, 2711.0, "通知のみ", "y", None)
+    store.add_signal(e.mode, "squeeze", "6787", T0, 10110.0, 10080.0, "entry", "z", None)
+    e.update_settings({"notify_on": "va_break,dip_buy"})
+    got = [(s["symbol"], s["action"]) for s in e.build_snapshot(T0)["signals"]]
+    assert ("4498", "通知のみ") not in got                         # チェックを外したサインは一覧にも出さない
+    assert ("6723", "通知のみ") in got and ("6787", "entry") in got  # チェックしたもの・売買したものは出す

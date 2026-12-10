@@ -880,7 +880,7 @@ class PaperEngine:
         if self.notify and self._wants(sid):
             label = f"{bar.symbol} {self.names.get(bar.symbol) or ''}".strip()
             self._notify(f"{name}  {label}", f"{bar.end:%H:%M} 終値 {bar.close:,.1f}　{sig.note}", bar.symbol)
-        if self.auto_chart and self.on_auto_chart:
+        if self.auto_chart and self.on_auto_chart and self._wants(sid):
             self.on_auto_chart(bar.symbol)
         self._signal(self.mode, sid, bar.symbol, bar.end, bar.close, sig.bottom, "通知のみ",
                               sig.note, self.vwap(bar.symbol))
@@ -941,7 +941,7 @@ class PaperEngine:
         if self.notify and self._wants(FLOW_STRATEGY):
             label = f"{symbol} {self.names.get(symbol) or ''}".strip()
             self._notify(f"{name}  {label}", f"{sig.time:%H:%M:%S} {sig.price:,.1f}円　{sig.note}", symbol)
-        if self.auto_chart and self.on_auto_chart:
+        if self.auto_chart and self.on_auto_chart and self._wants(FLOW_STRATEGY):
             self.on_auto_chart(symbol)
         if self.trade_enabled and self.flow_trades:
             self.notes[key] = sig.note
@@ -1165,7 +1165,9 @@ class PaperEngine:
                         reason=t.exit_reason, pnl=t.pnl(), r=t.r_multiple(), range_pct=t.range_pct,
                         stop_pct=(t.entry_price - t.initial_stop) / t.entry_price * 100)
                    for t in reversed(trades) if not t.is_open][:200]
-        signals = self.store.recent_signals(self.mode, 50)
+        # 通知だけのサインは、管理画面でチェックが入っているものだけ一覧に出す（売買したもの・見送りは常に出す）
+        signals = [s for s in self.store.recent_signals(self.mode, 300)
+                   if s["action"] != "通知のみ" or self._wants(s["strategy_id"])][:50]
         for s in signals:
             s["strategy"] = name(s.pop("strategy_id"))
             s["name"] = self.names.get(s["symbol"])
