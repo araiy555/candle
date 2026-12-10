@@ -33,20 +33,29 @@ function entryInfoHtml(x){
   let html=`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:8px;margin-top:6px">${out.join('')}</div>`;
   if(x.company)html+=companyHtml(x.company,'会社のデータ（買った時）');
   return html}
-/* 会社のデータ（PER・PBR・配当・時価総額と、最近の適時開示） */
+/* 会社のデータ（S3：PER・PBR・配当・時価総額・信用倍率・決算の予定と、最近の適時開示） */
 function companyHtml(c,title){
   if(!c)return '';
   const E=s=>String(s==null?'':s).replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
   const N=(v,d=0)=>v==null||isNaN(v)?'—':Number(v).toLocaleString('ja-JP',{minimumFractionDigits:d,maximumFractionDigits:d});
   const cap=v=>v==null?'—':v>=1e12?N(v/1e12,2)+'兆円':N(v/1e8,0)+'億円';
+  const big=v=>v==null?'—':Math.abs(v)>=1e12?N(v/1e12,2)+'兆円':N(v/1e8,0)+'億円';
   const VC={'有望':'pos','見送り':'neg'};
-  let h=`<div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-top:8px"><div style="font-weight:700;margin-bottom:4px">${E(title)}${c.industry?`　<span class="mut" style="font-weight:400">${E(c.industry)}</span>`:''}</div>`;
-  h+=`<div style="display:flex;flex-wrap:wrap;gap:4px 22px;font-size:13px"><span><span class="mut">PER（会社予想）</span> <b>${c.per==null?'—':N(c.per,1)+'倍'}</b></span><span><span class="mut">PBR</span> <b>${c.pbr==null?'—':N(c.pbr,2)+'倍'}</b></span>`+
-     `<span><span class="mut">配当利回り</span> <b>${c.div_yield==null?'—':N(c.div_yield,2)+'%'}</b></span><span><span class="mut">EPS</span> ${N(c.eps,1)}</span><span><span class="mut">BPS</span> ${N(c.bps,0)}</span><span><span class="mut">時価総額</span> <b>${cap(c.cap)}</b></span></div>`;
+  const it=(k,v)=>`<span><span class="mut">${k}</span> ${v}</span>`;
+  let h=`<div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-top:8px"><div style="font-weight:700;margin-bottom:4px">${E(title)}　<span style="font-weight:400">${E(c.name||'')}</span> <span class="mut" style="font-weight:400">${E(c.sector||'')}${c.section?'・'+E(c.section):''}${c.price?`　株価 ${N(c.price,1)} で計算`:''}</span></div>`;
+  if(c.missing){return h+`<div class="mut">${E(c.missing)}</div></div>`}
+  h+='<div style="display:flex;flex-wrap:wrap;gap:4px 22px;font-size:13px">'+[
+    it('PER（予想）',`<b>${c.per==null?'—':N(c.per,1)+'倍'}</b>`),it('PBR',`<b>${c.pbr==null?'—':N(c.pbr,2)+'倍'}</b>${c.pbr_note?`<span class="mut">（${E(c.pbr_note)}）</span>`:''}`),
+    it('配当利回り（予想）',`<b>${c.div_yield==null?'—':N(c.div_yield,2)+'%'}</b>`),it('時価総額',`<b>${cap(c.cap)}</b>`),
+    it('今期の予想純利益',`${big(c.profit_forecast)}${c.profit_growth!=null?`（前期比 <span class="${c.profit_growth>0?'pos':'neg'}">${c.profit_growth>0?'+':''}${N(c.profit_growth,1)}%</span>）`:''}`),
+    it('予想EPS',`${N(c.eps_forecast,2)}<span class="mut">（${E(c.earnings_date||'—')} の決算${c.period?'・'+E(c.period):''}）</span>`),
+    it('信用倍率',c.margin_ratio==null?'—':`${N(c.margin_ratio,2)}倍<span class="mut">（${E(c.margin_date)}）</span>`),
+    it('次の決算',c.next_earnings?`${E(c.next_earnings)}（あと${c.days_to_earnings}日）`:'—'),
+    it('52週の高値・安値',`${N(c.high_52w,0)}・${N(c.low_52w,0)}`)].join('')+'</div>';
+  if(c.tags&&c.tags.length)h+=`<div style="font-size:12px;margin-top:2px"><span class="mut">テーマ</span> ${c.tags.map(E).join('・')}</div>`;
   if(c.error)h+=`<div class="mut" style="font-size:12px">${E(c.error)}</div>`;
-  else if(c.fetched===false&&c.per==null)h+=`<div class="mut" style="font-size:12px">PERなどはまだ取っていません（起動後に監視銘柄の分から順に取ります）</div>`;
   const ds=c.disclosures||[];
-  h+=`<div style="margin-top:6px;font-weight:700;font-size:13px">最近の適時開示 <span class="mut" style="font-weight:400">${ds.length?ds.length+'件（新しい順）':'1か月以内はありません'}</span></div>`;
-  h+=ds.map(d=>`<div style="font-size:12.5px;border-top:1px solid var(--line);padding:3px 0;white-space:normal">${E(d.day.slice(5).replace('-','/'))} ${E(d.time||'')} ${d.url?`<a href="${E(d.url)}" target="_blank" rel="noopener">${E(d.title)}</a>`:E(d.title)}`+
+  h+=`<div style="margin-top:6px;font-weight:700;font-size:13px">それまでの適時開示 <span class="mut" style="font-weight:400">${ds.length?`新しい順${c.recent_disclosures?`。直近1週間に ${c.recent_disclosures}件`:''}`:'ありません'}</span></div>`;
+  h+=ds.map(d=>`<div style="font-size:12.5px;border-top:1px solid var(--line);padding:3px 0;white-space:normal">${E(d.day)} ${E(d.time||'')} ${d.category?`<span class="mut">【${E(d.category)}】</span>`:''}${d.url?`<a href="${E(d.url)}" target="_blank" rel="noopener">${E(d.title)}</a>`:E(d.title)}`+
     (d.verdict?`　<b class="${VC[d.verdict]||''}">AI：${E(d.verdict)}（${E(d.score)}/5）</b> <span class="mut">${E(d.point||'')}${d.per_new!=null?`　予想PER ${N(d.per_now,1)}→${N(d.per_new,1)}倍`:''}</span>`:'')+'</div>').join('');
   return h+'</div>'}

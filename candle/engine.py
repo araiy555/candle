@@ -1119,7 +1119,7 @@ class PaperEngine:
         )
         if self.company_fn is not None:
             try:
-                info["company"] = self.company_fn(sym)
+                info["company"] = self.company_fn(sym, ts, t.entry_price)   # 買った時点で分かっていた値
             except Exception as e:
                 info["company"] = dict(error=str(e)[:120])
         if meta:

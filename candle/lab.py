@@ -229,8 +229,24 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
     p = {k: p[k] for k in ("source", "day", "ndays", "strategy", "top", "minutes", "symbols") if k in p}
     trades, title = _replay(cfg, days, index, p, strategy, minutes, sigs, trace)
     sessions, rows_all = [], []
+    # 買った日の時点の会社のデータ（PER・開示など。S3 から取って、その日までに分かっていた値で計算）
+    comp = None
+    try:
+        from .company import Companies
+        comp = Companies(cfg.data_dir)
+    except Exception:
+        pass
+
+    def with_company(t):
+        info = json.loads(t.entry_info) if t.entry_info else None
+        if comp is not None and info is not None:
+            try:
+                info["company"] = comp.fetch(t.symbol, when=t.entry_time.isoformat(), price=t.entry_price)
+            except Exception as e:
+                info["company"] = dict(error=f"会社のデータを作れませんでした: {e}", disclosures=[])
+        return info
     for n, d in enumerate(shown, 1):
-        rows = [dict(_trade_row(t, names), info=json.loads(t.entry_info) if t.entry_info else None)
+        rows = [dict(_trade_row(t, names), info=with_company(t))
                 for t in sorted(trades, key=lambda t: t.entry_time) if t.entry_time.strftime("%Y-%m-%d") == d]
         rows_all += rows
         bars = {sym: [[b.start.strftime("%H:%M"), b.open, b.high, b.low, b.close, b.volume] for b in v]

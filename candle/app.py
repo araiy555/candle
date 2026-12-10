@@ -130,13 +130,17 @@ class App:
         return float(v) if v else None
 
     def start_companies(self, symbols: list[str]) -> None:
-        """会社のデータ（PER・開示など）を、監視銘柄の分だけ先に取っておく（別スレッド）。"""
+        """会社のデータ（S3。PER・開示など）を、監視銘柄の分だけ先に取っておく（別スレッド）。"""
         if not self.cfg.fetch_history or os.environ.get("CANDLE_NO_HISTORY"):
+            return
+        from .s3data import aws
+        if not aws():
+            log.info("aws コマンドが無いので、会社のデータ（S3）は取りません")
             return
         from .company import Companies
         if self.companies is None:
-            self.companies = Companies(self.cfg.data_dir, cap_fn=self._cap)
-            self.engine.company_fn = self.companies.cached
+            self.companies = Companies(self.cfg.data_dir)
+            self.engine.company_fn = self.companies.at
         self.companies.prefetch(list(symbols))
 
     # --- クラマギ式（通知のみ） ---------------------------------------------------
@@ -354,7 +358,7 @@ class App:
         else:
             engine = PaperEngine(self.store, risk, trade_enabled=mode != "watch", **common)
         engine.on_auto_chart = self.chart_switcher
-        engine.company_fn = self.companies.cached if getattr(self, "companies", None) else None   # 買った時の会社のデータ
+        engine.company_fn = self.companies.at if getattr(self, "companies", None) else None   # 買った時の会社のデータ
         flag = cfg.data_dir / "auto_chart.txt"
         engine.auto_chart = flag.exists() and flag.read_text().strip() == "1"
         if old is not None:   # 受信済みの足や価格は引き継ぐ（切り替えで判定を途切れさせない）

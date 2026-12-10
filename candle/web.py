@@ -574,11 +574,12 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                 if not sym.isalnum():
                     return self._send(b"bad symbol", "text/plain", 400)
                 comp = getattr(app, "companies", None) if app else None
+                px = cur().prices.get(sym) or (cur().quotes.get(sym) or {}).get("CurrentPrice")
                 if comp is not None:
-                    info = comp.fetch(sym)
+                    info = comp.fetch(sym, price=px)
                 elif data_dir:
-                    from .company import disclosures_for
-                    info = dict(symbol=sym, fetched=False, disclosures=disclosures_for(data_dir, sym))
+                    from .company import Companies
+                    info = Companies(data_dir).at(sym, datetime.now(JST), px)
                 else:
                     info = None
                 self._send(json.dumps(dict(info=info), ensure_ascii=False).encode("utf-8"), "application/json")

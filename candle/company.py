@@ -1,87 +1,98 @@
-"""会社のデータ（PER・PBR・配当利回り・時価総額と、その会社の最近の適時開示）。
+"""会社のデータ（PER・PBR・配当利回り・時価総額・信用倍率・決算の予定と、その会社の適時開示）。
 
-- PER などは Yahoo!ファイナンスの銘柄ページから読む（1日1回、監視銘柄の分を先に取っておく）。
-- 時価総額は kabuステーションAPI から（取れなければ Yahoo の値）。
-- 適時開示は、TDnet の当日の一覧を毎回 data/tdnet/{日付}.json に残しておき、そこから銘柄で探す。
-  TDnet は約1か月前まで見られるので、起動時に残っていない日の分を取りに行く。
-  AI（開示AI）で読んだものは、その判定と要約も付ける。
+S3（stocks-production/{コード}/）の会社ごとのファイルを使う。過去の決算・予想・開示が日付つきで入っているので、
+「買った日の時点で分かっていた値」で計算できる（検証の再生でも同じ）。
+- PER（予想）＝ 株価 ÷ その時点で最新の会社予想EPS（earnings.json）
+- PBR（概算）＝ 株価 ÷（純資産 ÷ 株数）。株数は時価総額÷株価から求める（stats.json）
+- 配当利回り（予想）＝ 年間配当の会社予想 ÷ 株価（fiscal.json）
+- 信用倍率 ＝ 信用買い残 ÷ 信用売り残（margin.json。その日以前で最新の週）
+- 適時開示（disclosure.json。数年分）。当日の分は、TDnet から読んだ一覧（data/tdnet/）も足す
+- 開示AIで読んだものは、その判定も付ける
 
-売買の処理を止めないよう、ネットへの問い合わせは別スレッドか管理画面のスレッドだけで行う。
+ファイルは1日1回、data/lab/s3/company/{コード}/ に取ってくる。売買の処理からは手元のファイルしか読まない。
 """
 from __future__ import annotations
 
-import html as _html
 import json
 import logging
-import re
 import threading
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 
 from .bars import JST
 
 log = logging.getLogger(__name__)
 
-YAHOO_URL = "https://finance.yahoo.co.jp/quote/{symbol}.T"
-
-# 「PER（会社予想）」のような見出しの後ろの最初の数字を読む（見出しと数字の間には「(連)」などが入ることがある）
-_FIELDS = (
-    ("per", r"PER\s*[（(]会社予想[）)]"),
-    ("pbr", r"PBR\s*[（(]実績[）)]"),
-    ("div_yield", r"配当利回り\s*[（(]会社予想[）)]"),
-    ("eps", r"EPS\s*[（(]会社予想[）)]"),
-    ("bps", r"BPS\s*[（(]実績[）)]"),
-    ("min_price", r"単元株数"),
-)
+FILES = ("stats", "earnings", "fiscal", "disclosure", "margin", "tags", "calendar")
+PREFIX = "stocks-production"
 
 
-def _num(s: str) -> float | None:
-    try:
-        return float(s.replace(",", ""))
-    except ValueError:
-        return None
+def company_dir(data_dir: Path, symbol: str) -> Path:
+    return Path(data_dir) / "lab" / "s3" / "company" / symbol
 
 
-def page_text(page: str) -> str:
-    """HTMLからタグを除いた文字だけにする（スクリプトとスタイルは除く）。"""
-    page = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", page, flags=re.S | re.I)
-    return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", page)))
+def fetch_s3(data_dir: Path, symbol: str, runner=None) -> Path:
+    """その銘柄のファイルを S3 から取ってくる（1回の aws コマンドでまとめて）。"""
+    d = company_dir(data_dir, symbol)
+    d.mkdir(parents=True, exist_ok=True)
+    if runner is None:
+        from .s3data import BUCKET, _run
+
+        def runner(args):
+            _run(["cp", f"{BUCKET}/{PREFIX}/{symbol}/", str(d), "--recursive", "--exclude", "*",
+                  *sum((["--include", f"{f}.json"] for f in FILES), [])], timeout=120)
+    runner(symbol)
+    return _mark(data_dir, symbol)
 
 
-def parse_yahoo(page: str) -> dict:
-    """Yahoo!ファイナンスの銘柄ページから、PER・PBR・配当利回り・EPS・BPS・時価総額・業種を読む。読めない項目は None。"""
-    text = page_text(page)
-    out: dict = {}
-    for key, label in _FIELDS:
-        m = re.search(label + r"[^0-9\-－]{0,30}?(-|－|[\d,]+(?:\.\d+)?)", text)
-        out[key] = _num(m.group(1)) if m and m.group(1) not in ("-", "－") else None
-    out.pop("min_price", None)
-    m = re.search(r"時価総額[^0-9]{0,20}?([\d,]+)\s*百万円", text)
-    out["cap"] = _num(m.group(1)) * 1e6 if m else None
-    m = re.search(r"業種\s*[:：]?\s*([^\s0-9（(]{2,12})", text)
-    out["industry"] = m.group(1) if m else None
+def _mark(data_dir: Path, symbol: str) -> Path:
+    d = company_dir(data_dir, symbol)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / ".day").write_text(datetime.now(JST).strftime("%Y-%m-%d"), encoding="utf-8")
+    return d
+
+
+def load_files(d: Path) -> dict:
+    out = {}
+    for f in FILES:
+        try:
+            out[f] = json.loads((d / f"{f}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            out[f] = None
     return out
 
 
-def fetch_yahoo(symbol: str, getter=None) -> dict:
-    if getter is None:
-        import requests
-
-        def getter(url):
-            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
-            r.raise_for_status()
-            r.encoding = "utf-8"
-            return r.text
-    return parse_yahoo(getter(YAHOO_URL.format(symbol=symbol)))
+def _rows(v) -> list:
+    if isinstance(v, list):
+        return [x for x in v if isinstance(x, dict)]
+    if isinstance(v, dict):
+        for k in ("rows", "history"):
+            if isinstance(v.get(k), list):
+                return [x for x in v[k] if isinstance(x, dict)]
+    return []
 
 
-# --- 適時開示の一覧を残す・探す ------------------------------------------------------
+def _num(v) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f else None
+
+
+def _latest(rows: list, key: str, day: str) -> list:
+    """day 以前の行を、新しい順に。"""
+    return sorted((r for r in rows if str(r.get(key) or "")[:10] and str(r.get(key))[:10] <= day),
+                  key=lambda r: str(r.get(key)), reverse=True)
+
+
+# --- 適時開示：当日の分は TDnet の一覧から -----------------------------------------
 def archive_dir(data_dir: Path) -> Path:
     return Path(data_dir) / "tdnet"
 
 
 def save_day(data_dir: Path, day: date, items: list[dict]) -> None:
-    """その日の開示の一覧（全部）を残す。"""
+    """その日の開示の一覧（全部）を残す（S3 にまだ入っていない当日の分を見るため）。"""
     d = archive_dir(data_dir)
     try:
         d.mkdir(parents=True, exist_ok=True)
@@ -91,192 +102,206 @@ def save_day(data_dir: Path, day: date, items: list[dict]) -> None:
         log.info("開示の一覧を残せませんでした %s: %s", day, e)
 
 
-def ensure_archive(data_dir: Path, days: int = 31, fetcher=None, today: date | None = None) -> int:
-    """TDnet で見られる過去の日（約1か月）のうち、まだ残していない日の一覧を取りに行く。取った日数を返す。"""
-    from .tdnet import fetch_day
-    fetcher = fetcher or fetch_day
-    today = today or datetime.now(JST).date()
-    n = 0
-    for k in range(1, days + 1):
-        d = today - timedelta(days=k)
-        if d.weekday() >= 5 or (archive_dir(data_dir) / f"{d.isoformat()}.json").exists():
-            continue
-        try:
-            items = fetcher(d)
-        except Exception as e:
-            log.info("過去の開示の一覧を取れませんでした %s: %s", d, e)
-            continue
-        if items:
-            save_day(data_dir, d, items)
-            n += 1
-    return n
+def tdnet_items(data_dir: Path, symbol: str, day: str) -> list[dict]:
+    try:
+        items = json.loads((archive_dir(data_dir) / f"{day}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [it for it in items if it.get("symbol") == symbol]
 
 
-def ai_records(data_dir: Path) -> dict:
-    """開示AIの結果（url → 記録）。"""
+def ai_records(data_dir: Path) -> list[dict]:
     path = Path(data_dir) / "disclosures.jsonl"
-    out = {}
-    if not path.exists():
-        return out
+    out = []
     try:
         for line in path.read_text(encoding="utf-8").splitlines():
             try:
                 r = json.loads(line)
             except ValueError:
                 continue
-            if r.get("url"):
-                out[r["url"]] = r
+            if r.get("verdict"):
+                out.append(r)
     except OSError:
         pass
     return out
 
 
-def disclosures_for(data_dir: Path, symbol: str, before: str | None = None, days: int = 90, limit: int = 10) -> list[dict]:
-    """その銘柄の最近の開示（新しい順）。before（ISO日時）より後のものは除く。AIの判定があれば付ける。"""
-    d = archive_dir(data_dir)
-    if not d.exists():
-        return []
-    files = sorted(d.glob("*.json"), reverse=True)[:days]
-    ai = None
-    out = []
-    for f in files:
-        day = f.stem
-        if before and day > before[:10]:
-            continue
-        try:
-            items = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        for it in items:
-            if it.get("symbol") != symbol:
-                continue
-            if before and f"{day}T{it.get('time') or '00:00'}" > before[:16]:
-                continue
-            if ai is None:
-                ai = ai_records(data_dir)
-            rec = dict(day=day, time=it.get("time"), title=it.get("title"), url=it.get("url"))
-            r = ai.get(it.get("url") or "")
-            if r and r.get("verdict"):
-                rec.update({k: r.get(k) for k in ("verdict", "score", "point", "summary", "per_now", "per_new")})
-            out.append(rec)
-        if len(out) >= limit:
-            break
-    out.sort(key=lambda r: (r["day"], r.get("time") or ""), reverse=True)
-    return out[:limit]
+def company_at(files: dict, when: str, price: float | None, symbol: str = "", today_items: list | None = None,
+               ai: list | None = None) -> dict:
+    """when（ISO日時）の時点で分かっていた会社のデータ。price はそのときの株価。"""
+    day, hm = when[:10], when[11:16]
+    st = files.get("stats") or {}
+    out: dict = dict(symbol=symbol, at=when, price=price, name=st.get("company_name"), sector=st.get("sector_33"),
+                     section=st.get("market_section"), data_date=str(st.get("latest_date") or "")[:10] or None)
+    close, cap = _num(st.get("latest_close")), _num(st.get("latest_market_cap"))
+    shares = cap / close if cap and close else None
+    if shares and price:
+        out["cap"] = shares * price
+    out["high_52w"], out["low_52w"] = _num(st.get("week_52_high")), _num(st.get("week_52_low"))
+    out["volatility"], out["beta"] = _num(st.get("volatility")), _num(st.get("beta"))
+    # 決算・予想（その日までに発表されたもの）
+    er = _latest(_rows(files.get("earnings")), "disclosed_date", day)
+    if er:
+        r = er[0]
+        eps = _num(r.get("forecast_earnings_per_share"))
+        if eps is None:
+            eps = _num(r.get("next_forecast_earnings_per_share"))
+        out.update(earnings_date=str(r.get("disclosed_date"))[:10], period=r.get("type_of_current_period"),
+                   eps_forecast=eps, profit_forecast=_num(r.get("forecast_profit")) or _num(r.get("next_forecast_profit")),
+                   sales_forecast=_num(r.get("forecast_net_sales")) or _num(r.get("next_forecast_net_sales")),
+                   op_forecast=_num(r.get("forecast_operating_profit")) or _num(r.get("next_forecast_operating_profit")))
+        if eps and eps > 0 and price:
+            out["per"] = price / eps
+        bps = _num(r.get("book_value_per_share"))
+        eq = _num(r.get("equity"))
+        if bps is None and eq and shares:
+            bps = eq / shares
+            out["pbr_note"] = "概算"
+        if bps and bps > 0 and price:
+            out["pbr"], out["bps"] = price / bps, bps
+        # 前の期（通期）の純利益と比べた、今期予想の伸び
+        fy_end = str(r.get("current_fiscal_year_end_date") or "")[:10]
+        if fy_end and out.get("profit_forecast") is not None:
+            prev_end = f"{int(fy_end[:4]) - 1}{fy_end[4:]}"
+            prev = [x for x in er if x.get("type_of_current_period") == "FY"
+                    and str(x.get("current_period_end_date") or "")[:10] == prev_end]
+            pp = _num(prev[0].get("profit")) if prev else None
+            if pp and pp > 0:
+                out["profit_growth"] = (out["profit_forecast"] / pp - 1) * 100
+    # 配当（その日までの会社予想）
+    fr = _latest(_rows(files.get("fiscal")), "disclosed_date", day)
+    if fr:
+        dps = _num(fr[0].get("forecast_dividend_per_share_annual")) or _num(fr[0].get("result_dividend_per_share_annual"))
+        if dps and price:
+            out["dps"], out["div_yield"] = dps, dps / price * 100
+    # 信用残（その日以前で最新）
+    mr = _latest(_rows(files.get("margin")), "date", day)
+    if mr:
+        lg, sh = _num(mr[0].get("long_margin_trade_volume")), _num(mr[0].get("short_margin_trade_volume"))
+        out.update(margin_date=str(mr[0].get("date"))[:10], margin_long=lg, margin_short=sh,
+                   margin_ratio=lg / sh if lg is not None and sh else None)
+    # 次の決算発表（その日より後の予定）
+    cal = files.get("calendar") or {}
+    nxt = sorted(str(r.get("date"))[:10] for r in _rows(cal) if str(r.get("date") or "")[:10] >= day)
+    if isinstance(cal, dict) and isinstance(cal.get("next"), dict) and str(cal["next"].get("date") or "")[:10] >= day:
+        nxt.append(str(cal["next"]["date"])[:10])
+    if nxt:
+        out["next_earnings"] = min(nxt)
+        out["days_to_earnings"] = (date.fromisoformat(min(nxt)) - date.fromisoformat(day)).days
+    out["tags"] = [t.get("tag_name") for t in _rows(files.get("tags")) if t.get("tag_name")]
+    # 適時開示（その日までの新しいもの10件。当日の分は時刻も見る）
+    ds = [dict(day=str(r.get("disclosure_date"))[:10], time=None, title=r.get("title") or "", category=r.get("category"),
+               importance=_num(r.get("importance_score")), url=r.get("pdf_url"))
+          for r in _latest(_rows(files.get("disclosure")), "disclosure_date", day)[:15]]
+    for it in today_items or []:
+        if (it.get("time") or "") <= hm and not any(d["day"] == day and d["title"][:15] == (it.get("title") or "")[:15]
+                                                    for d in ds):
+            ds.append(dict(day=day, time=it.get("time"), title=it.get("title") or "", url=it.get("url"), category=None,
+                           importance=None))
+    ds = [d for d in ds if not (d["day"] == day and d.get("time") and d["time"] > hm)]
+    ds.sort(key=lambda d: (d["day"], d.get("time") or ""), reverse=True)
+    for d in ds:
+        for r in ai or []:
+            if r.get("symbol") == symbol and r.get("day") == d["day"] and (r.get("title") or "")[:15] == d["title"][:15]:
+                d.update({k: r.get(k) for k in ("verdict", "score", "point", "per_now", "per_new")})
+    out["disclosures"] = ds[:10]
+    out["recent_disclosures"] = sum(1 for d in ds if (date.fromisoformat(day) - date.fromisoformat(d["day"])).days <= 7)
+    return out
 
 
 class Companies:
-    """会社のデータを1日1回取って、手元に残す。売買の処理からは cached() だけを呼ぶ（ネットに行かない）。"""
+    """会社のデータ。売買の処理からは at()（手元のファイルだけ）を呼ぶ。取ってくるのは fetch / prefetch。"""
 
-    def __init__(self, data_dir: Path, cap_fn=None, yahoo=None):
+    def __init__(self, data_dir: Path, fetcher=None):
         self.data_dir = Path(data_dir)
-        self.cap_fn = cap_fn
-        self.yahoo = yahoo or fetch_yahoo
-        self._lock = threading.Lock()
-        self._day = None
-        self._cache: dict[str, dict] = {}
+        self.fetcher = fetcher or (lambda s: fetch_s3(self.data_dir, s))
+        if fetcher is not None:            # 取り方を差し替えたときも、取った日を残す
+            self.fetcher = lambda s: (fetcher(s), _mark(self.data_dir, s))
         self._thread = None
+        self._lock = threading.Lock()
+        self._ai: tuple | None = None
 
-    def _path(self, day: str) -> Path:
-        return self.data_dir / "company" / f"{day}.json"
-
-    def _load(self) -> None:
-        day = datetime.now(JST).strftime("%Y-%m-%d")
-        if self._day == day:
-            return
-        self._day, self._cache = day, {}
+    def _ai_list(self) -> list:
+        p = self.data_dir / "disclosures.jsonl"
         try:
-            self._cache = json.loads(self._path(day).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pass
-
-    def _save(self) -> None:
-        p = self._path(self._day)
-        try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(json.dumps(self._cache, ensure_ascii=False), encoding="utf-8")
+            m = p.stat().st_mtime
         except OSError:
-            pass
+            return []
+        if self._ai is None or self._ai[0] != m:
+            self._ai = (m, ai_records(self.data_dir))
+        return self._ai[1]
 
-    def cached(self, symbol: str) -> dict | None:
-        """手元にある分だけ（ネットに行かない）。開示は手元の一覧から探す。"""
-        with self._lock:
-            self._load()
-            base = self._cache.get(symbol)
-        out = dict(base or {}, symbol=symbol, fetched=bool(base))
-        out["disclosures"] = disclosures_for(self.data_dir, symbol, before=datetime.now(JST).isoformat())
+    def at(self, symbol: str, when: datetime | str, price: float | None) -> dict:
+        """手元のファイルから、when の時点の会社のデータ（ネットに行かない）。"""
+        w = when if isinstance(when, str) else when.astimezone(JST).isoformat()
+        d = company_dir(self.data_dir, symbol)
+        if not (d / ".day").exists():
+            return dict(symbol=symbol, at=w, missing="会社のデータをまだ取っていません（起動後に監視銘柄の分から順に取ります）",
+                        disclosures=[])
+        return company_at(load_files(d), w, price, symbol, tdnet_items(self.data_dir, symbol, w[:10]), self._ai_list())
+
+    def fresh(self, symbol: str) -> bool:
+        try:
+            return (company_dir(self.data_dir, symbol) / ".day").read_text(encoding="utf-8") == \
+                datetime.now(JST).strftime("%Y-%m-%d")
+        except OSError:
+            return False
+
+    def fetch(self, symbol: str, when=None, price=None) -> dict:
+        """その日の分が無ければ S3 から取ってきて、when の時点のデータを返す。"""
+        err = None
+        if not self.fresh(symbol):
+            try:
+                with self._lock:
+                    self.fetcher(symbol)
+            except Exception as e:
+                err = f"S3から取れませんでした: {str(e)[:150]}"
+        out = self.at(symbol, when or datetime.now(JST), price)
+        if err:
+            out["error"] = err
         return out
 
-    def fetch(self, symbol: str) -> dict:
-        """その日の分が無ければ取りに行く（管理画面・別スレッドから）。"""
-        with self._lock:
-            self._load()
-            have = symbol in self._cache
-        if not have:
-            rec: dict = dict(at=datetime.now(JST).strftime("%H:%M"))
-            try:
-                rec.update(self.yahoo(symbol))
-            except Exception as e:
-                rec["error"] = f"Yahoo!ファイナンスから読めませんでした: {str(e)[:120]}"
-            try:
-                cap = self.cap_fn(symbol) if self.cap_fn else None
-                if cap:
-                    rec["cap"], rec["cap_from"] = cap, "kabu"
-            except Exception:
-                pass
-            with self._lock:
-                self._load()
-                self._cache[symbol] = rec
-                self._save()
-        return self.cached(symbol)
-
-    def prefetch(self, symbols: list[str], pause: float = 1.0) -> None:
-        """監視銘柄の分を、別スレッドで先に取っておく。過去1か月の開示の一覧も残す。"""
+    def prefetch(self, symbols: list[str]) -> None:
+        """監視銘柄の分を、別スレッドで取っておく。"""
         if self._thread is not None and self._thread.is_alive():
             return
-        import time
 
         def work():
-            try:
-                n = ensure_archive(self.data_dir)
-                if n:
-                    log.info("過去の適時開示の一覧を %d 日分取りました", n)
-            except Exception as e:
-                log.info("過去の適時開示の一覧を取れませんでした: %s", e)
+            n = 0
             for s in symbols:
+                if self.fresh(s):
+                    continue
                 try:
-                    self.fetch(s)
+                    with self._lock:
+                        self.fetcher(s)
+                    n += 1
                 except Exception as e:
                     log.info("会社のデータを取れませんでした %s: %s", s, e)
-                time.sleep(pause)
+            if n:
+                log.info("会社のデータ（PER・開示など）を %d 銘柄分取りました", n)
         self._thread = threading.Thread(target=work, daemon=True)
         self._thread.start()
 
 
 def run_check(data_dir: Path, symbol: str, out=print) -> int:
     """会社のデータが取れるかを確かめる（python -m candle company 7203）。"""
+    c = Companies(data_dir)
     try:
-        y = fetch_yahoo(symbol)
+        fetch_s3(Path(data_dir), symbol)
     except Exception as e:
-        out(f"Yahoo!ファイナンスから読めませんでした: {e}")
-        y = {}
-    labels = dict(per="PER（会社予想）", pbr="PBR（実績）", div_yield="配当利回り（%）", eps="EPS（会社予想）",
-                  bps="BPS（実績）", cap="時価総額（円）", industry="業種")
-    for k, v in labels.items():
-        out(f"  {v}: {y.get(k) if y.get(k) is not None else '読めませんでした'}")
-    n = ensure_archive(data_dir, days=31)
-    out(f"過去の開示の一覧: 新しく {n} 日分を取りました")
-    ds = disclosures_for(data_dir, symbol)
-    out(f"{symbol} の最近の開示: {len(ds)}件")
-    for d in ds:
-        out(f"  {d['day']} {d.get('time') or ''} {d['title']}" + (f"【AI {d['verdict']}】" if d.get("verdict") else ""))
-    if not any(y.get(k) is not None for k in ("per", "pbr")):
-        try:
-            import requests
-            t = page_text(requests.get(YAHOO_URL.format(symbol=symbol), headers={"User-Agent": "Mozilla/5.0"},
-                                       timeout=15).text)
-            i = t.find("PER")
-            out("（読み取りの調整用）PER の周り: " + (t[max(0, i - 80):i + 200] if i >= 0 else "PER の文字が見つかりません"))
-        except Exception as e:
-            out(f"（読み取りの調整用）ページを取れませんでした: {e}")
+        out(f"S3から取れませんでした: {e}")
+        return 1
+    files = load_files(company_dir(data_dir, symbol))
+    out("取れたファイル: " + "、".join(f"{k}{'' if v is not None else '（無し）'}" for k, v in files.items()))
+    st = files.get("stats") or {}
+    x = c.at(symbol, datetime.now(JST), _num(st.get("latest_close")))
+    f = lambda v, d=1: "—" if v is None else f"{v:,.{d}f}"
+    out(f"{x.get('name')}（{x.get('sector')}）　株価 {f(x.get('price'))}（{x.get('data_date')} の終値）")
+    out(f"  PER（予想） {f(x.get('per'))}倍　PBR {f(x.get('pbr'), 2)}倍{x.get('pbr_note') or ''}　"
+        f"配当利回り {f(x.get('div_yield'), 2)}%　時価総額 {f((x.get('cap') or 0) / 1e8, 0)}億円")
+    out(f"  予想EPS {f(x.get('eps_forecast'), 2)}（{x.get('earnings_date')} 発表）　純利益の伸び（予想） {f(x.get('profit_growth'))}%")
+    out(f"  信用倍率 {f(x.get('margin_ratio'), 2)}倍（{x.get('margin_date')}）　次の決算 {x.get('next_earnings') or '—'}")
+    out(f"  最近の開示 {len(x['disclosures'])}件")
+    for d in x["disclosures"][:5]:
+        out(f"    {d['day']} {d['title']}" + (f"【{d['category']}】" if d.get("category") else ""))
     return 0
