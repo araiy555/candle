@@ -169,40 +169,76 @@ def _replay(cfg, days: dict, index: dict, p: dict, strategy: str, minutes: int):
     return trades, f"毛抜き底（{minutes}分足）"
 
 
-def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
-    """シミュレーション用：1日分を再現して、その日の足（全銘柄）と売買をまとめて返す。画面で1本ずつ流して見せる。
+def dip_zones(bars, p=None) -> list:
+    """押し目買い（割安ゾーン）の手法が、各1分足の確定時に見ている上昇の範囲。変わったときだけ記録する。
 
-    1時間足の向きを見るため、前の5営業日分も一緒に流す（結果はその日の分だけ返す）。
+    手法（discount.detect）と同じく、当日の直近330本のうち最後の足を除いた分で上昇を探す。
+    戻り値: [[時刻, 上昇の起点の時刻, 安値, 高値] または [時刻, None, None, None]（上昇なし）]
+    """
+    from .discount import DipParams
+    from .fvg import FvgParams, find_leg
+    p = p or DipParams()
+    fp = FvgParams(leg_lookback=400, min_leg=p.min_leg)
+    out, last = [], None
+    for k in range(len(bars)):
+        w = bars[max(0, k + 1 - 330):k + 1]
+        leg = find_leg(w[:-1], fp) if len(w) >= 10 else None
+        if leg is None:
+            cur = (None, None, None)
+        else:
+            il, ih = leg
+            cur = (w[il].start.strftime("%H:%M"), min(b.low for b in w[il:ih + 1]), w[ih].high)
+        if cur != last:
+            out.append([bars[k].start.strftime("%H:%M"), *cur])
+            last = cur
+    return out
+
+
+def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
+    """シミュレーション用：指定した日（日数を選べば、その日までの数日分）を再現して、日ごとの足（全銘柄）と売買を返す。
+
+    画面で1本ずつ流して見せる。1時間足の向きを見るため、前の5営業日分も一緒に流す（結果は選んだ日の分だけ返す）。
     """
     from . import dipcheck
 
     strategy = "dip" if p.get("strategy", "dip") == "dip" else "tweezer"
     minutes = 1 if strategy == "dip" else int(p.get("minutes", 5))
     day = (p.get("day") or "9999-99-99")[:10]
+    ndays = max(1, min(10, int(p.get("ndays", 1) or 1)))
     if p.get("source") == "s3":
-        days, index, names = _load_s3_minutes(cfg, dict(p, to=day, max_days=6, **{"from": ""}), minutes, progress)
+        days, index, names = _load_s3_minutes(cfg, dict(p, to=day, max_days=ndays + 5, **{"from": ""}), minutes, progress)
     else:
         progress("足を読み込んでいます")
         days, names = dipcheck._load(cfg.db_path, minutes, None, None)
         index = dict(fut={d: bars for (sym, d), bars in days.items() if sym == dipcheck.INDEX}, topix={})
         want = {s for s in p.get("symbols", []) if s.isalnum()}
-        keep = sorted({d for _, d in days if d <= day})[-6:]
+        keep = sorted({d for _, d in days if d <= day})[-(ndays + 5):]
         days = {k: v for k, v in days.items() if k[1] in keep and k[0] != dipcheck.INDEX and (not want or k[0] in want)}
     dates = sorted({d for _, d in days})
     if not dates:
         return dict(title="シミュレーション", error="その日の足がありません", summary=dict(n=0))
-    day = dates[-1]
-    progress(f"{day} の売買を再現しています（{len({s for s, d in days if d == day})}銘柄）")
+    shown = dates[-ndays:]
+    progress(f"{shown[0]}〜{shown[-1]} の売買を再現しています（{len({s for s, d in days if d in shown})}銘柄）")
     trades, title = _replay(cfg, days, index, p, strategy, minutes)
-    rows = [_trade_row(t, names) for t in sorted(trades, key=lambda t: t.entry_time)
-            if t.entry_time.strftime("%Y-%m-%d") == day]
-    bars = {sym: [[b.start.strftime("%H:%M"), b.open, b.high, b.low, b.close, b.volume] for b in v]
-            for (sym, d), v in days.items() if d == day}
-    s = _stats([r["pnl"] for r in rows])
-    s.update(day=day, symbols=len(bars))
-    return dict(title=f"シミュレーション {day} {title}", summary=s, day=day, minutes=minutes, trades=rows, bars=bars,
-                names={k: names.get(k, "") for k in bars},
-                index=[[b.start.strftime("%H:%M"), b.close] for b in index["fut"].get(day, [])])
+    sessions, rows_all = [], []
+    for n, d in enumerate(shown, 1):
+        rows = [_trade_row(t, names) for t in sorted(trades, key=lambda t: t.entry_time)
+                if t.entry_time.strftime("%Y-%m-%d") == d]
+        rows_all += rows
+        bars = {sym: [[b.start.strftime("%H:%M"), b.open, b.high, b.low, b.close, b.volume] for b in v]
+                for (sym, dd), v in days.items() if dd == d}
+        zones = {}
+        if strategy == "dip":
+            progress(f"割高・割安ゾーンを計算しています {d}（{n}/{len(shown)}日）")
+            zones = {sym: dip_zones(v) for (sym, dd), v in days.items() if dd == d}
+        sessions.append(dict(day=d, trades=rows, bars=bars, zones=zones, summary=_stats([r["pnl"] for r in rows]),
+                             index=[[b.start.strftime("%H:%M"), b.close] for b in index["fut"].get(d, [])]))
+    s = _stats([r["pnl"] for r in rows_all])
+    syms = {sym for x in sessions for sym in x["bars"]}
+    s.update(day=shown[-1], days=len(shown), symbols=len(syms))
+    span = shown[0] if len(shown) == 1 else f"{shown[0]}〜{shown[-1]}（{len(shown)}日）"
+    return dict(title=f"シミュレーション {span} {title}", summary=s, day=shown[-1], minutes=minutes, strategy=strategy,
+                sessions=sessions, names={k: names.get(k, "") for k in syms})
 
 
 def run_day(cfg, p: dict, progress=lambda m: None) -> dict:

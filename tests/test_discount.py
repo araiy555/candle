@@ -362,3 +362,16 @@ def test_runner_keeps_the_trade_past_the_target_and_trails_by_percent():
     e.on_price("5803", 1074, t0 + timedelta(minutes=3))                     # 高値から0.5%超下げた
     (done,) = e.store.load_trades("paper")
     assert (done.exit_reason, done.exit_price) == ("トレーリング", 1074)
+
+
+def test_sim_zones_match_what_the_rule_sees():
+    """シミュレーションの割高・割安ゾーンは、手法が買うと判定した時点の上昇（安値・高値）と同じ。"""
+    from candle.lab import dip_zones
+    day = bars(UP + DOWN + BOUNCE + CONFIRM + AFTER)
+    zones = dip_zones(day, discount.DipParams())
+    hits = [(k, discount.detect(day[:k + 1], discount.DipParams())) for k in range(len(day))]
+    k, sig = next((k, s) for k, s in hits if s)
+    t = day[k].start.strftime("%H:%M")
+    z = [q for q in zones if q[0] <= t][-1]
+    assert (z[2], z[3]) == (sig.metrics["leg_low"], sig.metrics["leg_high"])
+    assert zones[0][1] is None                     # 足が少ないうちは上昇なし

@@ -25,7 +25,8 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div id="tab-sim">
 <section><h2>シミュレーション（その日のチャートを流して、手法がどう売買するかを見る）</h2><div class="form">
 <div><label>データ</label><select id="simSource"><option value="s3">S3（売買代金の上位）</option><option value="local">手元（candleが受信した分）</option></select></div>
-<div><label>日付（空なら一番新しい日）</label><input type="date" id="simDay"></div>
+<div><label>日付（空なら一番新しい日。数日ならこの日が最後）</label><input type="date" id="simDay"></div>
+<div><label>日数（この日までの営業日）</label><select id="simNdays"><option value="1">1日</option><option value="3">3日</option><option value="5">5日</option><option value="10">10日</option></select></div>
 <div><label>手法</label><select id="simStrategy"><option value="dip">押し目買い（割安ゾーン）</option><option value="tweezer">毛抜き底（5分足）</option></select></div>
 <div><label>銘柄数（売買代金の上位）</label><input type="number" id="simTop" value="50" min="5" max="100"></div>
 <button class="main" id="simLoad">読み込む</button><span id="simStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前に読み込んだ日 <select id="simPast"></select></label></div>
@@ -34,6 +35,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <button class="main" id="play">▶ 開始</button><button id="reset">最初から</button>
 <label class="mut">速さ <select id="speed"><option value="10">10倍（1分足が6秒ごと）</option><option value="60" selected>60倍（1秒ごと）</option><option value="300">300倍</option><option value="1200">1200倍</option></select></label>
 <label class="chk"><input type="checkbox" id="follow" checked> 買ったら、その銘柄のチャートに切り替える</label>
+<label class="chk"><input type="checkbox" id="simZone" checked> 割高・割安ゾーン</label><span id="simDays"></span>
 <span style="flex:1"></span><b id="clock" style="font-size:22px"></b></div>
 <div class="kpis" style="margin-top:8px" id="simKpis"></div></section>
 <div id="simMain" hidden style="display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:12px">
@@ -216,30 +218,42 @@ $('bFeat').onchange=drawBFeat;function drawBFeat(){$('bTable').innerHTML='<tr><t
 let sim=null,simT=null,simIdx=0,simSel=null;
 $('simPast').onchange=e=>show('sim',e.target.value);
 $('simLoad').onclick=()=>{const v=id=>$(id)?$(id).value:'',c=id=>$(id)?$(id).checked:true;
-run('sim',{source:v('simSource'),day:v('simDay'),strategy:v('simStrategy'),top:+v('simTop'),minutes:5,last_entry:v('last_entry'),htf_up:c('htf_up'),market:c('market'),
+run('sim',{source:v('simSource'),day:v('simDay'),ndays:+v('simNdays'),strategy:v('simStrategy'),top:+v('simTop'),minutes:5,last_entry:v('last_entry'),htf_up:c('htf_up'),market:c('market'),
 lunch_exit:c('lunch_exit'),no_retry:c('no_retry'),stop_buffer_pct:+v('stop_buffer_pct'),min_rr:+v('min_rr'),be_at:+v('be_at'),runner_pct:+v('runner_pct'),htf_down_skip:c('htf_down_skip')},$('simStatus'))};
-function showSim(r){stopSim();if(r.error){$('simStatus').textContent=r.error;return}sim=r;
-const t=new Set();Object.values(r.bars).forEach(b=>b.forEach(x=>t.add(x[0])));sim.times=[...t].sort();
-sim.byTime={};Object.entries(r.bars).forEach(([s,b])=>{sim.byTime[s]={};b.forEach((x,i)=>sim.byTime[s][x[0]]=i)});
-const traded=new Set(r.trades.map(x=>x.symbol));sim.syms=Object.keys(r.bars).sort((a,b)=>(traded.has(b)-traded.has(a)));sim.traded=traded;
-simSel=r.trades.length?r.trades[0].symbol:sim.syms[0];simIdx=0;$('player').hidden=false;$('simMain').hidden=false;
-$('simStatus').textContent=`${r.day}・${Object.keys(r.bars).length}銘柄を読み込みました。「▶ 開始」で流します`;$('simLog').innerHTML='';renderSim()}
+let simAll=null,simK=0,simPrev=0;
+function showSim(r){stopSim();if(r.error){$('simStatus').textContent=r.error;return}
+simAll=r;if(!r.sessions)r.sessions=[{day:r.day,bars:r.bars,trades:r.trades,index:r.index,zones:{}}];   // 前の形式の結果
+$('player').hidden=false;$('simMain').hidden=false;$('simLog').innerHTML='';simDay(0);
+const ss=r.sessions;
+$('simStatus').textContent=(ss.length>1?`${ss[0].day}〜${ss[ss.length-1].day}（${ss.length}日）`:r.day)+`・${Object.keys(ss[ss.length-1].bars).length}銘柄を読み込みました。「▶ 開始」で流します`+(ss.length>1?'（日の終わりで次の日へ続けます）':'')}
+function simDay(k){const r=simAll,x=r.sessions[k];simK=k;simPrev=r.sessions.slice(0,k).reduce((a,y)=>a+y.trades.reduce((b,z)=>b+z.pnl,0),0);
+sim={...x,names:r.names,minutes:r.minutes,zones:x.zones||{}};
+const t=new Set();Object.values(sim.bars).forEach(b=>b.forEach(y=>t.add(y[0])));sim.times=[...t].sort();
+sim.byTime={};Object.entries(sim.bars).forEach(([s,b])=>{sim.byTime[s]={};b.forEach((y,i)=>sim.byTime[s][y[0]]=i)});
+const traded=new Set(sim.trades.map(y=>y.symbol));sim.syms=Object.keys(sim.bars).sort((a,b)=>(traded.has(b)-traded.has(a)));sim.traded=traded;
+simSel=sim.trades.length?sim.trades[0].symbol:(sim.bars[simSel]?simSel:sim.syms[0]);simIdx=0;
+$('simDays').innerHTML=r.sessions.length>1?r.sessions.map((y,i)=>{const p=y.trades.reduce((a,z)=>a+z.pnl,0);return `<button data-simday="${i}" style="padding:2px 8px;${i===k?'border-color:var(--acc);color:var(--acc);font-weight:700':''}" title="${y.trades.length}回 ${yen(p)}">${y.day.slice(5).replace('-','/')}${y.trades.length?'★':''}</button>`}).join(' '):'';
+renderSim()}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-simday]');if(!b)return;const run=!!simT;stopSim();simDay(+b.dataset.simday);logSim(`<b>${sim.day} を表示</b>`);if(run)$('play').click()});
+$('simZone').onchange=()=>{if(sim)renderSim()};
 function stopSim(){clearInterval(simT);simT=null;$('play').textContent='▶ 開始'}
-$('play').onclick=()=>{if(!sim)return;if(simT){stopSim();return}if(simIdx>=sim.times.length-1){simIdx=0;$('simLog').innerHTML=''}
+$('play').onclick=()=>{if(!sim)return;if(simT){stopSim();return}if(simIdx>=sim.times.length-1){if(simK>=simAll.sessions.length-1){$('simLog').innerHTML='';simDay(0)}else simDay(simK+1)}
 $('play').textContent='❚❚ 一時停止';simT=setInterval(stepSim,60000/+$('speed').value)};
 $('speed').onchange=()=>{if(simT){stopSim();$('play').click()}};
-$('reset').onclick=()=>{stopSim();simIdx=0;$('simLog').innerHTML='';renderSim()};
-function stepSim(){if(simIdx>=sim.times.length-1){stopSim();logSim(`<b>${sim.day} 大引け。合計 ${yen(realized(sim.times[simIdx]))}</b>`);return}
+$('reset').onclick=()=>{stopSim();$('simLog').innerHTML='';simDay(0)};
+function stepSim(){if(simIdx>=sim.times.length-1){const dp=realized(sim.times[simIdx])-simPrev;
+  if(simK<simAll.sessions.length-1){logSim(`<b>${sim.day} 大引け。この日 ${yen(dp)}　ここまでの合計 ${yen(simPrev+dp)}</b>`);simDay(simK+1);return}
+  stopSim();logSim(`<b>${sim.day} 大引け。${simAll.sessions.length>1?'この日 '+yen(dp)+'　'+simAll.sessions.length+'日の合計 ':'合計 '}${yen(simPrev+dp)}</b>`);return}
 simIdx++;const t=sim.times[simIdx];
 sim.trades.forEach(x=>{if(x.entry_time===t){logSim(`${t} <b>買い</b> ${esc(x.symbol)} ${esc(x.name)} ${x.entry.toLocaleString()}（損切り ${x.stop.toLocaleString()}）`);if($('follow').checked)simSel=x.symbol}
 if(x.exit_time===t)logSim(`${t} <b>売り</b> ${esc(x.symbol)} ${x.exit.toLocaleString()} ${esc(x.reason)} <span class="${cls(x.pnl)}">${yen(x.pnl)}</span>`)});renderSim()}
 function logSim(h){const d=document.createElement('div');d.innerHTML=h;d.style.borderBottom='1px solid var(--line)';$('simLog').prepend(d)}
-function realized(t){return sim.trades.filter(x=>x.exit_time<=t).reduce((a,x)=>a+x.pnl,0)}
+function realized(t){return simPrev+sim.trades.filter(x=>x.exit_time<=t).reduce((a,x)=>a+x.pnl,0)}
 function lastPrice(s,t){const b=sim.bars[s];let i=-1;for(let k=0;k<b.length&&b[k][0]<=t;k++)i=k;return i<0?null:b[i][4]}
-function renderSim(){const t=sim.times[simIdx];$('clock').textContent=t;
+function renderSim(){const t=sim.times[simIdx];$('clock').textContent=(simAll.sessions.length>1?sim.day.slice(5).replace('-','/')+' ':'')+t;
 const open=sim.trades.filter(x=>x.entry_time<=t&&x.exit_time>t);const un=open.reduce((a,x)=>{const p=lastPrice(x.symbol,t);return a+(p==null?0:(p-x.entry)*x.qty)},0);
-const done=sim.trades.filter(x=>x.exit_time<=t);const rz=realized(t);
-$('simKpis').innerHTML=[['確定した損益',`<span class="${cls(rz)}">${yen(rz)}</span>`],['持っている分の含み損益',`<span class="${cls(un)}">${yen(un)}</span>`],['売買',`${done.length}回（勝ち ${done.filter(x=>x.pnl>0).length}）`],['保有中',open.length+'銘柄']].map(([a,b])=>`<div><span>${a}</span><b>${b}</b></div>`).join('');
+const done=sim.trades.filter(x=>x.exit_time<=t);const rz=realized(t);const allDone=[...simAll.sessions.slice(0,simK).flatMap(y=>y.trades),...done];
+$('simKpis').innerHTML=[['確定した損益',`<span class="${cls(rz)}">${yen(rz)}</span>`],['持っている分の含み損益',`<span class="${cls(un)}">${yen(un)}</span>`],['売買'+(simAll.sessions.length>1?'（ここまでの合計）':''),`${allDone.length}回（勝ち ${allDone.filter(x=>x.pnl>0).length}）`],['保有中',open.length+'銘柄']].map(([a,b])=>`<div><span>${a}</span><b>${b}</b></div>`).join('');
 $('simSyms').innerHTML=sim.syms.map(s=>{const b=sim.bars[s],p=lastPrice(s,t),o=b.length?b[0][1]:null;const ch=p&&o?p/o-1:null;const hold=open.some(x=>x.symbol===s);
 return `<tr class="row" data-sym="${esc(s)}" style="${s===simSel?'background:var(--bg);font-weight:600':''}"><td class="l">${sim.traded.has(s)?'★':''}${hold?'●':''} ${esc(s)} ${esc((sim.names[s]||'').slice(0,8))}</td><td>${p==null?'—':p.toLocaleString()}</td><td class="${cls(ch)}">${ch==null?'':pct(ch)}</td></tr>`}).join('');
 drawSim(t)}
@@ -250,8 +264,20 @@ $('simChartTitle').innerHTML=`${esc(s)} ${esc(sim.names[s]||'')} <span class="mu
 $('simTradeNote').innerHTML=tr.map(x=>`買い ${x.entry_time} ${x.entry.toLocaleString()} → ${x.exit_time<=t?`売り ${x.exit_time} ${x.exit.toLocaleString()}（${esc(x.reason)}）<span class="${cls(x.pnl)}">${yen(x.pnl)}</span>`:'保有中'}`).join('　／　');
 if(!bars.length){svg.innerHTML='<text x="10" y="20" fill="var(--mut)">まだ足がありません</text>';return}
 const n=Math.max(all.length,1),W=1000,H=330,bw=W/n;let lo=Math.min(...bars.map(b=>b[3])),hi=Math.max(...bars.map(b=>b[2]));tr.forEach(x=>{lo=Math.min(lo,x.stop);hi=Math.max(hi,x.entry)});
+{const zq=((sim.zones||{})[s]||[]).filter(q=>q[0]<=t).pop();if($('simZone').checked&&zq&&zq[1]!=null){lo=Math.min(lo,zq[2]);hi=Math.max(hi,zq[3])}}
 const pad=(hi-lo)*0.05||1;lo-=pad;hi+=pad;const y=p=>10+(hi-p)/(hi-lo)*H;const xi=tt=>{const i=sim.byTime[s][tt];return (i==null?bars.length-1:i)*bw+bw/2};
-let g='',pv=0,vv=0,vw='';bars.forEach((b,i)=>{const up=b[4]>=b[1],c=up?'var(--good)':'var(--bad)',cx=i*bw+bw/2;g+=`<line x1="${cx}" x2="${cx}" y1="${y(b[2])}" y2="${y(b[3])}" stroke="${c}"/><rect x="${cx-bw*.35}" width="${Math.max(bw*.7,1)}" y="${y(Math.max(b[1],b[4]))}" height="${Math.max(Math.abs(y(b[1])-y(b[4])),1)}" fill="${c}"/>`;
+let g='',pv=0,vv=0,vw='';
+// 割高・割安ゾーン：押し目買いの手法が、この時刻に見ている上昇（安値→高値）。真ん中より上が割高、下が割安
+const zs=(sim.zones||{})[s]||[];let z=null;for(const q of zs){if(q[0]<=t)z=q;else break}
+if($('simZone').checked&&z&&z[1]!=null){const zl=z[2],zh=z[3],zm=(zl+zh)/2,x0=xi(z[1])-bw/2,xr=W;
+  const yt=y(zh),yb=y(zl),ym=y(zm),f=v=>v.toLocaleString(undefined,{maximumFractionDigits:1});
+  g+=`<rect x="${x0}" y="${yt}" width="${xr-x0}" height="${Math.max(0,ym-yt)}" fill="#e0525f" opacity=".10"/><rect x="${x0}" y="${ym}" width="${xr-x0}" height="${Math.max(0,yb-ym)}" fill="#1fa38a" opacity=".10"/>`+
+    `<line x1="${x0}" x2="${xr}" y1="${ym}" y2="${ym}" stroke="var(--mut)" stroke-dasharray="6 4"/><text x="${x0+4}" y="${ym-4}" font-size="12" fill="var(--mut)">真ん中 ${f(zm)}</text>`+
+    (ym-yt>18?`<text x="${(x0+xr)/2}" y="${yt+15}" font-size="13" font-weight="700" text-anchor="middle" fill="#e0525f">割高ゾーン</text>`:'')+
+    (yb-ym>18?`<text x="${(x0+xr)/2}" y="${yb-5}" font-size="13" font-weight="700" text-anchor="middle" fill="#1fa38a">割安ゾーン</text>`:'')+
+    `<line x1="${x0}" x2="${xr}" y1="${yt}" y2="${yt}" stroke="#e0525f" stroke-width="1.5"/><text x="${x0+4}" y="${yt-4}" font-size="12" fill="#e0525f">上昇の高値 ${f(zh)}</text>`+
+    `<line x1="${x0}" x2="${xr}" y1="${yb}" y2="${yb}" stroke="#1fa38a" stroke-width="1.5"/><text x="${x0+4}" y="${yb+14}" font-size="12" fill="#1fa38a">上昇の起点 ${f(zl)}</text>`}
+bars.forEach((b,i)=>{const up=b[4]>=b[1],c=up?'var(--good)':'var(--bad)',cx=i*bw+bw/2;g+=`<line x1="${cx}" x2="${cx}" y1="${y(b[2])}" y2="${y(b[3])}" stroke="${c}"/><rect x="${cx-bw*.35}" width="${Math.max(bw*.7,1)}" y="${y(Math.max(b[1],b[4]))}" height="${Math.max(Math.abs(y(b[1])-y(b[4])),1)}" fill="${c}"/>`;
 pv+=(b[2]+b[3]+b[4])/3*b[5];vv+=b[5];if(vv)vw+=`${cx.toFixed(1)},${y(pv/vv).toFixed(1)} `});
 g+=`<polyline points="${vw}" fill="none" stroke="var(--warn)" stroke-width="1.2" opacity=".8"/>`;
 tr.forEach(x=>{const ex=xi(x.entry_time),done=x.exit_time<=t,xx=done?xi(x.exit_time):bars.length*bw;
