@@ -447,3 +447,23 @@ def test_run_day_compares_variants_and_writes_summary(tmp_path):
     assert r["compare"][0]["n"] == r["summary"]["n"] == 3
     assert r["compare"][2]["n"] == 0                       # 深い押しだけ：この足では買わない
     assert any(x.startswith("まとめ") for x in r["report"]) and any(x.startswith("注意") for x in r["report"])
+
+
+def test_trade_keeps_data_at_entry(tmp_path):
+    import json
+    from candle import lab, web
+    from candle.config import Config
+    from candle.store import Store
+    days = {("5803", "2026-11-24"): bars(UP + DOWN + BOUNCE + CONFIRM + AFTER)}
+    cfg = Config(data_dir=tmp_path, bar_minutes=1)
+    (t,), _ = lab._replay(cfg, days, dict(fut={}, topix={}), dict(htf_up=False, last_entry="14:30"), "dip", 1)
+    info = json.loads(t.entry_info)
+    assert info["entry"] == t.entry_price and info["stop"] == t.initial_stop and info["target"] == 1050
+    assert [c["key"] for c in info["conditions"]][:2] == ["leg", "drop"]
+    assert info["zone"]["mid"] == 1025 and 0 < info["zone"]["pos_pct"] < 50       # 割安ゾーンで買った
+    assert info["vwap"] and info["bars"] and info["market"]["level"]
+    st = Store(cfg.db_path)
+    t.id = None
+    st.save_trade(t)
+    assert web.trade_info(cfg.db_path, t.id)["zone"]["mid"] == 1025
+    assert web.trade_info(cfg.db_path, 999) is None

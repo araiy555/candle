@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import sqlite3
 from datetime import datetime
 import threading
@@ -104,7 +105,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 <div id="mtf" style="padding:10px 16px 0;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"></div>
 <div id="layers" style="padding:6px 16px 0;font-size:12px;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center" class="mut"><span>表示</span><label class="ly"><input type="checkbox" data-ly="zone"><span style="display:inline-block;width:14px;height:10px;background:#e0525f;opacity:.35;vertical-align:middle"></span><span style="display:inline-block;width:14px;height:10px;background:#1fa38a;opacity:.35;vertical-align:middle;margin-right:3px"></span>割高・割安ゾーン（直近の上昇の真ん中より上が割高、下が割安）</label><label class="ly"><input type="checkbox" data-ly="liq"><span style="display:inline-block;width:16px;border-top:2px solid #e0525f;vertical-align:middle"></span> 外部流動性　<span style="display:inline-block;width:16px;border-top:1px dashed var(--mut);vertical-align:middle"></span> 内部流動性（近い2本ずつ）</label><label class="ly"><input type="checkbox" data-ly="vwap"><span style="display:inline-block;width:16px;border-top:2px solid var(--acc);vertical-align:middle;margin-right:3px"></span>VWAP</label><label class="ly"><input type="checkbox" data-ly="sig">サインの印</label><label class="ly"><input type="checkbox" data-ly="poc"><span style="display:inline-block;width:16px;border-top:2px dashed #d4a700;vertical-align:middle;margin-right:3px"></span>POC（近い2本ずつ）</label><label class="ly"><input type="checkbox" data-ly="fut"><span style="display:inline-block;width:16px;border-top:2px solid #7c5cd6;vertical-align:middle;margin-right:3px"></span>日経225先物（下の段）</label><label class="ly"><input type="checkbox" data-ly="fvg"><span style="display:inline-block;width:16px;height:8px;border:1.5px solid var(--warn);vertical-align:middle;margin-right:3px"></span>FVG</label></div>
 <div class="chart"><svg id="svg" role="img"></svg><div class="tip" id="tip"></div></div>
-<div id="tinfo" style="padding:8px 16px 0;font-size:13px"></div><div class="note" id="note"></div></dialog>
+<div id="tinfo" style="padding:8px 16px 0;font-size:13px"></div><div id="einfo" style="padding:4px 16px 0;font-size:13px"></div><div class="note" id="note"></div></dialog>
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -324,10 +325,13 @@ async function chart(){if(!cur)return;let d;try{d=await (await fetch('/api/bars?
     (pd?`<span class="mut" style="margin-left:10px">前日（${pd.day.slice(5)}）</span><span>高値 <b>${n(pd.high,1)}</b>　安値 <b>${n(pd.low,1)}</b>　終値 <b>${n(pd.close,1)}</b></span>`:'');
   const tt=(state?.history||[]).find(t=>t.id===curTrade),hmm=s=>new Date(s).toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit'});
   $('tinfo').innerHTML=tt?`<b>この取引</b>　${md(tt.entry_time)} 買 ${n(tt.entry_price,1)} → ${hmm(tt.exit_time)} 売 ${n(tt.exit_price,1)}　${yen(tt.pnl)}　<span class="mut">${esc(tt.reason||'')}／最初の損切り ${n(tt.initial_stop,1)}／${n(tt.qty)}株</span>`+(d.bars.length?'':'　<span class="warn">この日の足が保存されていません</span>'):'';
+  if(tt&&einfoId!==tt.id){einfoId=tt.id;$('einfo').innerHTML='<span class="mut">買った時のデータを読み込み中…</span>';
+    fetch('/api/trade-info?id='+tt.id).then(r=>r.json()).then(x=>{if(curTrade===tt.id)$('einfo').innerHTML='<b>買った時のデータ</b>'+entryInfoHtml(x.info)}).catch(()=>{$('einfo').innerHTML=''})}
   if(d.day)$('note').textContent=`${d.minutes||''}分足・${d.day} の保存済みの足。青い丸が買い、赤（利益）または緑（損失）の丸が売りで、線でつないでいます。`;
   else $('note').textContent+=' 青い丸が買い、赤（利益）・緑（損失）の丸が売り。';
   if(!$('tip').style.display||$('tip').style.display==='none')draw(d)}
-function openChart(sym,trade){cur=sym;curTf=0;zN=null;zEnd=0;lastData=null;$('mtf').innerHTML='';curTrade=trade?trade.id:null;curAt=trade?trade.entry_time:null;curDay=trade?dayOf(trade.entry_time):null;$('tinfo').innerHTML='';$('l1').href=`https://finance.yahoo.co.jp/quote/${sym}.T/chart`;$('l2').href=`https://jp.tradingview.com/chart/?symbol=TSE%3A${sym}`;
+let einfoId=null;
+function openChart(sym,trade){cur=sym;einfoId=null;$('einfo').innerHTML='';curTf=0;zN=null;zEnd=0;lastData=null;$('mtf').innerHTML='';curTrade=trade?trade.id:null;curAt=trade?trade.entry_time:null;curDay=trade?dayOf(trade.entry_time):null;$('tinfo').innerHTML='';$('l1').href=`https://finance.yahoo.co.jp/quote/${sym}.T/chart`;$('l2').href=`https://jp.tradingview.com/chart/?symbol=TSE%3A${sym}`;
   $('l3').href=`https://kabutan.jp/stock/chart?code=${sym}`;$('copy').textContent='銘柄コードをコピー';$('kmsg').textContent='';$('svg').innerHTML='';$('dt').textContent=sym;$('dlg').showModal();chart()}
 document.addEventListener('click',async e=>{const c=e.target.closest('[data-close]');if(c){if(!confirm(c.dataset.label+' を成行で決済します。よろしいですか？'))return;
   const id=Number(c.dataset.close);closing.add(id);await fetch('/api/close?id='+id,{method:'POST'});load();return}
@@ -479,6 +483,21 @@ def futures_line(db_path, bars: list[dict], minutes: int | None) -> dict | None:
     return dict(close=out)
 
 
+def trade_info(db_path, trade_id: int) -> dict | None:
+    """取引を買った時のデータ（engine.entry_snapshot）。無ければ None。"""
+    if not db_path:
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+        try:
+            row = conn.execute("SELECT entry_info FROM trades WHERE id=?", (trade_id,)).fetchone()
+        finally:
+            conn.close()
+        return json.loads(row[0]) if row and row[0] else None
+    except (sqlite3.Error, ValueError):
+        return None
+
+
 def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> ThreadingHTTPServer:
     """target はエンジン、またはモードを切り替えられる App。"""
     app = target if hasattr(target, "request_mode") else None
@@ -549,6 +568,10 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
             elif self.path.split("?")[0] == "/disclosures":
                 from .disclosure_ai import PAGE as DPAGE
                 self._send(DPAGE.encode("utf-8"), "text/html; charset=utf-8")
+            elif self.path.startswith("/api/trade-info?id="):
+                tid = self.path.split("=", 1)[1]
+                info = trade_info(db_path, int(tid)) if tid.isdigit() else None
+                self._send(json.dumps(dict(info=info), ensure_ascii=False).encode("utf-8"), "application/json")
             elif self.path.startswith("/api/disclosures"):
                 from urllib.parse import parse_qs, urlparse
                 from .disclosure_ai import Reader
@@ -684,3 +707,7 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
+
+
+PAGE = PAGE.replace("</body>", "<script>" + (Path(__file__).with_name("entry_info.js")).read_text(encoding="utf-8")
+                    + "</script></body>", 1)

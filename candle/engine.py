@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import json
+
 import logging
 from dataclasses import replace
 from collections import defaultdict, deque
@@ -86,6 +88,7 @@ class PaperEngine:
         self._frames: dict[str, tuple] = {}
         self.open_active: list[dict] = []                  # 目標・損切りのどちらに先に届くかを見ている検知
         self.dip_params = discount.DipParams()
+        self.entry_meta: dict = {}           # 合図 → 判定の条件と数値（買った時のデータとして残す）
         self.dip_trace: dict | None = None   # シミュレーション用：銘柄 → [(足の開始, 通った条件の数, 買わない理由)]
         self._dip_lost: set = set()      # 割安ゾーンの押し目で、その日に負けた銘柄（銘柄, 日付）
         self.dip_on = True        # 通知をオフにしていても、自動売買に使うので、いつも判定する
@@ -838,6 +841,7 @@ class PaperEngine:
             # 次に届いた株価で買う。損切りは押しの安値、利確は上昇の高値
             k = (DIP_STRATEGY, bar.symbol, sig.time.isoformat())
             self.notes[k], self.targets[k] = sig.note, sig.target
+            self.entry_meta[k] = dict(conditions=sig.conditions, metrics=sig.metrics)   # 買った時の記録用
             self.pending[bar.symbol].append((DIP_STRATEGY, sig.time, sig.low))
         elif self._wants(DIP_STRATEGY):
             self._signal(self.mode, DIP_STRATEGY, bar.symbol, sig.time, sig.price, sig.low, "通知のみ",
@@ -970,6 +974,7 @@ class PaperEngine:
             self.on_auto_chart(symbol)
         if self.trade_enabled and self.flow_trades:
             self.notes[key] = sig.note
+            self.entry_meta[key] = dict(conditions=sig.conditions, metrics=sig.metrics)   # 買った時の記録用
             self.pending[symbol].append((FLOW_STRATEGY, sig.time, sig.low))
         else:
             self._signal(self.mode, FLOW_STRATEGY, symbol, sig.time, sig.price, sig.low,
@@ -1052,8 +1057,10 @@ class PaperEngine:
                          self.notes.pop((strategy_id, symbol, sig_time.isoformat()), ""), self.vwap(symbol))
             return
         qty, why = self._check(strategy_id, symbol, entry, stop, ts)
+        note = self.notes.pop((strategy_id, symbol, sig_time.isoformat()), "")
+        meta = self.entry_meta.pop((strategy_id, symbol, sig_time.isoformat()), None)
         self._signal(self.mode, strategy_id, symbol, sig_time, price, low, why,
-                              self.notes.pop((strategy_id, symbol, sig_time.isoformat()), ""),
+                              note,
                               self.vwap(symbol),
                               self.drops.pop((strategy_id, symbol, sig_time.isoformat()), None))
         if qty <= 0:
@@ -1063,9 +1070,61 @@ class PaperEngine:
                   trail_mode=trail_mode, trail_value=self._trail_value(strategy_id, trail_mode), pattern_low=low,
                   range_pct=self.range_pct(symbol), htf=self.htf(symbol), range_used=self.range_used(symbol),
                   take_profit=target)
+        try:
+            t.entry_info = json.dumps(self.entry_snapshot(t, price, note, meta, ts), ensure_ascii=False, default=str)
+        except Exception as e:                     # 記録に失敗しても売買は止めない
+            log.warning("買った時のデータを残せませんでした %s: %s", symbol, e)
         self.store.save_trade(t)
         self.open.append(t)
         log.info("仮想買い %s %s %d株 @%.1f 損切り%.1f", strategy_id, symbol, qty, entry, stop)
+
+    def entry_snapshot(self, t: Trade, signal_price: float, note: str, meta: dict | None, ts: datetime) -> dict:
+        """買った時点のデータ。あとで「なぜ買ったか・そのとき何が起きていたか」を見るために残す。"""
+        sym = t.symbol
+        q = self.quotes.get(sym) or {}
+        msg = self.last_msg.get(sym) or {}
+        vwap = self.vwap(sym)
+        risk = t.entry_price - t.initial_stop
+
+        def lv(side):
+            out = []
+            for i in range(1, 11):
+                v = msg.get(f"{side}{i}")
+                if isinstance(v, dict) and v.get("Price"):
+                    out.append([v.get("Price"), v.get("Qty")])
+            return out
+        sells, buys = lv("Sell"), lv("Buy")
+        sq, bq = sum(x[1] or 0 for x in sells), sum(x[1] or 0 for x in buys)
+        bars = list(self.history.get(sym, ()))[-15:]
+        mk = self.market_state(ts)
+        info = dict(
+            time=ts.isoformat(), signal_time=t.signal_time.isoformat(), strategy=STRATEGY_BY_ID[t.strategy_id].name
+            if t.strategy_id in STRATEGY_BY_ID else t.strategy_id,
+            name=self.names.get(sym), signal_price=signal_price, entry=t.entry_price, qty=t.qty,
+            stop=t.initial_stop, target=t.take_profit, risk_pct=risk / t.entry_price * 100 if t.entry_price else None,
+            rr=(t.take_profit - t.entry_price) / risk if t.take_profit and risk > 0 else None, note=note,
+            vwap=vwap, vwap_diff_pct=(t.entry_price / vwap - 1) * 100 if vwap else None,
+            open=q.get("OpeningPrice"), high=q.get("HighPrice"), low=q.get("LowPrice"),
+            prev_close=q.get("PreviousClose"), change_pct=q.get("ChangePreviousClosePer"),
+            volume=msg.get("TradingVolume") or q.get("TradingVolume"), value=msg.get("TradingValue"),
+            range_pct=t.range_pct, day_range_pct=self.day_range_pct(sym), range_used=t.range_used,
+            htf=t.htf, hourly=self.hourly_trend(sym),
+            board=dict(sells=sells, buys=buys, sell_qty=sq, buy_qty=bq,
+                       buy_ratio=bq / (sq + bq) * 100 if sq + bq else None,
+                       over=msg.get("OverSellQty"), under=msg.get("UnderBuyQty")) if sells or buys else None,
+            market=dict(level=mk.get("label"), halt=mk.get("halt"),
+                        fut=mk.get("fut"), topix=mk.get("topix"), breadth=mk.get("breadth")),
+            bars=[[b.start.isoformat(), b.open, b.high, b.low, b.close, b.volume] for b in bars],
+        )
+        if meta:
+            info["conditions"] = meta.get("conditions")
+            m = meta.get("metrics") or {}
+            info["metrics"] = {k: v for k, v in m.items() if isinstance(v, (int, float, str, list, type(None)))}
+            if m.get("leg_low") is not None:
+                info["zone"] = {k: m.get(k) for k in ("leg_low", "leg_high", "mid", "dip", "confirm", "pool", "fvg")}
+            if m.get("leg_low") is not None and m.get("leg_high") and m["leg_high"] > m["leg_low"]:
+                info["zone"]["pos_pct"] = (t.entry_price - m["leg_low"]) / (m["leg_high"] - m["leg_low"]) * 100
+        return info
 
     def exit_reason_by_time(self, t: Trade, now: datetime, late: bool) -> str | None:
         """時刻・保有時間・手動操作による決済の理由。該当しなければ None。"""

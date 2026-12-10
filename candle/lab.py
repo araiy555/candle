@@ -230,8 +230,8 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
     trades, title = _replay(cfg, days, index, p, strategy, minutes, sigs, trace)
     sessions, rows_all = [], []
     for n, d in enumerate(shown, 1):
-        rows = [_trade_row(t, names) for t in sorted(trades, key=lambda t: t.entry_time)
-                if t.entry_time.strftime("%Y-%m-%d") == d]
+        rows = [dict(_trade_row(t, names), info=json.loads(t.entry_info) if t.entry_info else None)
+                for t in sorted(trades, key=lambda t: t.entry_time) if t.entry_time.strftime("%Y-%m-%d") == d]
         rows_all += rows
         bars = {sym: [[b.start.strftime("%H:%M"), b.open, b.high, b.low, b.close, b.volume] for b in v]
                 for (sym, dd), v in days.items() if dd == d}
@@ -549,6 +549,8 @@ def run_board(cfg, p: dict, progress=lambda m: None) -> dict:
 
 PAGE = (Path(__file__).with_name("lab_page.html")).read_text(encoding="utf-8") if Path(__file__).with_name(
     "lab_page.html").exists() else ""
+PAGE = PAGE.replace("</body>", "<script>" + (Path(__file__).with_name("entry_info.js")).read_text(encoding="utf-8")
+                    + "</script></body>", 1)    # 買った時のデータの表示（管理画面と共通）
 
 
 def dip_funnel(cfg, day: str = "", ndays: int = 5, top: int = 50, out=print) -> dict:

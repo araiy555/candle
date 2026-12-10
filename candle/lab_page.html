@@ -39,7 +39,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <span style="flex:1"></span><b id="clock" style="font-size:22px"></b></div>
 <div class="kpis" style="margin-top:8px" id="simKpis"></div></section>
 <div id="simMain" hidden style="display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:12px">
-<section><h2 id="simChartTitle"></h2><svg id="simChart" viewBox="0 0 1000 380" style="height:380px"></svg><div id="simTradeNote" class="mut"></div><div id="simCheck" style="margin-top:8px;font-size:13px"></div></section>
+<section><h2 id="simChartTitle"></h2><svg id="simChart" viewBox="0 0 1000 380" style="height:380px"></svg><div id="simTradeNote" class="mut"></div><div id="simEntry"></div><div id="simCheck" style="margin-top:8px;font-size:13px"></div></section>
 <div style="display:grid;gap:12px;align-content:start"><section><h2>銘柄（★＝売買あり。右端＝押し目買いの条件をいくつ通ったか）</h2><div class="scroll" style="max-height:260px"><table id="simSyms"></table></div></section>
 <section><h2>売買の記録</h2><div class="scroll" style="max-height:300px" id="simLog"></div></section></div></div>
 </div>
@@ -230,7 +230,7 @@ simAll=r;if(!r.sessions)r.sessions=[{day:r.day,bars:r.bars,trades:r.trades,index
 $('player').hidden=false;$('simMain').hidden=false;$('simLog').innerHTML='';simDay(0);
 const ss=r.sessions;
 $('simStatus').textContent=(ss.length>1?`${ss[0].day}〜${ss[ss.length-1].day}（${ss.length}日）`:r.day)+`・${Object.keys(ss[ss.length-1].bars).length}銘柄を読み込みました。「▶ 開始」で流します`+(ss.length>1?'（日の終わりで次の日へ続けます）':'')}
-function simDay(k){const r=simAll,x=r.sessions[k];simK=k;simPrev=r.sessions.slice(0,k).reduce((a,y)=>a+y.trades.reduce((b,z)=>b+z.pnl,0),0);
+function simDay(k){const r=simAll,x=r.sessions[k];simK=k;simEntryOpen=null;$('simEntry').innerHTML='';simPrev=r.sessions.slice(0,k).reduce((a,y)=>a+y.trades.reduce((b,z)=>b+z.pnl,0),0);
 sim={...x,names:r.names,minutes:r.minutes,zones:x.zones||{},signals:x.signals||[],checks:x.checks||null,stages:r.stages||[]};
 const t=new Set();Object.values(sim.bars).forEach(b=>b.forEach(y=>t.add(y[0])));sim.times=[...t].sort();
 sim.byTime={};Object.entries(sim.bars).forEach(([s,b])=>{sim.byTime[s]={};b.forEach((y,i)=>sim.byTime[s][y[0]]=i)});
@@ -256,6 +256,10 @@ sim.trades.forEach(x=>{if(x.entry_time===t){logSim(`${t} <b>買い</b> ${esc(x.s
 if(x.exit_time===t)logSim(`${t} <b>売り</b> ${esc(x.symbol)} ${x.exit.toLocaleString()} ${esc(x.reason)} <span class="${cls(x.pnl)}">${yen(x.pnl)}</span>`)});renderSim()}
 function logSim(h){const d=document.createElement('div');d.innerHTML=h;d.style.borderBottom='1px solid var(--line)';$('simLog').prepend(d)}
 function realized(t){return simPrev+sim.trades.filter(x=>x.exit_time<=t).reduce((a,x)=>a+x.pnl,0)}
+let simEntryOpen=null;
+document.addEventListener('click',e=>{const b=e.target.closest('[data-einfo]');if(!b)return;const k=+b.dataset.einfo;
+  if(simEntryOpen===k){simEntryOpen=null;$('simEntry').innerHTML='';return}simEntryOpen=k;const x=sim.trades[k];
+  $('simEntry').innerHTML=`<div style="margin-top:8px"><b>${esc(x.symbol)} ${esc(x.name)}　${x.entry_time} に買った時のデータ</b>${entryInfoHtml(x.info)}</div>`});
 function simCk(s,t){const c=sim.checks&&sim.checks[s];if(!c)return null;let z=null;for(const q of c){if(q[0]<=t)z=q;else break}return z}
 function drawCheck(s,t){const el=$('simCheck');if(!sim.checks){el.innerHTML='';return}const z=simCk(s,t),N=sim.stages.length;
   if(!z){el.innerHTML='<span class="mut">判定：まだ判定していません（足が10本そろってから。寄り付き直後は判定しない時間です）</span>';return}
@@ -276,7 +280,7 @@ document.addEventListener('click',e=>{const r=e.target.closest('#simSyms tr.row'
 function drawSim(t){const s=simSel,all=sim.bars[s]||[],svg=$('simChart');const bars=all.filter(b=>b[0]<=t);
 const tr=sim.trades.filter(x=>x.symbol===s&&x.entry_time<=t);
 $('simChartTitle').innerHTML=`${esc(s)} ${esc(sim.names[s]||'')} <span class="mut">${sim.day}　${sim.minutes}分足</span> <a class="mini" target="_blank" rel="noopener" href="https://jp.tradingview.com/chart/?symbol=TSE%3A${esc(s)}">TV</a>`;
-$('simTradeNote').innerHTML=tr.map(x=>`買い ${x.entry_time} ${x.entry.toLocaleString()} → ${x.exit_time<=t?`売り ${x.exit_time} ${x.exit.toLocaleString()}（${esc(x.reason)}）<span class="${cls(x.pnl)}">${yen(x.pnl)}</span>`:'保有中'}`).join('　／　');
+$('simTradeNote').innerHTML=tr.map(x=>`${x.info?`<button data-einfo="${sim.trades.indexOf(x)}" style="padding:1px 8px;font-size:12px">買った時のデータ</button> `:''}買い ${x.entry_time} ${x.entry.toLocaleString()} → ${x.exit_time<=t?`売り ${x.exit_time} ${x.exit.toLocaleString()}（${esc(x.reason)}）<span class="${cls(x.pnl)}">${yen(x.pnl)}</span>`:'保有中'}`).join('　／　');
 if(!bars.length){svg.innerHTML='<text x="10" y="20" fill="var(--mut)">まだ足がありません</text>';return}
 const n=Math.max(all.length,1),W=1000,H=330,bw=W/n;let lo=Math.min(...bars.map(b=>b[3])),hi=Math.max(...bars.map(b=>b[2]));tr.forEach(x=>{lo=Math.min(lo,x.stop);hi=Math.max(hi,x.entry)});
 {const zq=((sim.zones||{})[s]||[]).filter(q=>q[0]<=t).pop();if($('simZone').checked&&zq&&zq[1]!=null){lo=Math.min(lo,zq[2]);hi=Math.max(hi,zq[3])}}

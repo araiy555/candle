@@ -64,6 +64,7 @@ class Trade:
     htf: str = ""                    # 買った時点の上位足の向き（例 '5:up,15:range'）。記録用
     range_used: float | None = None  # 買った時点で、当日の値幅が1日の平均値幅の何%まで来ていたか。記録用
     take_profit: float | None = None  # 利確の価格（決めている戦略だけ。届いたら手じまう）
+    entry_info: str = ""             # 買った時点のデータ（板・VWAP・地合い・判定の条件など。JSON）。記録用
 
     def hold_list(self) -> list[tuple[str, int]]:
         return [(a, int(b)) for a, b in (x.split(":") for x in self.holds.split(",") if ":" in x)]
