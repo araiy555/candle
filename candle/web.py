@@ -102,7 +102,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 <div class="kpis" id="qinfo" style="padding:10px 16px 0;gap:18px"></div>
 <div style="padding:8px 16px 0;font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap" class="mut">ズーム <button id="zin" style="padding:2px 10px">＋</button><button id="zout" style="padding:2px 10px">－</button><button id="zall" style="padding:2px 10px">全体</button><span>マウスのホイールで拡大・縮小、ドラッグで左右に移動</span><span id="zinfo" style="margin-left:8px"></span></div>
 <div id="mtf" style="padding:10px 16px 0;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"></div>
-<div id="layers" style="padding:6px 16px 0;font-size:12px;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center" class="mut"><span>表示</span><label class="ly"><input type="checkbox" data-ly="zone"><span style="display:inline-block;width:14px;height:10px;background:#e0525f;opacity:.35;vertical-align:middle"></span><span style="display:inline-block;width:14px;height:10px;background:#1fa38a;opacity:.35;vertical-align:middle;margin-right:3px"></span>割高・割安ゾーン（直近の上昇の真ん中より上が割高、下が割安）</label><label class="ly"><input type="checkbox" data-ly="liq"><span style="display:inline-block;width:16px;border-top:2px solid #e0525f;vertical-align:middle"></span> 外部流動性　<span style="display:inline-block;width:16px;border-top:1px dashed var(--mut);vertical-align:middle"></span> 内部流動性（近い2本ずつ）</label><label class="ly"><input type="checkbox" data-ly="vwap"><span style="display:inline-block;width:16px;border-top:2px solid var(--acc);vertical-align:middle;margin-right:3px"></span>VWAP</label><label class="ly"><input type="checkbox" data-ly="sig">サインの印</label><label class="ly"><input type="checkbox" data-ly="poc"><span style="display:inline-block;width:16px;border-top:2px dashed #d4a700;vertical-align:middle;margin-right:3px"></span>POC（近い2本ずつ）</label><label class="ly"><input type="checkbox" data-ly="fvg"><span style="display:inline-block;width:16px;height:8px;border:1.5px solid var(--warn);vertical-align:middle;margin-right:3px"></span>FVG</label></div>
+<div id="layers" style="padding:6px 16px 0;font-size:12px;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center" class="mut"><span>表示</span><label class="ly"><input type="checkbox" data-ly="zone"><span style="display:inline-block;width:14px;height:10px;background:#e0525f;opacity:.35;vertical-align:middle"></span><span style="display:inline-block;width:14px;height:10px;background:#1fa38a;opacity:.35;vertical-align:middle;margin-right:3px"></span>割高・割安ゾーン（直近の上昇の真ん中より上が割高、下が割安）</label><label class="ly"><input type="checkbox" data-ly="liq"><span style="display:inline-block;width:16px;border-top:2px solid #e0525f;vertical-align:middle"></span> 外部流動性　<span style="display:inline-block;width:16px;border-top:1px dashed var(--mut);vertical-align:middle"></span> 内部流動性（近い2本ずつ）</label><label class="ly"><input type="checkbox" data-ly="vwap"><span style="display:inline-block;width:16px;border-top:2px solid var(--acc);vertical-align:middle;margin-right:3px"></span>VWAP</label><label class="ly"><input type="checkbox" data-ly="sig">サインの印</label><label class="ly"><input type="checkbox" data-ly="poc"><span style="display:inline-block;width:16px;border-top:2px dashed #d4a700;vertical-align:middle;margin-right:3px"></span>POC（近い2本ずつ）</label><label class="ly"><input type="checkbox" data-ly="fut"><span style="display:inline-block;width:16px;border-top:2px solid #7c5cd6;vertical-align:middle;margin-right:3px"></span>日経225先物（下の段）</label><label class="ly"><input type="checkbox" data-ly="fvg"><span style="display:inline-block;width:16px;height:8px;border:1.5px solid var(--warn);vertical-align:middle;margin-right:3px"></span>FVG</label></div>
 <div class="chart"><svg id="svg" role="img"></svg><div class="tip" id="tip"></div></div>
 <div id="tinfo" style="padding:8px 16px 0;font-size:13px"></div><div class="note" id="note"></div></dialog>
 <script>
@@ -119,7 +119,7 @@ function table(el,heads,rows,empty){
     rows.map(r=>'<tr>'+r.map(c=>`<td>${c}</td>`).join('')+'</tr>').join('')+'</tbody></table>';
 }
 let halted=false,state=null,cur=null,formLoaded=false;let curDay=null,curTrade=null,curAt=null,curTf=0,zN=null,zEnd=0,lastData=null,geom=null;const dayOf=t=>new Date(t).toLocaleDateString('sv-SE',{timeZone:'Asia/Tokyo'});const closing=new Set();
-const LY={zone:true,liq:true,vwap:true,sig:true,poc:false,fvg:false};try{Object.assign(LY,JSON.parse(localStorage.getItem('layers')||'{}'))}catch(e){}
+const LY={zone:true,liq:true,vwap:true,sig:true,poc:false,fvg:false,fut:true};try{Object.assign(LY,JSON.parse(localStorage.getItem('layers')||'{}'))}catch(e){}
 document.querySelectorAll('[data-ly]').forEach(c=>{c.checked=!!LY[c.dataset.ly];c.onchange=()=>{LY[c.dataset.ly]=c.checked;try{localStorage.setItem('layers',JSON.stringify(LY))}catch(e){}if(lastData)draw(lastData)}});
 const FIELDS=['stop_mode','stop_value','trail_mode','trail_value','size_mode','per_trade_pct','total_pct','per_trade_cap','total_cap','daily_max_loss','max_hold_min','quiet_open_min','min_price','min_range_pct','tweezer_trade','dip_trade','vwap_rule','touch_zone','min_drop_pct','mkt_fut_drop','mkt_topix_drop','mkt_day_drop','mkt_breadth','notify_on'];
 function vdiff(price,vwap){if(price==null||!vwap)return '<span class="mut">-</span>';const d=(price-vwap)/vwap*100;return `<span class="${d>0?'pos':d<0?'neg':''}">${d>0?'+':''}${n(d,2)}%</span>`}
@@ -195,7 +195,8 @@ function draw(data){
   if(zN&&zN<all.length)zEnd=Math.max(0,Math.min(all.length-zN,zEnd));else{zN=null;zEnd=0}
   const bars=zN?all.slice(all.length-zEnd-zN,all.length-zEnd):all;
   $('zinfo').textContent=zN?`${all.length}本のうち ${bars.length}本を表示中`:'';
-  const W=svg.clientWidth||900,H=460,L=8,R=64,T=14,VH=84,VG=22,B=26+VH+VG;svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  const off=zN?all.length-zEnd-zN:0,fc=LY.fut&&data.fut?data.fut.close.slice(off,off+bars.length):null,fon=!!(fc&&fc.some(v=>v!=null));   // 先物（足ごとの終わりの値）
+  const FH=fon?72:0,FG=fon?24:0,W=svg.clientWidth||900,H=460+FH+FG,L=8,R=64,T=14,VH=84,VG=22,B=26+VH+VG+FH+FG;svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.style.height=H+'px';
   if(!bars.length){svg.appendChild(el('text',{x:W/2,y:H/2,'text-anchor':'middle',fill:'var(--mut)','font-size':13},'まだ足がありません（起動後に確定した足から表示します）'));return}
   const many=(data.minutes||0)>=60,bday=dayOf(bars[0].t),marks=many?[]:(state?.signals||[]).filter(s=>s.symbol===data.symbol&&dayOf(s.time)===bday);   // 1時間足では、短い足のサインの印は出さない
   // この銘柄のその日の売買（決済済みと保有中）。どこで買ってどこで売ったかを重ねて描く
@@ -249,6 +250,18 @@ function draw(data){
     if(st&&st.range_poc!=null&&st.range_poc>lo&&st.range_poc<hi){svg.appendChild(el('line',{x1:L,x2:right,y1:y(st.range_poc),y2:y(st.range_poc),stroke:'#d4a700','stroke-width':1}));
       place(L+4,y(st.range_poc)+13,'start','#b08900',false,'上昇前のレンジのPOC '+fmt(st.range_poc))}}
   const w=Math.max(1,Math.min(14,bw*0.7));
+  // 日経225先物（株価とは別の枠）。各足の終わりの時点の値を線で結ぶ。点線は表示している最初の値
+  let fy=null,f0=null;
+  if(fon){const fTop=H-26-VH-VG-FH,fBot=fTop+FH,fv=fc.filter(v=>v!=null),fl=Math.min(...fv),fh=Math.max(...fv),fp=(fh-fl)*0.1||fh*0.001;f0=fv[0];
+    fy=v=>fBot-(v-fl+fp)/(fh-fl+fp*2)*FH;
+    svg.appendChild(el('line',{x1:L,x2:W-R,y1:fBot,y2:fBot,stroke:'var(--line)','stroke-width':1}));
+    svg.appendChild(el('line',{x1:L,x2:W-R,y1:fy(f0),y2:fy(f0),stroke:'var(--mut)','stroke-width':1,'stroke-dasharray':'3 4',opacity:.7}));
+    const fl1=fv[fv.length-1],chg=(fl1/f0-1)*100;
+    svg.appendChild(el('text',{x:L,y:fTop-6,fill:'var(--mut)','font-size':11},`日経225先物（各足の終わりの値）　${fl1.toLocaleString('ja-JP')}（表示の最初から ${chg>0?'+':''}${chg.toFixed(2)}%）`));
+    svg.appendChild(el('text',{x:W-R+6,y:fTop+8,fill:'var(--mut)','font-size':11},fh.toLocaleString('ja-JP')));
+    svg.appendChild(el('text',{x:W-R+6,y:fBot,fill:'var(--mut)','font-size':11},fl.toLocaleString('ja-JP')));
+    let d='',pen=false;fc.forEach((v,i)=>{if(v==null){pen=false;return}d+=(pen?'L':'M')+x(i)+','+fy(v);pen=true});
+    svg.appendChild(el('path',{d,fill:'none',stroke:'#7c5cd6','stroke-width':1.6}));}
   // 出来高（株価とは別の枠。縦軸は共有しない）
   const vTop=H-26-VH,vBot=H-26,vraw=Math.max(...bars.map(b=>b.v),1),vs=bars.map(b=>b.v).sort((a,b)=>a-b),v98=vs[Math.floor((vs.length-1)*0.98)]||vraw,vmax=vraw>v98*3?v98*1.3:vraw,vy=v=>vBot-(Math.min(v,vmax)/vmax)*VH;   // 引けなどの飛び抜けた出来高に合わせると他が見えなくなるので、上限を決める
   svg.appendChild(el('line',{x1:L,x2:W-R,y1:vBot,y2:vBot,stroke:'var(--line)','stroke-width':1}));
@@ -285,7 +298,7 @@ function draw(data){
   const hit=el('rect',{x:L,y:T,width:W-L-R,height:H-T-26,fill:'transparent'});svg.appendChild(hit);
   hit.onmousemove=e=>{const r=svg.getBoundingClientRect(),px=(e.clientX-r.left)*W/r.width,i=Math.max(0,Math.min(bars.length-1,Math.floor((px-L)/bw))),b=bars[i];
     cross.setAttribute('x1',x(i));cross.setAttribute('x2',x(i));cross.setAttribute('opacity',.7);
-    tip.innerHTML=`<b>${tl(b.t)}</b>${b.ok?'':' <span class="mut">（不完全）</span>'}<br>始 ${fmt(b.o)}　高 ${fmt(b.h)}<br>安 ${fmt(b.l)}　終 ${fmt(b.c)}<br>出来高 ${n(b.v)}<br>VWAP ${b.vwap?fmt(b.vwap)+'（終値との差 '+vdiff(b.c,b.vwap)+'）':'データなし'}`;
+    tip.innerHTML=`<b>${tl(b.t)}</b>${b.ok?'':' <span class="mut">（不完全）</span>'}<br>始 ${fmt(b.o)}　高 ${fmt(b.h)}<br>安 ${fmt(b.l)}　終 ${fmt(b.c)}<br>出来高 ${n(b.v)}<br>VWAP ${b.vwap?fmt(b.vwap)+'（終値との差 '+vdiff(b.c,b.vwap)+'）':'データなし'}${fon?'<br>先物 '+(fc[i]!=null?fc[i].toLocaleString('ja-JP')+(i&&fc[i-1]!=null?'（前の足から '+((fc[i]/fc[i-1]-1)*100>0?'+':'')+((fc[i]/fc[i-1]-1)*100).toFixed(2)+'%）':''):'データなし'):''}`;
     tip.style.display='block';const tx=x(i)*r.width/W;tip.style.left=(tx>r.width/2?tx-tip.offsetWidth-4:tx+20)+'px';tip.style.top='20px'};
   hit.onmouseleave=()=>{cross.setAttribute('opacity',0);tip.style.display='none'};
 }
@@ -423,6 +436,49 @@ def past_chart(db_path, symbol: str, day: str | None, name: str | None = None) -
                 bars=[dict(t=r[1], o=r[2], h=r[3], l=r[4], c=r[5], v=r[6], ok=bool(r[7]), vwap=r[8]) for r in rows])
 
 
+def futures_line(db_path, bars: list[dict], minutes: int | None) -> dict | None:
+    """チャートの足1本ごとに、その足の終わりの時点の日経225先物の値を並べる（保存した先物の足から）。
+
+    先物の銘柄コードは数字8桁以上（株は4桁）。限月の切り替えの日は、その日の足がいちばん多いものを使う。
+    """
+    if not db_path or not bars:
+        return None
+    from bisect import bisect_right
+    from datetime import datetime as _dt, timedelta as _td
+    days = sorted({b["t"][:10] for b in bars})
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = conn.execute(
+                f"SELECT symbol, minutes, start, close FROM bars WHERE substr(start,1,10) IN ({','.join('?' * len(days))}) "
+                "AND length(symbol)>=8 AND source='kabu_push' ORDER BY start", days).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    rows = [r for r in rows if r[0].isdigit()]
+    if not rows:
+        return None
+    count: dict = {}
+    for sym, m, st, _ in rows:
+        count[(st[:10], sym, m)] = count.get((st[:10], sym, m), 0) + 1
+    pick = {}
+    for (d, sym, m), c in count.items():
+        if c > pick.get(d, (None, None, -1))[2] or (c == pick[d][2] and m < pick[d][1]):
+            pick[d] = (sym, m, c)
+    pts = [(_dt.fromisoformat(st) + _td(minutes=m), c) for sym, m, st, c in rows
+           if pick[st[:10]][:2] == (sym, m)]
+    ends = [t for t, _ in pts]
+    out = []
+    for b in bars:
+        t0 = _dt.fromisoformat(b["t"])
+        i = bisect_right(ends, t0 + _td(minutes=minutes or 1)) - 1   # この足の終わりまでに確定した最後の先物の足
+        out.append(pts[i][1] if i >= 0 and ends[i] > t0 - _td(minutes=30) and ends[i].date() == t0.date() else None)
+    if not any(v is not None for v in out):
+        return None
+    return dict(close=out)
+
+
 def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> ThreadingHTTPServer:
     """target はエンジン、またはモードを切り替えられる App。"""
     app = target if hasattr(target, "request_mode") else None
@@ -463,6 +519,11 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                 at = q.get("at", [""])[0][:40]
                 if at:
                     data = structure_at(data, at)   # 取引から開いたときは、買った時点の割高・割安ゾーン
+                if data and data.get("bars"):
+                    try:
+                        data["fut"] = futures_line(db_path, data["bars"], data.get("minutes"))
+                    except Exception:
+                        data["fut"] = None
                 self._send(json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json")
             elif self.path.split("?")[0] == "/lab":
                 from . import lab
