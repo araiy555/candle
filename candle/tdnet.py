@@ -114,7 +114,7 @@ class Watcher:
     """当日の開示を定期的に見て、新しい「良い変化」（中小型株）と、持ち株の「悪い変化」を通知する。"""
 
     def __init__(self, notify, cap_fn=None, holdings=None, max_cap: float = 1000e8, min_cap: float = 10e8,
-                 state_path: Path | None = None, fetcher=None, on_picked=None):
+                 state_path: Path | None = None, fetcher=None, on_picked=None, on_items=None):
         self.notify = notify
         self.cap_fn = cap_fn                     # 銘柄 → 時価総額（円）。取れなければ None
         self.holdings = set(holdings or [])      # 中長期で持っている銘柄（悪い変化も知らせる）
@@ -122,6 +122,7 @@ class Watcher:
         self.state_path = state_path
         self.fetcher = fetcher or fetch_day
         self.on_picked = on_picked              # 選んだ開示を渡す先（AIで読む など）
+        self.on_items = on_items                # その日の開示の一覧（全部）を渡す先（手元に残す）
         self._caps: dict[str, float | None] = {}
         self._seen: set[str] = set()
         self._seen_day = None
@@ -163,6 +164,11 @@ class Watcher:
         now = (now or datetime.now(JST)).astimezone(JST)
         self._load_seen(now.date())
         items = self.fetcher(now.date())
+        if items and self.on_items:
+            try:
+                self.on_items(now.date(), items)
+            except Exception as e:
+                log.info("開示の一覧を残せませんでした: %s", e)
         picked = []
         for it in items:
             key = f"{it['time']}|{it['code']}|{it['title']}"

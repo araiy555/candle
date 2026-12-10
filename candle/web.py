@@ -105,7 +105,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 <div id="mtf" style="padding:10px 16px 0;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"></div>
 <div id="layers" style="padding:6px 16px 0;font-size:12px;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center" class="mut"><span>表示</span><label class="ly"><input type="checkbox" data-ly="zone"><span style="display:inline-block;width:14px;height:10px;background:#e0525f;opacity:.35;vertical-align:middle"></span><span style="display:inline-block;width:14px;height:10px;background:#1fa38a;opacity:.35;vertical-align:middle;margin-right:3px"></span>割高・割安ゾーン（直近の上昇の真ん中より上が割高、下が割安）</label><label class="ly"><input type="checkbox" data-ly="liq"><span style="display:inline-block;width:16px;border-top:2px solid #e0525f;vertical-align:middle"></span> 外部流動性　<span style="display:inline-block;width:16px;border-top:1px dashed var(--mut);vertical-align:middle"></span> 内部流動性（近い2本ずつ）</label><label class="ly"><input type="checkbox" data-ly="vwap"><span style="display:inline-block;width:16px;border-top:2px solid var(--acc);vertical-align:middle;margin-right:3px"></span>VWAP</label><label class="ly"><input type="checkbox" data-ly="sig">サインの印</label><label class="ly"><input type="checkbox" data-ly="poc"><span style="display:inline-block;width:16px;border-top:2px dashed #d4a700;vertical-align:middle;margin-right:3px"></span>POC（近い2本ずつ）</label><label class="ly"><input type="checkbox" data-ly="fut"><span style="display:inline-block;width:16px;border-top:2px solid #7c5cd6;vertical-align:middle;margin-right:3px"></span>日経225先物（下の段）</label><label class="ly"><input type="checkbox" data-ly="fvg"><span style="display:inline-block;width:16px;height:8px;border:1.5px solid var(--warn);vertical-align:middle;margin-right:3px"></span>FVG</label></div>
 <div class="chart"><svg id="svg" role="img"></svg><div class="tip" id="tip"></div></div>
-<div id="tinfo" style="padding:8px 16px 0;font-size:13px"></div><div id="einfo" style="padding:4px 16px 0;font-size:13px"></div><div class="note" id="note"></div></dialog>
+<div id="tinfo" style="padding:8px 16px 0;font-size:13px"></div><div id="einfo" style="padding:4px 16px 0;font-size:13px"></div><div id="cinfo" style="padding:4px 16px 0;font-size:13px"></div><div class="note" id="note"></div></dialog>
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -331,7 +331,8 @@ async function chart(){if(!cur)return;let d;try{d=await (await fetch('/api/bars?
   else $('note').textContent+=' 青い丸が買い、赤（利益）・緑（損失）の丸が売り。';
   if(!$('tip').style.display||$('tip').style.display==='none')draw(d)}
 let einfoId=null;
-function openChart(sym,trade){cur=sym;einfoId=null;$('einfo').innerHTML='';curTf=0;zN=null;zEnd=0;lastData=null;$('mtf').innerHTML='';curTrade=trade?trade.id:null;curAt=trade?trade.entry_time:null;curDay=trade?dayOf(trade.entry_time):null;$('tinfo').innerHTML='';$('l1').href=`https://finance.yahoo.co.jp/quote/${sym}.T/chart`;$('l2').href=`https://jp.tradingview.com/chart/?symbol=TSE%3A${sym}`;
+function openChart(sym,trade){cur=sym;einfoId=null;$('einfo').innerHTML='';$('cinfo').innerHTML='<span class="mut">会社のデータを読み込み中…</span>';
+  fetch('/api/company?symbol='+encodeURIComponent(sym)).then(r=>r.json()).then(x=>{if(cur===sym)$('cinfo').innerHTML=companyHtml(x.info,'会社のデータ（今）')}).catch(()=>{$('cinfo').innerHTML=''});curTf=0;zN=null;zEnd=0;lastData=null;$('mtf').innerHTML='';curTrade=trade?trade.id:null;curAt=trade?trade.entry_time:null;curDay=trade?dayOf(trade.entry_time):null;$('tinfo').innerHTML='';$('l1').href=`https://finance.yahoo.co.jp/quote/${sym}.T/chart`;$('l2').href=`https://jp.tradingview.com/chart/?symbol=TSE%3A${sym}`;
   $('l3').href=`https://kabutan.jp/stock/chart?code=${sym}`;$('copy').textContent='銘柄コードをコピー';$('kmsg').textContent='';$('svg').innerHTML='';$('dt').textContent=sym;$('dlg').showModal();chart()}
 document.addEventListener('click',async e=>{const c=e.target.closest('[data-close]');if(c){if(!confirm(c.dataset.label+' を成行で決済します。よろしいですか？'))return;
   const id=Number(c.dataset.close);closing.add(id);await fetch('/api/close?id='+id,{method:'POST'});load();return}
@@ -568,6 +569,19 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
             elif self.path.split("?")[0] == "/disclosures":
                 from .disclosure_ai import PAGE as DPAGE
                 self._send(DPAGE.encode("utf-8"), "text/html; charset=utf-8")
+            elif self.path.startswith("/api/company?symbol="):
+                sym = self.path.split("=", 1)[1][:10]
+                if not sym.isalnum():
+                    return self._send(b"bad symbol", "text/plain", 400)
+                comp = getattr(app, "companies", None) if app else None
+                if comp is not None:
+                    info = comp.fetch(sym)
+                elif data_dir:
+                    from .company import disclosures_for
+                    info = dict(symbol=sym, fetched=False, disclosures=disclosures_for(data_dir, sym))
+                else:
+                    info = None
+                self._send(json.dumps(dict(info=info), ensure_ascii=False).encode("utf-8"), "application/json")
             elif self.path.startswith("/api/trade-info?id="):
                 tid = self.path.split("=", 1)[1]
                 info = trade_info(db_path, int(tid)) if tid.isdigit() else None

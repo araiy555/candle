@@ -89,6 +89,7 @@ class PaperEngine:
         self.open_active: list[dict] = []                  # 目標・損切りのどちらに先に届くかを見ている検知
         self.dip_params = discount.DipParams()
         self.entry_meta: dict = {}           # 合図 → 判定の条件と数値（買った時のデータとして残す）
+        self.company_fn = None               # 銘柄 → 会社のデータ（手元にある分だけ。ネットに行かない）
         self.dip_trace: dict | None = None   # シミュレーション用：銘柄 → [(足の開始, 通った条件の数, 買わない理由)]
         self._dip_lost: set = set()      # 割安ゾーンの押し目で、その日に負けた銘柄（銘柄, 日付）
         self.dip_on = True        # 通知をオフにしていても、自動売買に使うので、いつも判定する
@@ -1108,7 +1109,7 @@ class PaperEngine:
             prev_close=q.get("PreviousClose"), change_pct=q.get("ChangePreviousClosePer"),
             volume=msg.get("TradingVolume") or q.get("TradingVolume"), value=msg.get("TradingValue"),
             range_pct=t.range_pct, day_range_pct=self.day_range_pct(sym), range_used=t.range_used,
-            htf=t.htf, hourly=self.hourly_trend(sym),
+            htf=t.htf, hourly=self.hourly_trend(sym) if self.history.get(sym) else None,
             board=dict(sells=sells, buys=buys, sell_qty=sq, buy_qty=bq,
                        buy_ratio=bq / (sq + bq) * 100 if sq + bq else None,
                        over=msg.get("OverSellQty"), under=msg.get("UnderBuyQty")) if sells or buys else None,
@@ -1116,6 +1117,11 @@ class PaperEngine:
                         fut=mk.get("fut"), topix=mk.get("topix"), breadth=mk.get("breadth")),
             bars=[[b.start.isoformat(), b.open, b.high, b.low, b.close, b.volume] for b in bars],
         )
+        if self.company_fn is not None:
+            try:
+                info["company"] = self.company_fn(sym)
+            except Exception as e:
+                info["company"] = dict(error=str(e)[:120])
         if meta:
             info["conditions"] = meta.get("conditions")
             m = meta.get("metrics") or {}

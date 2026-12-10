@@ -44,6 +44,7 @@ class App:
         self._hist_started = False
         self.kull = None                # クラマギ式の候補探し（公開データを使うときだけ）
         self.tdnet = None               # 適時開示のチェック（中長期の補助）
+        self.companies = None           # 会社のデータ（PER・開示など。1日1回）
 
     # --- 受信側（collector）から呼ばれる ---------------------------------------
     def setup(self, store) -> None:
@@ -85,6 +86,7 @@ class App:
         self.engine.load_history(symbols, minutes)
         self.fetch_history(symbols)
         self.start_kullamaggie(symbols, names)
+        self.start_companies(symbols)
         self.start_tdnet()
 
     def start_tdnet(self) -> None:
@@ -101,12 +103,7 @@ class App:
         except OSError:
             holdings = []
 
-        def cap(symbol):
-            client = self.client
-            if client is None:
-                return None
-            v = (client.symbol_info(symbol) or {}).get("TotalMarketValue")
-            return float(v) if v else None
+        cap = self._cap
 
         on_picked = None
         if self.cfg.tdnet_ai_limit > 0:
@@ -117,10 +114,30 @@ class App:
                 log.info("開示をAI（Claude Code）で読みます（1日 %d 件まで）", self.cfg.tdnet_ai_limit)
             else:
                 log.info("Claude Code（claude コマンド）が見つからないため、開示はAIで読まずに表題だけ残します")
+        from .company import save_day
         self.tdnet = Watcher(self.notify or (lambda *a: None), cap_fn=cap, holdings=holdings,
-                             state_path=self.cfg.data_dir / "tdnet_seen.json", on_picked=on_picked)
+                             state_path=self.cfg.data_dir / "tdnet_seen.json", on_picked=on_picked,
+                             on_items=lambda day, items: save_day(self.cfg.data_dir, day, items))
         self.tdnet.start()
         log.info("適時開示のチェックを始めました（持ち株 %d 銘柄）", len(holdings))
+
+    def _cap(self, symbol):
+        """時価総額（円）。kabuステーションAPIから。取れなければ None。"""
+        client = self.client
+        if client is None:
+            return None
+        v = (client.symbol_info(symbol) or {}).get("TotalMarketValue")
+        return float(v) if v else None
+
+    def start_companies(self, symbols: list[str]) -> None:
+        """会社のデータ（PER・開示など）を、監視銘柄の分だけ先に取っておく（別スレッド）。"""
+        if not self.cfg.fetch_history or os.environ.get("CANDLE_NO_HISTORY"):
+            return
+        from .company import Companies
+        if self.companies is None:
+            self.companies = Companies(self.cfg.data_dir, cap_fn=self._cap)
+            self.engine.company_fn = self.companies.cached
+        self.companies.prefetch(list(symbols))
 
     # --- クラマギ式（通知のみ） ---------------------------------------------------
     def start_kullamaggie(self, symbols: list[str], names: dict[str, str]) -> None:
@@ -337,6 +354,7 @@ class App:
         else:
             engine = PaperEngine(self.store, risk, trade_enabled=mode != "watch", **common)
         engine.on_auto_chart = self.chart_switcher
+        engine.company_fn = self.companies.cached if getattr(self, "companies", None) else None   # 買った時の会社のデータ
         flag = cfg.data_dir / "auto_chart.txt"
         engine.auto_chart = flag.exists() and flag.read_text().strip() == "1"
         if old is not None:   # 受信済みの足や価格は引き継ぐ（切り替えで判定を途切れさせない）

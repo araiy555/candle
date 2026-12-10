@@ -30,4 +30,23 @@ function entryInfoHtml(x){
   else out.push(box('板（買った時）','<span class="mut">板のデータがありません（板を受信していない銘柄、または検証の再生）</span>'));
   if(x.bars&&x.bars.length)out.push(box('直前の足',`<table style="width:100%;font-size:12px"><tr class="mut"><td>時刻</td><td>始値</td><td>高値</td><td>安値</td><td>終値</td><td>出来高</td></tr>`+
     x.bars.slice().reverse().map(r=>`<tr><td>${T(r[0]).slice(0,5)}</td><td>${N(r[1],1)}</td><td>${N(r[2],1)}</td><td>${N(r[3],1)}</td><td class="${r[4]>r[1]?'pos':r[4]<r[1]?'neg':''}">${N(r[4],1)}</td><td>${N(r[5])}</td></tr>`).join('')+'</table>'));
-  return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:8px;margin-top:6px">${out.join('')}</div>`}
+  let html=`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:8px;margin-top:6px">${out.join('')}</div>`;
+  if(x.company)html+=companyHtml(x.company,'会社のデータ（買った時）');
+  return html}
+/* 会社のデータ（PER・PBR・配当・時価総額と、最近の適時開示） */
+function companyHtml(c,title){
+  if(!c)return '';
+  const E=s=>String(s==null?'':s).replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+  const N=(v,d=0)=>v==null||isNaN(v)?'—':Number(v).toLocaleString('ja-JP',{minimumFractionDigits:d,maximumFractionDigits:d});
+  const cap=v=>v==null?'—':v>=1e12?N(v/1e12,2)+'兆円':N(v/1e8,0)+'億円';
+  const VC={'有望':'pos','見送り':'neg'};
+  let h=`<div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-top:8px"><div style="font-weight:700;margin-bottom:4px">${E(title)}${c.industry?`　<span class="mut" style="font-weight:400">${E(c.industry)}</span>`:''}</div>`;
+  h+=`<div style="display:flex;flex-wrap:wrap;gap:4px 22px;font-size:13px"><span><span class="mut">PER（会社予想）</span> <b>${c.per==null?'—':N(c.per,1)+'倍'}</b></span><span><span class="mut">PBR</span> <b>${c.pbr==null?'—':N(c.pbr,2)+'倍'}</b></span>`+
+     `<span><span class="mut">配当利回り</span> <b>${c.div_yield==null?'—':N(c.div_yield,2)+'%'}</b></span><span><span class="mut">EPS</span> ${N(c.eps,1)}</span><span><span class="mut">BPS</span> ${N(c.bps,0)}</span><span><span class="mut">時価総額</span> <b>${cap(c.cap)}</b></span></div>`;
+  if(c.error)h+=`<div class="mut" style="font-size:12px">${E(c.error)}</div>`;
+  else if(c.fetched===false&&c.per==null)h+=`<div class="mut" style="font-size:12px">PERなどはまだ取っていません（起動後に監視銘柄の分から順に取ります）</div>`;
+  const ds=c.disclosures||[];
+  h+=`<div style="margin-top:6px;font-weight:700;font-size:13px">最近の適時開示 <span class="mut" style="font-weight:400">${ds.length?ds.length+'件（新しい順）':'1か月以内はありません'}</span></div>`;
+  h+=ds.map(d=>`<div style="font-size:12.5px;border-top:1px solid var(--line);padding:3px 0;white-space:normal">${E(d.day.slice(5).replace('-','/'))} ${E(d.time||'')} ${d.url?`<a href="${E(d.url)}" target="_blank" rel="noopener">${E(d.title)}</a>`:E(d.title)}`+
+    (d.verdict?`　<b class="${VC[d.verdict]||''}">AI：${E(d.verdict)}（${E(d.score)}/5）</b> <span class="mut">${E(d.point||'')}${d.per_new!=null?`　予想PER ${N(d.per_now,1)}→${N(d.per_new,1)}倍`:''}</span>`:'')+'</div>').join('');
+  return h+'</div>'}
