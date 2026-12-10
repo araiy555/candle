@@ -86,6 +86,7 @@ class PaperEngine:
         self._frames: dict[str, tuple] = {}
         self.open_active: list[dict] = []                  # 目標・損切りのどちらに先に届くかを見ている検知
         self.dip_params = discount.DipParams()
+        self.dip_trace: dict | None = None   # シミュレーション用：銘柄 → [(足の開始, 通った条件の数, 買わない理由)]
         self._dip_lost: set = set()      # 割安ゾーンの押し目で、その日に負けた銘柄（銘柄, 日付）
         self.dip_on = True        # 通知をオフにしていても、自動売買に使うので、いつも判定する
         self.targets: dict = {}
@@ -311,10 +312,18 @@ class PaperEngine:
         h.append(bar)
         self.last_bar = bar.end
         if not bar.complete or bar.start.time() >= self.exit_after or self.in_quiet_open(bar.end):
+            if self.dip_trace is not None:
+                self._dip_note(bar, -1, "足が欠けている（データの抜け）" if not bar.complete else
+                               "寄り付き直後で判定しない時間" if self.in_quiet_open(bar.end) else "引けの手じまいの時刻を過ぎた")
             return
         if bar.close < self.settings.min_price:
+            if self.dip_trace is not None:
+                self._dip_note(bar, -1, f"株価が{self.settings.min_price:,.0f}円未満なので対象外（設定）")
             return   # 株価の低い銘柄は対象外（1ティックが相対的に大きく、足の形が崩れやすい）
         if self.is_ranging(bar.symbol):
+            if self.dip_trace is not None:
+                self._dip_note(bar, -1, f"値動きが小さい（足の平均値幅率 {self.range_pct(bar.symbol):.2f}% が設定の"
+                                        f"{self.settings.min_range_pct:.2f}%未満）ので判定しない")
             return   # 値動きが小さい（レンジ）間は、通知も売買もしない
         window = contiguous_tail(list(h)[-80:])
         self._check_fvg(bar, h)
@@ -785,14 +794,24 @@ class PaperEngine:
         """足の確定ごとに、割安ゾーンの押し目から戻し始めたかを判定して通知・記録する（売買はしない）。"""
         if not self.dip_on:
             return
-        sig = discount.detect(list(history)[-330:], self.dip_params)
+        tr: dict | None = {} if self.dip_trace is not None else None
+        sig = discount.detect(list(history)[-330:], self.dip_params, tr)
         if sig is None:
+            if tr is not None:
+                k = tr.get("passed", 0)
+                self._dip_note(bar, k, tr.get("why") or (f"「{discount.STAGES[k]}」がまだ" if k < len(discount.STAGES) else ""))
             return
         if self._dip_gap(history, sig.metrics["leg_time"]):
+            if tr is not None:
+                self._dip_note(bar, len(discount.STAGES), "条件はそろったが、足が抜けている（受信の途切れ）ので使わない")
             return          # 受信が途切れて足が抜けている間の判定は、値動きを見誤るので使わない
         key = (bar.symbol, sig.metrics["leg_time"])           # 同じ上昇については1回だけ
         if key in self._dip_done:
+            if tr is not None:
+                self._dip_note(bar, len(discount.STAGES), "この上昇ではもう合図を出した（1つの上昇で1回だけ）")
             return
+        if tr is not None:
+            self._dip_note(bar, len(discount.STAGES), "条件がそろった → 合図")
         self._dip_done.add(key)
         self.seen.add((DIP_STRATEGY, bar.symbol, bar.end.isoformat()))
         name = STRATEGY_BY_ID[DIP_STRATEGY].name
@@ -823,6 +842,12 @@ class PaperEngine:
         elif self._wants(DIP_STRATEGY):
             self._signal(self.mode, DIP_STRATEGY, bar.symbol, sig.time, sig.price, sig.low, "通知のみ",
                          sig.note, self.vwap(bar.symbol))
+
+    def _dip_note(self, bar: Bar, passed: int, text: str) -> None:
+        """シミュレーション用に、押し目買いの判定の結果を残す（前と同じなら残さない）。"""
+        rows = self.dip_trace.setdefault(bar.symbol, [])
+        if not rows or rows[-1][1:] != (passed, text):
+            rows.append((bar.start, passed, text))
 
     def _resolve_va(self, now: datetime) -> None:
         """バリューエリア上抜けの検知が、利確と損切りのどちらに先に届いたか（引けまで）を記録する。"""

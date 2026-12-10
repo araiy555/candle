@@ -300,7 +300,7 @@ def fetch_index(store, now: int) -> int:
 
 def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "tweezer",
                   index: dict | None = None, dip_params=None, topix: dict | None = None,
-                  signals_out: list | None = None) -> list:
+                  signals_out: list | None = None, trace_out: dict | None = None) -> list:
     """保存した足を、時刻順に、テストモードのエンジンへ流す。設定画面の内容で売買した結果（取引の一覧）を返す。
 
     足の中の値動きは「始値→（陽線なら安値→高値、陰線なら高値→安値）→終値」の順とみなす。
@@ -330,6 +330,8 @@ def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "twee
     eng.sweep_on, eng.fvg_kinds, eng.va_on, eng.dip_on, eng.walls, eng.opening = False, set(), False, dip, None, None
     if dip_params is not None:
         eng.dip_params = dip_params
+    if trace_out is not None:
+        eng.dip_trace = trace_out        # 足ごとの押し目買いの判定（買わない理由）を残す
     if index or topix:
         src = ({INDEX: "fut"} if index else {}) | ({TOPIX: "topix"} if topix else {})
         eng.market.set_sources(src, {"fut": "日経平均", "topix": "TOPIX"}, {})

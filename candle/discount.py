@@ -90,10 +90,10 @@ STAGES = ("上昇あり", "割安ゾーンまで押した", "割高ゾーンか�
           "内部流動性かFVGにタッチ", "買う値段が割安ゾーンの中", "リスクリワードが足りる")
 
 
-def _stop(trace, passed: int):
-    """判定をどこまで通ったか（trace["passed"]）を残して None を返す。調査用。"""
+def _stop(trace, passed: int, why: str = ""):
+    """判定をどこまで通ったか（trace["passed"]）と、特別な理由（trace["why"]）を残して None を返す。調査用。"""
     if trace is not None:
-        trace["passed"] = passed
+        trace["passed"], trace["why"] = passed, why
     return None
 
 
@@ -137,13 +137,13 @@ def detect(bars: Sequence[Bar], p: DipParams | None = None, trace: dict | None =
         if not cur.close > confirm:
             return _stop(trace, 3)
         if any(b.close > confirm for b in bars[j + 1:-1]):
-            return _stop(trace, 3)                               # すでに抜けていた（そのとき判定済み）
+            return _stop(trace, 3, "戻り高値はすでに抜けた後（そのときに判定済み）")   # すでに抜けていた
         if p.vol_mult > 0:
             prev = [b.volume for b in bars[-21:-1]]
             if not prev or cur.volume < p.vol_mult * sum(prev) / len(prev):
                 return _stop(trace, 3)                           # 抜けた足の出来高が少ない（買いが入っていない）
     if cur.start.strftime("%H:%M") >= p.last_entry:
-        return _stop(trace, 4)
+        return _stop(trace, 4, f"{p.last_entry}を過ぎたので買わない（買うのは{p.last_entry}まで）")
     tol = dip * p.touch_tol
     # タッチしたもの：割安ゾーンの内部流動性（押しの前にできた、まだ割られていなかった安値）か、FVG
     pool = [lv for lv in leg_lows(bars, il, ih) if lv <= mid and dip <= lv + tol]

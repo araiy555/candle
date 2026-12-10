@@ -145,7 +145,8 @@ def _trade_row(t, names: dict) -> dict:
                 hour=t.entry_time.strftime("%H") + "時台", week="月火水木金土日"[t.entry_time.weekday()])
 
 
-def _replay(cfg, days: dict, index: dict, p: dict, strategy: str, minutes: int, signals_out: list | None = None):
+def _replay(cfg, days: dict, index: dict, p: dict, strategy: str, minutes: int, signals_out: list | None = None,
+            trace_out: dict | None = None):
     """実際のプログラム（テストモード）に足を流して、売買の結果を返す。"""
     from dataclasses import replace as _replace
 
@@ -163,7 +164,7 @@ def _replay(cfg, days: dict, index: dict, p: dict, strategy: str, minutes: int, 
                       be_at=float(p.get("be_at", dp.be_at)), runner_pct=float(p.get("runner_pct", 0) or 0),
                       stop_buffer=float(p.get("stop_buffer_pct", dp.stop_buffer * 100)) / 100,
                       min_rr=float(p.get("min_rr", dp.min_rr)), no_retry=bool(p.get("no_retry", True)))
-        trades = dipcheck.replay_engine(days, settings, strategy="dip", dip_params=dp, signals_out=signals_out, **mkt)
+        trades = dipcheck.replay_engine(days, settings, strategy="dip", dip_params=dp, signals_out=signals_out, trace_out=trace_out, **mkt)
         return trades, "押し目買い（割安ゾーン）"
     trades = dipcheck.replay_engine(days, settings, htf=bool(p.get("htf_down_skip")), signals_out=signals_out, **mkt)
     return trades, f"毛抜き底（{minutes}分足）"
@@ -220,7 +221,10 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
     shown = dates[-ndays:]
     progress(f"{shown[0]}〜{shown[-1]} の売買を再現しています（{len({s for s, d in days if d in shown})}銘柄）")
     sigs: list = []
-    trades, title = _replay(cfg, days, index, p, strategy, minutes, sigs)
+    trace: dict = {} if strategy == "dip" else None
+    # 売買の条件は、テスト売買と同じ（管理画面の設定と、押し目買いの決まった条件）。画面の入力は使わない
+    p = {k: p[k] for k in ("source", "day", "ndays", "strategy", "top", "minutes", "symbols") if k in p}
+    trades, title = _replay(cfg, days, index, p, strategy, minutes, sigs, trace)
     sessions, rows_all = [], []
     for n, d in enumerate(shown, 1):
         rows = [_trade_row(t, names) for t in sorted(trades, key=lambda t: t.entry_time)
@@ -235,13 +239,18 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
         # 合図（買った・見送った）。見送りは理由つき（1時間足が上向きでない・資金の上限 など）
         signals = sorted(([x["time"][11:16], x["symbol"], x["price"], x["action"], x["note"] or ""] for x in sigs
                           if x["time"][:10] == d), key=lambda x: x[0])
-        sessions.append(dict(day=d, trades=rows, bars=bars, zones=zones, signals=signals, summary=_stats([r["pnl"] for r in rows]),
+        # 足ごとの判定（どの条件まで通ったか・買わない理由）。変わったときだけ
+        checks = {sym: [[t.strftime("%H:%M"), k, why] for t, k, why in v if t.strftime("%Y-%m-%d") == d]
+                  for sym, v in (trace or {}).items()}
+        sessions.append(dict(day=d, trades=rows, bars=bars, zones=zones, signals=signals, checks=checks, summary=_stats([r["pnl"] for r in rows]),
                              index=[[b.start.strftime("%H:%M"), b.close] for b in index["fut"].get(d, [])]))
     s = _stats([r["pnl"] for r in rows_all])
     syms = {sym for x in sessions for sym in x["bars"]}
     s.update(day=shown[-1], days=len(shown), symbols=len(syms))
     span = shown[0] if len(shown) == 1 else f"{shown[0]}〜{shown[-1]}（{len(shown)}日）"
+    from .discount import STAGES
     return dict(title=f"シミュレーション {span} {title}", summary=s, day=shown[-1], minutes=minutes, strategy=strategy,
+                stages=list(STAGES),
                 sessions=sessions, names={k: names.get(k, "") for k in syms})
 
 

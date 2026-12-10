@@ -389,12 +389,14 @@ def test_sim_returns_signals_with_skip_reason(tmp_path):
         st.save_bars([type(b)(b.symbol, b.start + timedelta(days=n), 1, b.open, b.high, b.low, b.close, b.volume,
                               b.ticks, b.complete, b.vwap) for b in base])
     day2 = (base[0].start + timedelta(days=1)).strftime("%Y-%m-%d")
-    ok = lab.run_sim(cfg, dict(source="local", day=day2, ndays=2, htf_up=False, last_entry="14:30"))
-    assert [len(x["trades"]) for x in ok["sessions"]] == [1, 1]
-    assert all(x["signals"] and x["signals"][0][3] == "entry" for x in ok["sessions"])
-    skip = lab.run_sim(cfg, dict(source="local", day=day2, ndays=1, htf_up=True, last_entry="14:30"))
-    (sess,) = skip["sessions"]
-    assert not sess["trades"] and sess["signals"][0][3] == "1時間足が上向きでない"   # 見送りは理由つきで返す
+    # 画面の入力（htf_up=False など）は使わず、テスト売買と同じ条件（1時間足が上向きのときだけ買う）で流す
+    r = lab.run_sim(cfg, dict(source="local", day=day2, ndays=2, htf_up=False, last_entry="14:30"))
+    assert [len(x["trades"]) for x in r["sessions"]] == [0, 0]
+    sess = r["sessions"][-1]
+    assert sess["signals"][0][3] == "1時間足が上向きでない"                     # 見送りは理由つきで返す
+    ck = sess["checks"]["5803"]
+    assert any(k == len(r["stages"]) and "合図" in why for _, k, why in ck)    # 条件がそろった足
+    assert any(0 <= k < len(r["stages"]) and why for _, k, why in ck)         # そろわない足は、足りない条件
     assert sess["zones"]["5803"]
 
 
