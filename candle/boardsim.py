@@ -406,6 +406,10 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         try:                                   # 板読みの形（売り吸収・買い連続・売り枯れ など。表示だけ）
             reads = [dict(t=e["t"], time=e["time"], kind=e["kind"], price=e["price"], text=e["text"], after=e["after"])
                      for e in read_board(boards[c], trades.get(c, []))]
+            from .algoread import detect as read_algo
+            reads += [dict(t=e["t"], time=e["time"], kind="a_" + e["kind"], price=e["price"], text=e["text"], hit=e["hit"])
+                      for e in read_algo(boards[c], trades.get(c, []))]
+            reads.sort(key=lambda e: e["t"])
         except Exception as e:                 # 表示用なので、失敗してもシミュレーションは続ける
             reads = []
             progress(f"{c} の板読みを計算できませんでした: {e}")
