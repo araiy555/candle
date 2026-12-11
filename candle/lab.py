@@ -322,7 +322,12 @@ def dip_report(compare: list, dates: list, nsym: int) -> list:
         out.append("・" + line(c) + f"　→ 今のルールより {diff:+,.0f}円（回数 {(c.get('n') or 0) - (base.get('n') or 0):+d}）")
     ok = [c for c in compare[1:] if (c.get("n") or 0) >= 10]
     best = max(ok, key=lambda c: c["total"], default=None)
-    if best is None or best["total"] <= (base.get("total") or 0):
+    few = max((c for c in compare[1:] if (c.get("n") or 0) and (c.get("total") or 0) > (base.get("total") or 0)),
+              key=lambda c: c["total"], default=None)
+    if (best is None or best["total"] <= (base.get("total") or 0)) and few is not None and (best is None or few is not best):
+        out.append(f"まとめ：「{few['name']}」は今のルールより {few['total'] - (base.get('total') or 0):+,.0f}円 良かったですが、"
+                   f"売買が{few['n']}回と少ないので、まだ判断できません。別の期間でも確かめてください。")
+    elif best is None or best["total"] <= (base.get("total") or 0):
         out.append("まとめ：追加の条件で、今のルールより良くなるものはありませんでした。今のルールのままでよさそうです。")
     else:
         better_pf = (best.get("pf") or 0) >= (base.get("pf") or 0)
