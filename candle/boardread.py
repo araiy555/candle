@@ -41,6 +41,19 @@ KINDS = {
 }
 
 
+# 「連（買い連続型）」で実際に売買したら：形が出た1秒後の売り気配で買い、買い気配で売る（スプレッド込み・手数料なし）
+# (名前, 持つ最大秒, 利確%, 損切%)
+EXITS = (
+    ("1分たったら売る", 60, None, None),
+    ("5分たったら売る", 300, None, None),
+    ("+0.3%で利確・-0.3%で損切（最大5分）", 300, 0.3, -0.3),
+    ("+0.5%で利確・-0.3%で損切（最大10分）", 600, 0.5, -0.3),
+)
+YEN = 1_000_000                # 1回あたり100万円分を買ったとして計算
+BANDS = (("9:05〜10:00", 9 * 3600, 10 * 3600), ("10:00〜11:30", 10 * 3600, LUNCH[0]),
+         ("12:30〜12:35（後場の寄り）", LUNCH[1], LUNCH[1] + 300), ("12:35〜15:20", LUNCH[1] + 300, CLOSE))
+
+
 def hms(t: float) -> str:
     t = int(t)
     return f"{t // 3600:02d}:{t // 60 % 60:02d}:{t % 60:02d}"
@@ -143,8 +156,69 @@ def detect(board: list, trades: list) -> list[dict]:
                 for h in (60, 300):        # 売り気配で買って、h 秒後に買い気配で売ると（スプレッド込み）
                     ev[f"trade{h}"] = (round((rows[k + h]["bid"] / r["ask"] - 1) * 100, 4)
                                        if ok(h) and rows[k + h]["bid"] > 0 else None)
+                if kind == "sweep":
+                    ev["exits"] = _exits(rows, k)
                 events.append(ev)
     return events
+
+
+def _exits(rows: list, k: int) -> list:
+    """形が出た1秒後に売り気配で買い、EXITS のそれぞれのやり方で買い気配で売る。[[損益%, 売った時刻(秒)] or None, …]"""
+    e = k + 1
+    if e >= len(rows) or rows[e]["ask"] <= 0 or rows[e]["t"] > END:
+        return [None] * len(EXITS)
+    px = rows[e]["ask"]
+    out = []
+    for _name, hold, tp, sl in EXITS:
+        res = None
+        for i in range(e + 1, min(len(rows), e + hold + 1)):
+            r = rows[i]
+            if r["t"] >= AUCTION:
+                break
+            if r["bid"] <= 0:
+                continue
+            pnl = (r["bid"] / px - 1) * 100
+            res = [round(pnl, 4), r["t"]]
+            if (tp is not None and pnl >= tp) or (sl is not None and pnl <= sl):
+                break
+        out.append(res)
+    return out
+
+
+def sweep_trades(events: list[dict], days: list[str]) -> dict:
+    """「連」で売買したらいくらになったか。同じ銘柄は、売るまで次を買わない。1回100万円分。"""
+    half = set(days[:max(1, len(days) // 2)])
+    ev = sorted((e for e in events if e["kind"] == "sweep" and e.get("exits")), key=lambda e: (e["day"], e["symbol"], e["t"]))
+    out = []
+    for i, (name, _hold, _tp, _sl) in enumerate(EXITS):
+        trades, busy = [], {}
+        for e in ev:
+            x = e["exits"][i]
+            if x is None or busy.get((e["day"], e["symbol"]), -1) >= e["t"]:
+                continue
+            busy[(e["day"], e["symbol"])] = x[1]
+            trades.append(dict(day=e["day"], t=e["t"], pct=x[0], yen=x[0] / 100 * YEN))
+        per_day = {d: 0.0 for d in days}
+        for t in trades:
+            per_day[t["day"]] += t["yen"]
+        run_, peak, dd = 0.0, 0.0, 0.0
+        for d in days:
+            run_ += per_day[d]
+            peak = max(peak, run_)
+            dd = min(dd, run_ - peak)
+        n = len(trades)
+        out.append(dict(
+            name=name, n=n, wins=sum(1 for t in trades if t["pct"] > 0),
+            total=round(sum(t["yen"] for t in trades)), avg=round(sum(t["yen"] for t in trades) / n) if n else None,
+            best=round(max((t["yen"] for t in trades), default=0)), worst=round(min((t["yen"] for t in trades), default=0)),
+            first=round(sum(t["yen"] for t in trades if t["day"] in half)),
+            second=round(sum(t["yen"] for t in trades if t["day"] not in half)),
+            plus_days=sum(1 for d in days if per_day[d] > 0), minus_days=sum(1 for d in days if per_day[d] < 0),
+            worst_day=round(min(per_day.values(), default=0)), drawdown=round(dd),
+            days={d: round(v) for d, v in per_day.items()},
+            bands=[dict(name=b, n=len(v := [t for t in trades if lo <= t["t"] < hi]), total=round(sum(t["yen"] for t in v)),
+                        wins=sum(1 for t in v if t["pct"] > 0)) for b, lo, hi in BANDS]))
+    return dict(yen=YEN, exits=out)
 
 
 def baseline(board: list, trades: list, step: int = 10) -> list[dict]:
@@ -242,9 +316,11 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     s = summarize(events, base, sel)
     for k in s["kinds"]:
         k["verdict"] = verdict(k, s["base"])
+    s["sweep_trade"] = sweep_trades(events, sel)
     ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]
     for e in ex:
         e.pop("path", None)
+        e.pop("exits", None)
     span = sel[0] if len(sel) == 1 else f"{sel[0]}〜{sel[-1]}"
     return dict(title=f"板読み {span}（{len(sel)}日・{len(used)}銘柄）", summary=dict(n=len(events), days=len(sel), symbols=len(used)),
                 **s, events=ex)

@@ -130,6 +130,9 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <button class="main" id="runBr">分析する</button><span id="brStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="brPast"></select></label></div></section>
 <div id="brResult" hidden>
 <section><h2 id="brTitle"></h2><div class="scroll"><table id="brTable"></table></div><div class="mut" style="margin-top:6px">値動きは気配の仲値の変化（平均）。かっこ内は上がった割合（「補」「消」は下がった割合）。「買って売ると」は売り気配で買って、1分後・5分後に買い気配で売った場合（スプレッド込み・手数料なし）。</div></section>
+<section id="brTradeBox" hidden><h2>連（買い連続型）で売買したら</h2><div id="brTradeNote" class="mut" style="margin-bottom:6px"></div><div class="scroll"><table id="brTrade"></table></div>
+<h2 style="margin-top:12px">時間帯ごと（<select id="brTradeSel"></select>）</h2><div class="scroll"><table id="brTradeBand"></table></div>
+<h2 style="margin-top:12px">日ごと</h2><div class="scroll"><table id="brTradeDay"></table></div></section>
 <section><h2>形が出たあとの値動き（平均・%。点線＝ふだん）</h2><svg id="brPath" viewBox="0 0 1000 300" style="height:300px"></svg></section>
 <section><h2>見つかった形（新しい順。押すと、板のシミュレーションでその場面を見る） <select id="brKind"></select></h2><div class="scroll" style="max-height:420px"><table id="brEvents"></table></div></section>
 </div></div>
@@ -367,7 +370,7 @@ const cell=(k,h)=>{const a=k['a'+h],u=k.sign<0?k['d'+h]:k['u'+h];return `<td cla
 const row=(k,name,desc)=>`<tr><td class="l"><b style="color:${KCOL[k.key]||'inherit'}">${KCH[k.key]?KCH[k.key]+' ':''}${esc(name)}</b><br><span class="mut">${esc(desc)}</span></td><td>${(k.n||0).toLocaleString()}</td>${[30,60,180,300].map(h=>cell(k,h)).join('')}<td class="${cls(k.t60)}">${p2(k.t60)}</td><td class="${cls(k.t300)}">${p2(k.t300)}</td><td class="l">${esc(k.verdict||'')}</td></tr>`;
 $('brTable').innerHTML='<tr><th class="l">形</th><th>件数</th><th>30秒後</th><th>1分後</th><th>3分後</th><th>5分後</th><th>買って売ると 1分</th><th>5分</th><th class="l">判定</th></tr>'+
 r.kinds.map(k=>row(k,k.name,k.desc+`（${k.symbols}銘柄）`)).join('')+row(Object.assign({sign:1},b),'ふだん','10秒おきのどの時点でも');
-drawBrPath(r);$('brKind').innerHTML='<option value="">全部</option>'+r.kinds.map(k=>`<option value="${k.key}">${KCH[k.key]} ${esc(k.name)}（${k.n}）</option>`).join('');drawBrEvents()}
+drawBrTrade(r);drawBrPath(r);$('brKind').innerHTML='<option value="">全部</option>'+r.kinds.map(k=>`<option value="${k.key}">${KCH[k.key]} ${esc(k.name)}（${k.n}）</option>`).join('');drawBrEvents()}
 function drawBrPath(r){const X=r.path_x,ks=r.kinds.filter(k=>k.n),svg=$('brPath');if(!ks.length){svg.innerHTML='<text x="10" y="20" fill="var(--mut)">形が見つかりませんでした</text>';return}
 const vals=ks.flatMap(k=>k.path.filter(v=>v!=null)).concat([0]);let lo=Math.min(...vals),hi=Math.max(...vals);const pd=(hi-lo)*0.1||0.01;lo-=pd;hi+=pd;
 const x=i=>40+i/(X.length-1)*900,y=v=>10+(hi-v)/(hi-lo)*250;let g=`<line x1="40" x2="940" y1="${y(0)}" y2="${y(0)}" stroke="var(--mut)" stroke-dasharray="4 4"/>`;
@@ -378,6 +381,15 @@ g+=`<polyline points="${pts}" fill="none" stroke="${KCOL[k.key]}" stroke-width="
 function drawBrEvents(){if(!br)return;const f=$('brKind').value,ev=br.events.filter(e=>!f||e.kind===f).slice(0,300);
 $('brEvents').innerHTML='<tr><th class="l">日付</th><th class="l">時刻</th><th class="l">銘柄</th><th class="l">形</th><th>値段</th><th>1分後</th><th>5分後</th><th class="l">中身</th></tr>'+ev.map(e=>`<tr class="row" data-brgo="${esc(e.day)}|${esc(e.symbol)}|${e.t}"><td class="l">${esc(e.day.slice(5))}</td><td class="l">${esc(e.time)}</td><td class="l">${esc(e.symbol)}</td><td class="l"><b style="color:${KCOL[e.kind]}">${KCH[e.kind]} ${KNAME[e.kind]}</b></td><td>${Number(e.price).toLocaleString()}</td><td class="${cls(e.after['60'])}">${p2(e.after['60'])}</td><td class="${cls(e.after['300'])}">${p2(e.after['300'])}</td><td class="l" style="white-space:normal;min-width:320px">${esc(e.text)}</td></tr>`).join('')}
 $('brKind').onchange=drawBrEvents;
+function drawBrTrade(r){const st=r.sweep_trade;$('brTradeBox').hidden=!st;if(!st)return;
+$('brTradeNote').innerHTML=`「連」が出た<b>1秒後の売り気配で${(st.yen/10000).toLocaleString()}万円分</b>買い、下のやり方で<b>買い気配で売った</b>場合（スプレッド込み・<b>手数料なし</b>）。同じ銘柄は、売るまで次を買いません。15:25の板寄せの前には必ず売ります。`;
+$('brTrade').innerHTML='<tr><th class="l">売り方</th><th>売買</th><th>勝率</th><th>合計</th><th>1回平均</th><th>いちばん勝った</th><th>いちばん負けた</th><th>勝った日／負けた日</th><th>いちばん悪い日</th><th>いちばん減った幅</th><th>前半の日</th><th>後半の日</th></tr>'+
+st.exits.map(x=>`<tr><td class="l">${esc(x.name)}</td><td>${x.n}回</td><td>${x.n?Math.round(x.wins/x.n*100)+'%':'—'}</td><td class="${cls(x.total)}"><b>${yen(x.total)}</b></td><td class="${cls(x.avg)}">${yen(x.avg)}</td><td class="${cls(x.best)}">${yen(x.best)}</td><td class="${cls(x.worst)}">${yen(x.worst)}</td><td>${x.plus_days}日／${x.minus_days}日</td><td class="${cls(x.worst_day)}">${yen(x.worst_day)}</td><td class="${cls(x.drawdown)}">${yen(x.drawdown)}</td><td class="${cls(x.first)}">${yen(x.first)}</td><td class="${cls(x.second)}">${yen(x.second)}</td></tr>`).join('');
+$('brTradeSel').innerHTML=st.exits.map((x,i)=>`<option value="${i}"${i===1?' selected':''}>${esc(x.name)}</option>`).join('');drawBrTradeSel()}
+function drawBrTradeSel(){const st=br&&br.sweep_trade;if(!st)return;const x=st.exits[+$('brTradeSel').value||0];
+$('brTradeBand').innerHTML='<tr><th class="l">時間帯</th><th>売買</th><th>勝率</th><th>合計</th></tr>'+x.bands.map(b=>`<tr><td class="l">${esc(b.name)}</td><td>${b.n}回</td><td>${b.n?Math.round(b.wins/b.n*100)+'%':'—'}</td><td class="${cls(b.total)}">${yen(b.total)}</td></tr>`).join('');
+let run=0;$('brTradeDay').innerHTML='<tr><th class="l">日付</th><th>その日</th><th>累計</th></tr>'+Object.entries(x.days).map(([d,v])=>{run+=v;return `<tr><td class="l">${esc(d)}</td><td class="${cls(v)}">${yen(v)}</td><td class="${cls(run)}">${yen(run)}</td></tr>`}).join('')}
+$('brTradeSel').onchange=drawBrTradeSel;
 Object.assign(KNAME,{a_split:'分割執行',a_refill:'売りの継続補充',a_hold:'買いが価格を維持',a_period:'一定間隔の執行',a_pull:'流動性の撤退',a_mm:'マーケットメイク'});
 Object.assign(KCH,{a_split:'分',a_refill:'継',a_hold:'支',a_period:'周',a_pull:'撤',a_mm:'往'});
 Object.assign(KCOL,{a_split:'#7c3aed',a_refill:'#b91c1c',a_hold:'#1d4ed8',a_period:'#9333ea',a_pull:'#c2410c',a_mm:'#64748b'});

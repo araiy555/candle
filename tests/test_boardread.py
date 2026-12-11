@@ -47,3 +47,18 @@ def test_summary_compares_with_baseline():
     k = next(x for x in s["kinds"] if x["key"] == "absorb")
     assert k["n"] == 1 and k["a300"] > s["base"]["a300"] and len(k["path"]) == len(s["path_x"])
     assert boardread.verdict(k, s["base"]).startswith("件数が少なく")
+
+
+def test_sweep_trade_simulation():
+    board, trades = make_day({2000: "sweep"})
+    ev = [dict(e, day="2026-06-16", symbol="9984") for e in boardread.detect(board, trades)]
+    sw = [e for e in ev if e["kind"] == "sweep"]
+    assert sw and len(sw[0]["exits"]) == len(boardread.EXITS)
+    st = boardread.sweep_trades(ev, ["2026-06-16"])
+    x = st["exits"][1]                                   # 5分たったら売る
+    assert x["n"] == 1 and x["days"]["2026-06-16"] == x["total"]
+    assert x["total"] == round(sw[0]["exits"][1][0] / 100 * boardread.YEN)
+    assert sum(b["n"] for b in x["bands"]) == 1
+    # 同じ銘柄は売るまで次を買わない
+    dup = [dict(sw[0]), dict(sw[0], t=sw[0]["t"] + 10)]
+    assert boardread.sweep_trades(dup, ["2026-06-16"])["exits"][1]["n"] == 1
