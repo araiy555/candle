@@ -165,7 +165,7 @@ def _replay(cfg, days: dict, index: dict, p: dict, strategy: str, minutes: int, 
                       stop_buffer=float(p.get("stop_buffer_pct", dp.stop_buffer * 100)) / 100,
                       min_rr=float(p.get("min_rr", dp.min_rr)), no_retry=bool(p.get("no_retry", True)),
                       skip_open_leg_min=int(p.get("skip_open_leg_min", 0) or 0),
-                      max_entry_pos=float(p.get("max_entry_pos", 0.5) or 0.5),
+                      max_entry_pos=float(p.get("max_entry_pos") or dp.max_entry_pos),
                       vwap_down_skip=bool(p.get("vwap_down_skip", False)))
         trades = dipcheck.replay_engine(days, settings, strategy="dip", dip_params=dp, signals_out=signals_out, trace_out=trace_out, **mkt)
         return trades, "押し目買い（割安ゾーン）"
@@ -289,9 +289,9 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
 DIP_VARIANTS = (
     ("今のルール", {}),
     ("寄り付き15分以内に始まった上昇は使わない", dict(skip_open_leg_min=15)),
-    ("深い押しだけ（上昇の下から4割より下で買う）", dict(max_entry_pos=0.4)),
+    ("前のルール（真ん中より下なら買う。深い押しだけにする前）", dict(max_entry_pos=0.5)),
     ("VWAPより下でVWAPが下向きなら買わない", dict(vwap_down_skip=True)),
-    ("3つ全部", dict(skip_open_leg_min=15, max_entry_pos=0.4, vwap_down_skip=True)),
+    ("今のルール＋寄り付き15分＋VWAP", dict(skip_open_leg_min=15, vwap_down_skip=True)),
 )
 
 

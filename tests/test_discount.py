@@ -19,6 +19,7 @@ class OldParams(REAL_PARAMS):
     last_entry: str = "14:30"
     be_at: float = 1.0
     no_retry: bool = False
+    max_entry_pos: float = 0.5
 
 
 @pytest.fixture(autouse=True)
@@ -448,7 +449,7 @@ def test_run_day_compares_variants_and_writes_summary(tmp_path):
     names = [c["name"] for c in r["compare"]]
     assert names[0] == "今のルール" and len(names) == 5
     assert r["compare"][0]["n"] == r["summary"]["n"] == 3
-    assert r["compare"][2]["n"] == 0                       # 深い押しだけ：この足では買わない
+    assert r["compare"][1]["n"] == 3                       # 前のルール（真ん中まで）：この足では買う
     assert any(x.startswith("まとめ") for x in r["report"]) and any(x.startswith("注意") for x in r["report"])
 
 
@@ -470,3 +471,8 @@ def test_trade_keeps_data_at_entry(tmp_path):
     st.save_trade(t)
     assert web.trade_info(cfg.db_path, t.id)["zone"]["mid"] == 1025
     assert web.trade_info(cfg.db_path, 999) is None
+
+
+def test_live_rule_buys_only_deep_dips():
+    """テスト売買の押し目買いは「深い押しだけ」（上昇の下から4割より下）。"""
+    assert REAL_PARAMS().max_entry_pos == 0.4

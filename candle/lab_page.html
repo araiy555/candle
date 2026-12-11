@@ -29,7 +29,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div><label>日数（この日までの営業日）</label><select id="simNdays"><option value="1">1日</option><option value="3">3日</option><option value="5">5日</option><option value="10">10日</option><option value="20">1か月（20日）</option></select></div>
 <div><label>手法</label><select id="simStrategy"><option value="dip">押し目買い（割安ゾーン）</option><option value="tweezer">毛抜き底（5分足）</option></select></div>
 <div><label>銘柄数（売買代金の上位）</label><input type="number" id="simTop" value="50" min="5" max="100"></div>
-<label class="chk"><input type="checkbox" id="simCompare"> 追加の条件（寄り付き15分の上昇を使わない／深い押しだけ／VWAPが下向きなら買わない／3つ全部）とも比べて、まとめを出す（時間が5倍かかる）</label>
+<label class="chk"><input type="checkbox" id="simCompare"> ほかの条件（前のルール＝真ん中より下なら買う／寄り付き15分の上昇を使わない／VWAPが下向きなら買わない／その2つとも）とも比べて、まとめを出す（時間が5倍かかる）</label>
 <button class="main" id="simLoad">読み込む</button><span id="simStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前に読み込んだ日 <select id="simPast"></select></label></div>
 <p class="mut" style="margin:6px 0 0">売買の条件はテスト売買とまったく同じです（管理画面の設定と、押し目買いの決まった条件。11:30まで・1時間足が上向き など）。チャートの下に、その時刻の判定（どの条件まで通ったか・買わない理由）を出します。読み込みは数十秒かかります（別のプロセスで計算するので売買は遅くなりません）。</p></section>
 <section id="simSumBox" hidden><h2 id="simSumTitle">期間のまとめ</h2><div id="simReport" style="line-height:1.8"></div><div class="kpis" id="simSumKpis" style="margin-top:6px"></div>
@@ -88,7 +88,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div><label>リスクリワードの下限</label><input type="number" id="min_rr" value="2" step="0.5" min="0"></div>
 <div><label>買値へ上げる利益（R）</label><input type="number" id="be_at" value="2" step="0.5" min="0"></div>
 <div><label>利確せず高値の何%下に追従（0=しない）</label><input type="number" id="runner_pct" value="0" step="0.1" min="0"></div>
-<label class="chk" style="flex-basis:100%"><input type="checkbox" id="compare"> <b>今のルールと、追加の条件（寄り付き15分の上昇を使わない／深い押しだけ／VWAPが下向きなら買わない／3つ全部）を比べて、まとめを出す</b>（5通り計算するので時間が5倍かかる）</label>
+<label class="chk" style="flex-basis:100%"><input type="checkbox" id="compare"> <b>今のルールと、ほかの条件（前のルール＝真ん中より下なら買う／寄り付き15分の上昇を使わない／VWAPが下向きなら買わない／その2つとも）を比べて、まとめを出す</b>（5通り計算するので時間が5倍かかる）</label>
 </div><div class="form" id="twopts" style="margin-top:10px" hidden>
 <div><label>足</label><select id="minutes"><option value="5">5分足</option><option value="1">1分足</option></select></div>
 <label class="chk"><input type="checkbox" id="htf_down_skip"> 1時間足が下降なら見送る</label>
