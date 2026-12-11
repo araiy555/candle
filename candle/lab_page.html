@@ -19,7 +19,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 [hidden]{display:none!important}a.mini{font-size:12px;border:1px solid var(--line);border-radius:4px;padding:0 5px;text-decoration:none}
 </style></head><body>
 <header><h1>検証</h1><a href="/">← 管理画面</a>
-<span class="tabs"><button data-tab="sim" class="on">シミュレーション</button> <button data-tab="bsim">板のシミュレーション</button> <button data-tab="day" hidden>デイトレの手法（まとめて）</button> <button data-tab="tdnet">適時開示（中長期）</button> <button data-tab="board">板の形</button></span>
+<span class="tabs"><button data-tab="sim" class="on">シミュレーション</button> <button data-tab="bsim">板のシミュレーション</button> <button data-tab="day" hidden>デイトレの手法（まとめて）</button> <button data-tab="tdnet">適時開示（中長期）</button> <button data-tab="bread">板読み</button> <button data-tab="board">板の形</button></span>
 <span class="mut">計算は別のプロセスで行うので、テスト注文・本番の自動売買は遅くなりません</span></header>
 <main>
 <div id="tab-sim">
@@ -58,6 +58,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <button class="main" id="bsPlay">▶ 開始</button><button id="bsReset">最初から</button>
 <label class="mut">速さ <select id="bsSpeed"><option value="1">1倍（実際の速さ）</option><option value="5">5倍</option><option value="20" selected>20倍</option><option value="60">60倍</option><option value="300">300倍</option></select></label>
 <label class="chk"><input type="checkbox" id="bsPause" checked> 合図が出たら一時停止</label>
+<label class="chk" title="吸＝売り吸収・連＝買い連続・枯＝売り枯れ・補＝売り板の補充・消＝買い板が消えた"><input type="checkbox" id="bsReads" checked> 板読みの形（吸・連・枯・補・消）</label>
 <span id="bsCodes"></span><span style="flex:1"></span><b id="bsClock" style="font-size:22px"></b></div>
 <input type="range" id="bsSeek" min="0" max="1000" value="0" style="width:100%;margin-top:8px">
 <div class="kpis" style="margin-top:8px" id="bsKpis"></div></section>
@@ -116,6 +117,22 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <section><h2>開示の一覧 <select id="tdKind"><option value="good">良い変化</option><option value="watch">向きは本文で確認</option><option value="bad">悪い変化</option><option value="">すべて</option></select>
 <label class="chk" style="display:inline-flex"><input type="checkbox" id="tdGrowth"> グロースだけ</label></h2><div class="scroll"><table id="tdRows"></table></div></section>
 </div></div>
+<div id="tab-bread" hidden>
+<section><h2>板読み（大口の売り・買いを、誰が吸収しているか）</h2>
+<p class="mut" style="margin:0 0 8px">板の厚さではなく、<b>約定したあと値段がどう反応したか</b>を見ます。S3の板（2026年6月・1秒ごと）と歩み値から、次の形を見つけて、その後30秒・1分・3分・5分の値動きを「ふだん」と比べます（検証だけ。売買には使いません）。<br>
+<b style="color:#2563eb">吸</b> 売り吸収型：大量の売りが約定しても買い気配が割れない（見えない買いが吸収）　<b style="color:#16a34a">連</b> 買い連続型：買いが続いて売り板を食べ、上がった　<b style="color:#0891b2">枯</b> 売り枯れ型：売り板が減り、少ない出来高で上がった<br>
+<b style="color:#dc2626">補</b> 売り板の補充：大量に買われても上がらない（見えない売り）　<b style="color:#ea580c">消</b> 買い板が消えた：約定していないのに買い板が急に減った<br>
+「大量」＝その日のそれまでの30秒あたりの出来高の3倍以上。初回は板と歩み値の取得で1日あたり数分かかります（2回目からは速い）。</p>
+<div class="form"><div><label>期間（板データは2026年6月）</label><input type="date" id="brFrom" value="2026-06-01"> 〜 <input type="date" id="brTo" value="2026-06-30"></div>
+<div><label>日数（期間の新しい方から。最大20）</label><input type="number" id="brDays" value="5" min="1" max="20"></div>
+<div><label>1日の銘柄数（売買代金の上位）</label><input type="number" id="brTop" value="10" min="1" max="50"></div>
+<div><label>銘柄（空なら上位。スペース区切り）</label><input type="text" id="brSymbols" placeholder="9984 6920"></div>
+<button class="main" id="runBr">分析する</button><span id="brStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="brPast"></select></label></div></section>
+<div id="brResult" hidden>
+<section><h2 id="brTitle"></h2><div class="scroll"><table id="brTable"></table></div><div class="mut" style="margin-top:6px">値動きは気配の仲値の変化（平均）。かっこ内は上がった割合（「補」「消」は下がった割合）。「買って売ると」は売り気配で買って、1分後・5分後に買い気配で売った場合（スプレッド込み・手数料なし）。</div></section>
+<section><h2>形が出たあとの値動き（平均・%。点線＝ふだん）</h2><svg id="brPath" viewBox="0 0 1000 300" style="height:300px"></svg></section>
+<section><h2>見つかった形（新しい順。押すと、板のシミュレーションでその場面を見る） <select id="brKind"></select></h2><div class="scroll" style="max-height:420px"><table id="brEvents"></table></div></section>
+</div></div>
 <div id="tab-board" hidden>
 <section><h2>板の形と、その後の値動き</h2>
 <p class="mut" style="margin:0 0 8px">S3の歩み値、または保存してある配信の記録（data\raw）から、銘柄ごとに10秒おきの時点を取り、その時点の「形」（買い気配の厚さ・直前の値動き・買い越し・出来高など）と、30秒・1分・5分後の値動きを調べます。
@@ -142,7 +159,7 @@ const $=id=>document.getElementById(id);const esc=s=>String(s??'').replace(/[&<>
 const yen=v=>v==null?'—':(v>=0?'+':'')+Math.round(v).toLocaleString()+'円';const pct=(v,d=1)=>v==null?'—':(v>=0?'+':'')+(v*100).toFixed(d)+'%';
 const cls=v=>v==null?'':v>0?'pos':v<0?'neg':'';const wr=v=>v==null?'—':Math.round(v*100)+'%';
 let tab='sim',dayRes=null,tdRes=null,polling=null;
-document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));['sim','bsim','day','tdnet','board'].forEach(k=>$('tab-'+k).hidden=tab!==k);});
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));['sim','bsim','day','tdnet','board','bread'].forEach(k=>$('tab-'+k).hidden=tab!==k);});
 $('strategy').onchange=()=>{const d=$('strategy').value==='dip';$('dipopts').hidden=!d;$('twopts').hidden=d};
 function judge(n,pf,avg,unit){if(!n)return['取引がありません','var(--mut)'];if(n<30)return[`件数が${n}回と少ないので、まだ偶然かもしれません（30回以上で判断）`,'var(--warn)'];
 if(pf!=null&&pf>=1.3&&avg>0)return[`勝てそう：${n}回で1回あたり ${unit(avg)}、PF ${pf.toFixed(2)}`,'var(--good)'];
@@ -152,10 +169,10 @@ if(!r.ok){alert(r.message);return}st.textContent='開始しました';poll(kind,
 function poll(kind,id,st){clearInterval(polling);polling=setInterval(async()=>{const s=await (await fetch('/api/lab/status')).json();
 if(s.running){st.textContent='計算中… '+(s.progress||'');return}clearInterval(polling);
 if(s.error){st.textContent='失敗しました：'+s.error;return}st.textContent='';await loadPast(kind);show(kind,id)},2000)}
-async function loadPast(kind){const r=await (await fetch('/api/lab/results?kind='+kind)).json();const sel=$({day:'dayPast',tdnet:'tdPast',board:'boardPast',sim:'simPast',boardsim:'bsPast'}[kind]);
+async function loadPast(kind){const r=await (await fetch('/api/lab/results?kind='+kind)).json();const sel=$({day:'dayPast',tdnet:'tdPast',board:'boardPast',sim:'simPast',boardsim:'bsPast',boardread:'brPast'}[kind]);
 sel.innerHTML='<option value="">—</option>'+r.map(x=>`<option value="${esc(x.id)}">${esc(x.id.slice(4,6)+'/'+x.id.slice(6,8)+' '+x.id.slice(9,11)+':'+x.id.slice(11,13))} ${esc(x.title)}${x.summary.n!=null?' '+x.summary.n+'件':''}</option>`).join('')}
 async function show(kind,id){if(!id)return;const r=await (await fetch('/api/lab/result?id='+encodeURIComponent(id))).json();if(!r)return;
-$({day:'dayPast',tdnet:'tdPast',board:'boardPast',sim:'simPast',boardsim:'bsPast'}[kind]).value=id;if(kind==='boardsim')showBs(r);else if(kind==='day')showDay(r);else if(kind==='board')showBoard(r);else if(kind==='sim')showSim(r);else showTd(r)}
+$({day:'dayPast',tdnet:'tdPast',board:'boardPast',sim:'simPast',boardsim:'bsPast',boardread:'brPast'}[kind]).value=id;if(kind==='boardread')showBr(r);else if(kind==='boardsim')showBs(r);else if(kind==='day')showDay(r);else if(kind==='board')showBoard(r);else if(kind==='sim')showSim(r);else showTd(r)}
 $('dayPast').onchange=e=>show('day',e.target.value);$('tdPast').onchange=e=>show('tdnet',e.target.value);
 const srcSync=()=>{const s3=$('source').value==='s3';document.querySelectorAll('.s3o').forEach(e=>e.hidden=!s3);document.querySelectorAll('.loc').forEach(e=>e.hidden=s3)};$('source').onchange=srcSync;srcSync();
 $('runDay').onclick=()=>{const v=id=>$(id).value,c=id=>$(id).checked;run('day',{source:v('source'),top:+v('top'),max_days:+v('maxDays'),strategy:v('strategy'),from:v('from'),to:v('to'),symbols:v('symbols').split(/[\s,、]+/).filter(Boolean),
@@ -201,7 +218,7 @@ $('tdRows').innerHTML='<tr><th class="l">日時</th><th class="l">銘柄</th><th
 rows.map(x=>`<tr><td class="l">${esc(x.day.slice(5))} ${esc(x.time)}</td><td class="l">${esc(x.symbol)} ${esc(x.name)} <a class="mini" target="_blank" rel="noopener" href="https://jp.tradingview.com/chart/?symbol=TSE%3A${esc(x.symbol)}">TV</a></td><td class="l">${esc(x.label)}</td><td class="l">${esc(x.verdict||'')}</td>
 <td class="${cls(x.gap)}">${pct(x.gap)}</td><td class="${cls(x.d1)}">${pct(x.d1)}</td><td class="${cls(x.d5)}">${pct(x.d5)}</td><td class="${cls(x.d20)}">${pct(x.d20)}</td><td class="l"><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title.slice(0,40))}</a></td></tr>`).join('')}
 (async()=>{await loadPast('day');await loadPast('tdnet');const s=await (await fetch('/api/lab/status')).json();
-await loadPast('board');await loadPast('sim');await loadPast('boardsim');if(s.running)poll(s.kind,s.job,$({day:'dayStatus',board:'boardStatus',tdnet:'tdStatus',sim:'simStatus',boardsim:'bsStatus'}[s.kind]));const bsp=$('bsPast').options[1];if(bsp)show('boardsim',bsp.value);const sp=$('simPast').options[1];if(sp)show('sim',sp.value);const bp=$('boardPast').options[1];if(bp)show('board',bp.value);const d=$('dayPast').options[1],t=$('tdPast').options[1];if(d)show('day',d.value);if(t)show('tdnet',t.value)})();
+await loadPast('board');await loadPast('sim');await loadPast('boardsim');await loadPast('boardread');if(s.running)poll(s.kind,s.job,$({day:'dayStatus',board:'boardStatus',tdnet:'tdStatus',sim:'simStatus',boardsim:'bsStatus',boardread:'brStatus'}[s.kind]));const brp=$('brPast').options[1];if(brp)show('boardread',brp.value);const bsp=$('bsPast').options[1];if(bsp)show('boardsim',bsp.value);const sp=$('simPast').options[1];if(sp)show('sim',sp.value);const bp=$('boardPast').options[1];if(bp)show('board',bp.value);const d=$('dayPast').options[1],t=$('tdPast').options[1];if(d)show('day',d.value);if(t)show('tdnet',t.value)})();
 const FEATS={imb:'買い気配の厚さの割合',spread:'スプレッド（ティック）',mom60:'直前1分の値動き',mom300:'直前5分の値動き',flow60:'直前1分の買い越し',vol60:'直前1分の出来高（平均の何倍）',vwap:'VWAPからの乖離',day:'その日の上げ下げ',hour:'時間帯'};
 $('bX').innerHTML='<option value="">なし</option>'+Object.entries(FEATS).map(([k,v])=>`<option value="${k}"${k==='imb'?' selected':''}>${v}</option>`).join('');
 $('bY').innerHTML='<option value="">なし</option>'+Object.entries(FEATS).map(([k,v])=>`<option value="${k}"${k==='flow60'?' selected':''}>${v}</option>`).join('');
@@ -325,13 +342,40 @@ const toSec=x=>{const a=x.split(':').map(Number);return a[0]*3600+a[1]*60+(a[2]|
 const pos2t=p=>{let t=OPEN+p*SPAN;return t>=LU1?t+(LU2-LU1):t},t2pos=t=>((t>=LU2?t-(LU2-LU1):Math.min(t,LU1))-OPEN)/SPAN;
 const lastIdx=(arr,t,key=r=>r[0])=>{let lo=0,hi=arr.length-1,ans=-1;while(lo<=hi){const m=(lo+hi)>>1;if(key(arr[m])<=t){ans=m;lo=m+1}else hi=m-1}return ans};
 $('bsPast').onchange=e=>show('boardsim',e.target.value);
+const KNAME={absorb:'売り吸収型',sweep:'買い連続型',dryup:'売り枯れ型',refill:'売り板の補充',pull:'買い板が消えた'},KCH={absorb:'吸',sweep:'連',dryup:'枯',refill:'補',pull:'消'},
+KCOL={absorb:'#2563eb',sweep:'#16a34a',dryup:'#0891b2',refill:'#dc2626',pull:'#ea580c'},KSIGN={absorb:1,sweep:1,dryup:1,refill:-1,pull:-1};let bsGoto=null,br=null;
+$('bsReads').onchange=()=>{if(bs)bsRender()};
+$('brPast').onchange=e=>show('boardread',e.target.value);
+$('runBr').onclick=()=>run('boardread',{from:$('brFrom').value,to:$('brTo').value,ndays:+$('brDays').value,top:+$('brTop').value,symbols:$('brSymbols').value.split(/[\s,、]+/).filter(Boolean)},$('brStatus'));
+const p2=v=>v==null?'—':(v>=0?'+':'')+v.toFixed(3)+'%';
+function showBr(r){if(r.error){$('brStatus').textContent=r.error;return}br=r;$('brResult').hidden=false;
+$('brTitle').textContent=`${r.title}　形 ${r.summary.n}件（${r.finished} 計算）`;const b=r.base;
+const cell=(k,h)=>{const a=k['a'+h],u=k.sign<0?k['d'+h]:k['u'+h];return `<td class="${cls(a)}">${p2(a)}<span class="mut">（${wr(u)}）</span></td>`};
+const row=(k,name,desc)=>`<tr><td class="l"><b style="color:${KCOL[k.key]||'inherit'}">${KCH[k.key]?KCH[k.key]+' ':''}${esc(name)}</b><br><span class="mut">${esc(desc)}</span></td><td>${(k.n||0).toLocaleString()}</td>${[30,60,180,300].map(h=>cell(k,h)).join('')}<td class="${cls(k.t60)}">${p2(k.t60)}</td><td class="${cls(k.t300)}">${p2(k.t300)}</td><td class="l">${esc(k.verdict||'')}</td></tr>`;
+$('brTable').innerHTML='<tr><th class="l">形</th><th>件数</th><th>30秒後</th><th>1分後</th><th>3分後</th><th>5分後</th><th>買って売ると 1分</th><th>5分</th><th class="l">判定</th></tr>'+
+r.kinds.map(k=>row(k,k.name,k.desc+`（${k.symbols}銘柄）`)).join('')+row(Object.assign({sign:1},b),'ふだん','10秒おきのどの時点でも');
+drawBrPath(r);$('brKind').innerHTML='<option value="">全部</option>'+r.kinds.map(k=>`<option value="${k.key}">${KCH[k.key]} ${esc(k.name)}（${k.n}）</option>`).join('');drawBrEvents()}
+function drawBrPath(r){const X=r.path_x,ks=r.kinds.filter(k=>k.n),svg=$('brPath');if(!ks.length){svg.innerHTML='<text x="10" y="20" fill="var(--mut)">形が見つかりませんでした</text>';return}
+const vals=ks.flatMap(k=>k.path.filter(v=>v!=null)).concat([0]);let lo=Math.min(...vals),hi=Math.max(...vals);const pd=(hi-lo)*0.1||0.01;lo-=pd;hi+=pd;
+const x=i=>40+i/(X.length-1)*900,y=v=>10+(hi-v)/(hi-lo)*250;let g=`<line x1="40" x2="940" y1="${y(0)}" y2="${y(0)}" stroke="var(--mut)" stroke-dasharray="4 4"/>`;
+X.forEach((s,i)=>{if(s%60===0)g+=`<text x="${x(i)}" y="290" font-size="12" text-anchor="middle" fill="var(--mut)">${s/60}分後</text>`});
+g+=`<text x="36" y="${y(hi)+12}" font-size="11" text-anchor="end" fill="var(--mut)">${p2(hi)}</text><text x="36" y="${y(lo)}" font-size="11" text-anchor="end" fill="var(--mut)">${p2(lo)}</text>`;
+ks.forEach((k,j)=>{const pts=k.path.map((v,i)=>v==null?null:`${x(i).toFixed(1)},${y(v).toFixed(1)}`).filter(Boolean).join(' ');const last=k.path[k.path.length-1];
+g+=`<polyline points="${pts}" fill="none" stroke="${KCOL[k.key]}" stroke-width="2"/><text x="${945}" y="${y(last??0)+4+j*0}" font-size="12" fill="${KCOL[k.key]}">${KCH[k.key]} ${p2(last)}</text>`});svg.innerHTML=g}
+function drawBrEvents(){if(!br)return;const f=$('brKind').value,ev=br.events.filter(e=>!f||e.kind===f).slice(0,300);
+$('brEvents').innerHTML='<tr><th class="l">日付</th><th class="l">時刻</th><th class="l">銘柄</th><th class="l">形</th><th>値段</th><th>1分後</th><th>5分後</th><th class="l">中身</th></tr>'+ev.map(e=>`<tr class="row" data-brgo="${esc(e.day)}|${esc(e.symbol)}|${e.t}"><td class="l">${esc(e.day.slice(5))}</td><td class="l">${esc(e.time)}</td><td class="l">${esc(e.symbol)}</td><td class="l"><b style="color:${KCOL[e.kind]}">${KCH[e.kind]} ${KNAME[e.kind]}</b></td><td>${Number(e.price).toLocaleString()}</td><td class="${cls(e.after['60'])}">${p2(e.after['60'])}</td><td class="${cls(e.after['300'])}">${p2(e.after['300'])}</td><td class="l" style="white-space:normal;min-width:320px">${esc(e.text)}</td></tr>`).join('')}
+$('brKind').onchange=drawBrEvents;
+document.addEventListener('click',e=>{const b=e.target.closest('[data-brgo]');if(!b)return;const [day,code,t]=b.dataset.brgo.split('|');bsGoto={day,code,t:+t};
+document.querySelector('.tabs button[data-tab="bsim"]').click();$('bsDay').value=day;$('bsSymbols').value=code;
+if(bs&&bs.day===day&&bs.data[code]){showBs(bs)}else $('bsLoad').click()});
 $('bsLoad').onclick=()=>run('boardsim',{day:$('bsDay').value,symbols:$('bsSymbols').value.split(/[\s,、]+/).filter(Boolean)},$('bsStatus'));
 function showBs(r){bsStop();if(r.error){$('bsStatus').textContent=r.error;return}bs=r;
 bs.trades.forEach(x=>{x.en=toSec(x.entry_sec);x.ex=toSec(x.exit_sec)});bs.signals.forEach(x=>x.ts=toSec(x.time));
 bsSel=(bs.trades[0]||bs.signals[0]||{}).symbol||bs.codes[0];$('bsPlayer').hidden=false;$('bsMain').hidden=false;
 $('bsCodes').innerHTML=bs.codes.map(c=>`<button data-bscode="${esc(c)}">${esc(c)}</button>`).join(' ');
 $('bsStatus').textContent=`${r.day}・${r.codes.join(' ')} を読み込みました。合図 ${r.summary.signals}回・売買 ${r.summary.n||0}回${r.missing&&r.missing.length?'（板が無い銘柄：'+r.missing.join(' ')+'）':''}${r.summary.fut?'':'（先物なし）'}`;
-bsNow=OPEN-30;bsShown=new Set();$('bsLog').innerHTML='';bsRender()}
+bsNow=OPEN-30;bsShown=new Set();$('bsLog').innerHTML='';
+if(bsGoto&&bsGoto.day===r.day&&bs.data[bsGoto.code]){bsSel=bsGoto.code;bsNow=Math.max(OPEN-30,bsGoto.t-90);bsEvents(0,bsNow,true)}bsGoto=null;bsRender()}
 document.addEventListener('click',e=>{const b=e.target.closest('[data-bscode]');if(!b)return;bsSel=b.dataset.bscode;bsRender()});
 function bsStop(){clearInterval(bsT);bsT=null;$('bsPlay').textContent='▶ 開始'}
 $('bsPlay').onclick=()=>{if(!bs)return;if(bsT){bsStop();return}if(bsNow>=CLOSE){bsNow=OPEN-30;bsShown=new Set();$('bsLog').innerHTML=''}
@@ -344,6 +388,7 @@ const ok=x.action==='entry';bsLog(`${x.time} <b>合図</b> ${esc(x.symbol)} ${x.
 if(!quiet){bsSel=x.symbol;if($('bsPause').checked)bsStop()}}])});
 bs.trades.forEach((x,i)=>{if(x.en>a&&x.en<=b)ev.push([x.en,'b'+i,()=>bsLog(`${x.entry_sec} <b>買い</b> ${esc(x.symbol)} ${x.qty}株 ${x.entry.toLocaleString()}（損切り ${x.stop.toLocaleString()}）`)]);
 if(x.ex>a&&x.ex<=b)ev.push([x.ex,'x'+i,()=>bsLog(`${x.exit_sec} <b>売り</b> ${esc(x.symbol)} ${x.exit.toLocaleString()} ${esc(x.reason)} <span class="${cls(x.pnl)}">${yen(x.pnl)}</span>`)])});
+if($('bsReads').checked)bs.codes.forEach(c=>(bs.data[c].reads||[]).forEach((x,i)=>{if(x.t>a&&x.t<=b)ev.push([x.t,'r'+c+i,()=>bsLog(`${x.time} <b style="color:${KCOL[x.kind]}">板読み：${KNAME[x.kind]}</b> ${esc(c)} ${Number(x.price).toLocaleString()}<br><span class="mut">${esc(x.text)}</span>`)])}));
 ev.sort((p,q)=>p[0]-q[0]).forEach(([_,k,f])=>{if(!bsShown.has(k)){bsShown.add(k);f()}})}
 function bsPrice(c,t){const tp=bs.data[c].tape,i=lastIdx(tp,t);return i<0?null:tp[i][1]}
 function bsRender(){const t=bsNow;$('bsClock').textContent=hms(Math.max(t,0));$('bsSeek').value=Math.round(Math.max(0,Math.min(1,t2pos(t)))*1000);
@@ -375,6 +420,7 @@ const y=p=>10+(hi-p)/(hi-lo)*H,xs=sec=>{const k=hms(Math.floor(sec/60)*60).slice
 let g='',pv=0,vv=0,vw='';bars.forEach((b,i)=>{const up=b[4]>=b[1],c=up?'var(--good)':'var(--bad)',cx=idx[b[0]]*bw+bw/2;g+=`<line x1="${cx}" x2="${cx}" y1="${y(b[2])}" y2="${y(b[3])}" stroke="${c}"/><rect x="${cx-bw*.35}" width="${Math.max(bw*.7,1)}" y="${y(Math.max(b[1],b[4]))}" height="${Math.max(Math.abs(y(b[1])-y(b[4])),1)}" fill="${c}"/>`;
 pv+=(b[2]+b[3]+b[4])/3*b[5];vv+=b[5];if(vv)vw+=`${cx.toFixed(1)},${y(pv/vv).toFixed(1)} `});
 g+=`<polyline points="${vw}" fill="none" stroke="var(--warn)" stroke-width="1.2" opacity=".8"/>`;
+if($('bsReads').checked)(bs.data[s].reads||[]).filter(x=>x.t<=t).forEach(x=>{const cx=xs(x.t),up=KSIGN[x.kind]>0,yy=up?y(x.price)+28:y(x.price)-18;g+=`<text x="${cx}" y="${yy}" font-size="13" font-weight="700" text-anchor="middle" fill="${KCOL[x.kind]}"><title>${x.time} ${KNAME[x.kind]}：${esc(x.text)}</title>${KCH[x.kind]}</text>`});
 sg.forEach(x=>{const cx=xs(x.ts),p=x.price||lo;g+=`<path d="M${cx},${y(p)+8} l-6,10 h12 z" fill="${x.action==='entry'?'var(--acc)':'var(--mut)'}"/>`});
 tr.forEach(x=>{const ex=xs(x.en),done=x.ex<=t,xx=done?xs(x.ex):xs(t);
 g+=`<line x1="${ex}" x2="${xx}" y1="${y(x.stop)}" y2="${y(x.stop)}" stroke="var(--bad)" stroke-dasharray="4 3"/><circle cx="${ex}" cy="${y(x.entry)}" r="6" fill="var(--acc)"/><text x="${ex+8}" y="${y(x.entry)-8}" font-size="13" fill="var(--acc)">買い ${x.entry.toLocaleString()}</text>`+

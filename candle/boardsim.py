@@ -402,7 +402,14 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     per = {}
     for c in codes:
         b = [r for r in boards[c] if OPEN - 60 <= r[0] <= CLOSE]
-        per[c] = dict(board=[[int(r[0])] + [round(x, 1) for x in r[1:9]] for r in b],
+        from .boardread import detect as read_board
+        try:                                   # 板読みの形（売り吸収・買い連続・売り枯れ など。表示だけ）
+            reads = [dict(t=e["t"], time=e["time"], kind=e["kind"], price=e["price"], text=e["text"], after=e["after"])
+                     for e in read_board(boards[c], trades.get(c, []))]
+        except Exception as e:                 # 表示用なので、失敗してもシミュレーションは続ける
+            reads = []
+            progress(f"{c} の板読みを計算できませんでした: {e}")
+        per[c] = dict(reads=reads, board=[[int(r[0])] + [round(x, 1) for x in r[1:9]] for r in b],
                       tape=tape(boards[c], [x for x in trades.get(c, []) if OPEN <= x[0] <= CLOSE]),
                       bars=bars_1m(trades.get(c, [])))
     futm: dict = {}

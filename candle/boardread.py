@@ -1,0 +1,244 @@
+"""板読み：板の厚さではなく「約定したあと、値段がどう反応したか」を見る（検証だけ。売買には使わない）。
+
+S3 の板データ（2026年6月・1秒ごと）と歩み値から、次の形を見つけて、その後の値動き（30秒・1分・3分・5分後）を比べる。
+  上がりそう（買いの形）
+  - 売り吸収型：大量の売りが約定しても、買い気配が割れない（板に見えない買いが吸収している）
+  - 買い連続型：買いの約定が続いて、売り板を食べながら値段が上がった
+  - 売り枯れ型：売り板（5段目まで）が減って、少ない出来高でも値段が上がった
+  下がりそう（売りの形・参考）
+  - 売り板の補充：大量に買われても、売り気配が上がらない（板に見えない売りが補充している）
+  - 買い板が消えた：約定していないのに、買い板（5段目まで）が急に減った（支えが消えた）
+
+「大量」は、その日のそれまでの出来高の平均（30秒あたり）の3倍以上。同じ銘柄・同じ形は60秒に1回まで。
+どれも、その時点までのデータだけで判定する（先のデータは使わない）。
+"""
+from __future__ import annotations
+
+import bisect
+import statistics
+from collections import defaultdict
+
+from .boardsim import CLOSE, LUNCH, OPEN, days as board_days, load_board, load_trades, tape
+from .trade import tick_size
+
+W = 30                         # 約定を見る長さ（秒）
+BIG = 3.0                      # 「大量」＝ふだんの30秒の出来高の何倍
+COOL = 60                      # 同じ形を出さない間隔（秒）
+HORIZONS = (30, 60, 180, 300)
+PATH = tuple(range(0, 301, 10))
+SESSIONS = ((OPEN, LUNCH[0]), (LUNCH[1], CLOSE))
+
+KINDS = {
+    "absorb": ("売り吸収型", "大量の売りが約定しても買い気配が割れない（見えない買いが吸収）", 1),
+    "sweep": ("買い連続型", "買いの約定が続き、売り板を食べて値段が上がった", 1),
+    "dryup": ("売り枯れ型", "売り板が減り、少ない出来高で値段が上がった", 1),
+    "refill": ("売り板の補充", "大量に買われても売り気配が上がらない（見えない売りが補充）", -1),
+    "pull": ("買い板が消えた", "約定していないのに買い板が急に減った（支えが消えた）", -1),
+}
+
+
+def hms(t: float) -> str:
+    t = int(t)
+    return f"{t // 3600:02d}:{t // 60 % 60:02d}:{t % 60:02d}"
+
+
+def series(board: list, trades: list) -> list[dict]:
+    """取引時間の1秒ごとの値（前場・後場それぞれ）。板は前の値を引き継ぐ。約定は買い／売りに分ける。"""
+    buy, sell = defaultdict(float), defaultdict(float)
+    for t, _px, q, side in tape(board, trades):
+        if side > 0:
+            buy[int(t)] += q
+        elif side < 0:
+            sell[int(t)] += q
+    ts = [int(r[0]) for r in board]
+    out = []
+    for a, b in SESSIONS:
+        i = bisect.bisect_right(ts, a) - 1
+        cur = board[i] if i >= 0 else None
+        rows = []
+        for t in range(a, b):
+            while i + 1 < len(board) and ts[i + 1] <= t:
+                i += 1
+                cur = board[i]
+            ask, bid = (cur[1], cur[2]) if cur else (0.0, 0.0)
+            rows.append(dict(t=t, ask=ask, bid=bid, aq1=cur[3] if cur else 0.0, bq1=cur[4] if cur else 0.0,
+                             aq5=cur[5] if cur else 0.0, bq5=cur[6] if cur else 0.0, buy=buy.get(t, 0.0),
+                             sell=sell.get(t, 0.0)))
+        out.append(rows)
+    return out
+
+
+def _mid(r):
+    return (r["ask"] + r["bid"]) / 2 if r["ask"] > 0 and r["bid"] > 0 and r["ask"] >= r["bid"] else None
+
+
+def detect(board: list, trades: list) -> list[dict]:
+    """その日の板読みの形を見つける。[{t, kind, price, text, after:{30:%,…}, path:[…], trade60, trade300}]"""
+    events: list[dict] = []
+    cum_vol, elapsed = 0.0, 0
+    for rows in series(board, trades):
+        n = len(rows)
+        cb, cs, ca = [0.0], [0.0], [0.0]
+        for r in rows:
+            cb.append(cb[-1] + r["buy"])
+            cs.append(cs[-1] + r["sell"])
+            ca.append(ca[-1] + r["aq5"])
+        last: dict = {}
+        for k in range(n):
+            r = rows[k]
+            cum_vol += r["buy"] + r["sell"]
+            elapsed += 1
+            if k < W or elapsed < 300:
+                continue
+            m = _mid(r)
+            j = k - W
+            r0 = rows[j]
+            m0 = _mid(r0)
+            if m is None or m0 is None:
+                continue
+            avg = cum_vol / elapsed * W                      # ふだんの30秒の出来高（ここまでの平均）
+            if avg <= 0:
+                continue
+            buy, sell = cb[k + 1] - cb[j + 1], cs[k + 1] - cs[j + 1]
+            tot = buy + sell
+            tick = tick_size(m)
+            found = []
+            if sell >= BIG * avg and sell >= 0.6 * tot and min(x["bid"] for x in rows[j:k + 1]) >= r0["bid"] and m >= m0:
+                hidden = max(0.0, sell - r0["bq1"])
+                found.append(("absorb", f"{W}秒で売り {sell:,.0f}株（ふだんの{sell / avg:.1f}倍）が約定。買い気配 {r0['bid']:,.1f} は割れず。"
+                                        f"最初に見えていた買い板は {r0['bq1']:,.0f}株 → 板に見えない買いが 約{hidden:,.0f}株 吸収"))
+            if buy >= BIG * avg and buy >= 0.7 * tot and r["ask"] >= r0["ask"] + 2 * tick:
+                found.append(("sweep", f"{W}秒で買い {buy:,.0f}株（ふだんの{buy / avg:.1f}倍）。"
+                                       f"売り気配 {r0['ask']:,.1f} → {r['ask']:,.1f}（{(r['ask'] - r0['ask']) / tick:.0f}ティック）と売り板を食べた"))
+            if k >= 300:
+                a5 = (ca[k] - ca[k - 300]) / 300
+                if a5 > 0 and r["aq5"] <= 0.6 * a5 and 0 < tot <= avg and buy > sell and m >= m0 + tick:
+                    found.append(("dryup", f"売り板（5段目まで）{a5:,.0f}株（5分の平均）→ {r['aq5']:,.0f}株。"
+                                           f"{W}秒の出来高は {tot:,.0f}株（ふだん以下）でも {(m - m0) / tick:.0f}ティック上がった"))
+            if buy >= BIG * avg and buy >= 0.6 * tot and max(x["ask"] for x in rows[j:k + 1]) <= r0["ask"]:
+                hidden = max(0.0, buy - r0["aq1"])
+                found.append(("refill", f"{W}秒で買い {buy:,.0f}株（ふだんの{buy / avg:.1f}倍）が約定。売り気配 {r0['ask']:,.1f} は上がらず。"
+                                        f"最初に見えていた売り板は {r0['aq1']:,.0f}株 → 板に見えない売りが 約{hidden:,.0f}株"))
+            p10 = rows[k - 10]
+            drop = p10["bq5"] - r["bq5"]
+            s10 = cs[k + 1] - cs[k - 9]
+            if p10["bq5"] >= avg and r["bq5"] <= 0.5 * p10["bq5"] and s10 < 0.3 * drop:
+                found.append(("pull", f"買い板（5段目まで）が10秒で {p10['bq5']:,.0f}株 → {r['bq5']:,.0f}株。"
+                                      f"その間の売りの約定は {s10:,.0f}株だけ（取り消された）"))
+            for kind, text in found:
+                if r["t"] - last.get(kind, -10 ** 9) < COOL:
+                    continue
+                last[kind] = r["t"]
+                ev = dict(t=r["t"], time=hms(r["t"]), kind=kind, price=round(m, 2), text=text)
+                ev["after"] = {h: (round((_mid(rows[k + h]) / m - 1) * 100, 4) if k + h < n and _mid(rows[k + h]) else None)
+                               for h in HORIZONS}
+                ev["path"] = [round((_mid(rows[k + h]) / m - 1) * 100, 4) if k + h < n and _mid(rows[k + h]) else None
+                              for h in PATH]
+                for h in (60, 300):        # 売り気配で買って、h 秒後に買い気配で売ると（スプレッド込み）
+                    ev[f"trade{h}"] = (round((rows[k + h]["bid"] / r["ask"] - 1) * 100, 4)
+                                       if k + h < n and rows[k + h]["bid"] > 0 else None)
+                events.append(ev)
+    return events
+
+
+def baseline(board: list, trades: list, step: int = 10) -> list[dict]:
+    """ふだん（10秒おきのどの時点でも）の、その後の値動き。比べるための基準。"""
+    out = []
+    for rows in series(board, trades):
+        for k in range(0, len(rows), step):
+            m = _mid(rows[k])
+            if m is None:
+                continue
+            out.append(dict(after={h: ((_mid(rows[k + h]) / m - 1) * 100 if k + h < len(rows) and _mid(rows[k + h]) else None)
+                                   for h in HORIZONS},
+                            trade60=(rows[k + 60]["bid"] / rows[k]["ask"] - 1) * 100
+                            if k + 60 < len(rows) and rows[k + 60]["bid"] > 0 and rows[k]["ask"] > 0 else None,
+                            trade300=(rows[k + 300]["bid"] / rows[k]["ask"] - 1) * 100
+                            if k + 300 < len(rows) and rows[k + 300]["bid"] > 0 and rows[k]["ask"] > 0 else None))
+    return out
+
+
+def _agg(evs: list[dict]) -> dict:
+    out: dict = dict(n=len(evs))
+    for h in HORIZONS:
+        v = [e["after"][h] for e in evs if e["after"].get(h) is not None]
+        out[f"a{h}"] = sum(v) / len(v) if v else None
+        out[f"u{h}"] = sum(1 for x in v if x > 0) / len(v) if v else None
+        out[f"d{h}"] = sum(1 for x in v if x < 0) / len(v) if v else None
+    for h in (60, 300):
+        v = [e[f"trade{h}"] for e in evs if e.get(f"trade{h}") is not None]
+        out[f"t{h}"] = sum(v) / len(v) if v else None
+    return out
+
+
+def summarize(events: list[dict], base: list[dict], days: list[str]) -> dict:
+    half = set(days[:max(1, len(days) // 2)])
+    kinds = []
+    for key, (name, desc, sign) in KINDS.items():
+        evs = [e for e in events if e["kind"] == key]
+        a = _agg(evs)
+        a.update(key=key, name=name, desc=desc, sign=sign,
+                 first=_agg([e for e in evs if e["day"] in half]), second=_agg([e for e in evs if e["day"] not in half]))
+        path = []
+        for i in range(len(PATH)):
+            v = [e["path"][i] for e in evs if e["path"][i] is not None]
+            path.append(round(statistics.fmean(v), 4) if v else None)
+        a["path"] = path
+        a["symbols"] = len({e["symbol"] for e in evs})
+        kinds.append(a)
+    return dict(kinds=kinds, base=_agg(base), path_x=list(PATH))
+
+
+def verdict(k: dict, base: dict) -> str:
+    """ふつうの言葉で1行。"""
+    if (k.get("n") or 0) < 30:
+        return "件数が少なく、まだ判断できない"
+    a, b = k.get("a300"), base.get("a300") or 0
+    f, s = (k.get("first") or {}).get("a300"), (k.get("second") or {}).get("a300")
+    if a is None:
+        return "—"
+    diff = (a - b) * k["sign"]
+    same = f is not None and s is not None and (f - b) * k["sign"] > 0 and (s - b) * k["sign"] > 0
+    if diff > 0.05 and same:
+        return f"効いている（5分後 {a:+.2f}%。ふだんより{'上' if k['sign'] > 0 else '下'}。前半・後半の日どちらも同じ向き）"
+    if diff > 0.05:
+        return f"少し効いていそう（5分後 {a:+.2f}%）。ただし前半・後半の日で向きがそろわない"
+    return f"ふだんと変わらない（5分後 {a:+.2f}%）"
+
+
+def run(cfg, p: dict, progress=lambda m: None) -> dict:
+    """検証ページの「板読み」：数日分・数銘柄で形を見つけて、その後の値動きをまとめる。"""
+    from .s3lab import top_symbols
+
+    data_dir = cfg.data_dir
+    progress("板データのある日を確かめています")
+    have = board_days(data_dir)
+    d_from, d_to = p.get("from") or "0000", p.get("to") or "9999"
+    sel = [d for d in have if d_from <= d <= d_to][-max(1, min(20, int(p.get("ndays", 5) or 5))):]
+    if not sel:
+        return dict(title="板読み", error=f"その期間の板データはありません（ある日：{have[0]}〜{have[-1]}）", summary=dict(n=0))
+    want = [c for c in p.get("symbols", []) if c.isalnum() and len(c) == 4]
+    top = max(1, min(50, int(p.get("top", 10) or 10)))
+    events, base, used = [], [], set()
+    for n, day in enumerate(sel, 1):
+        codes = want or [c for c in top_symbols(data_dir, day) if len(c) == 4][:top]
+        progress(f"{day}（{n}/{len(sel)}日）の板と歩み値を読んでいます（{len(codes)}銘柄。初回は数分）")
+        boards = load_board(data_dir, day, codes, progress)
+        trades = load_trades(data_dir, day, [c for c in codes if boards.get(c)], progress)
+        for c in codes:
+            if not boards.get(c) or not trades.get(c):
+                continue
+            used.add(c)
+            for e in detect(boards[c], trades[c]):
+                e.update(day=day, symbol=c)
+                events.append(e)
+            base += baseline(boards[c], trades[c])
+    s = summarize(events, base, sel)
+    for k in s["kinds"]:
+        k["verdict"] = verdict(k, s["base"])
+    ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]
+    for e in ex:
+        e.pop("path", None)
+    span = sel[0] if len(sel) == 1 else f"{sel[0]}〜{sel[-1]}"
+    return dict(title=f"板読み {span}（{len(sel)}日・{len(used)}銘柄）", summary=dict(n=len(events), days=len(sel), symbols=len(used)),
+                **s, events=ex)
