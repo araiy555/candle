@@ -9,7 +9,8 @@ S3 の板データ（2026年6月・1秒ごと）と歩み値から、次の形�
   - 売り板の補充：大量に買われても、売り気配が上がらない（板に見えない売りが補充している）
   - 買い板が消えた：約定していないのに、買い板（5段目まで）が急に減った（支えが消えた）
 
-「大量」は、その日のそれまでの出来高の平均（30秒あたり）の3倍以上。同じ銘柄・同じ形は60秒に1回まで。
+「大量」は、その日のそれまでの出来高の平均（30秒あたり）の3倍以上（吸収・補充は2倍以上で、さらに見えていた1段目の板の2倍以上が約定）。
+同じ銘柄・同じ形は60秒に1回まで。寄り付き5分と15:20より後（引けの板寄せの前）は見ない。
 どれも、その時点までのデータだけで判定する（先のデータは使わない）。
 """
 from __future__ import annotations
@@ -22,7 +23,10 @@ from .boardsim import CLOSE, LUNCH, OPEN, days as board_days, load_board, load_t
 from .trade import tick_size
 
 W = 30                         # 約定を見る長さ（秒）
-BIG = 3.0                      # 「大量」＝ふだんの30秒の出来高の何倍
+BIG = 3.0                      # 「大量」＝ふだんの30秒の出来高の何倍（買い連続型）
+ABSORB = 2.0                   # 吸収・補充：ふだんの何倍の約定で、見えていた板の何倍が約定したか
+END = 15 * 3600 + 20 * 60      # 15:20 より後は見ない（15:25 から引けの板寄せ）
+AUCTION = 15 * 3600 + 25 * 60
 COOL = 60                      # 同じ形を出さない間隔（秒）
 HORIZONS = (30, 60, 180, 300)
 PATH = tuple(range(0, 301, 10))
@@ -88,7 +92,7 @@ def detect(board: list, trades: list) -> list[dict]:
             r = rows[k]
             cum_vol += r["buy"] + r["sell"]
             elapsed += 1
-            if k < W or elapsed < 300:
+            if k < W or elapsed < 300 or r["t"] > END:
                 continue
             m = _mid(r)
             j = k - W
@@ -103,19 +107,22 @@ def detect(board: list, trades: list) -> list[dict]:
             tot = buy + sell
             tick = tick_size(m)
             found = []
-            if sell >= BIG * avg and sell >= 0.6 * tot and min(x["bid"] for x in rows[j:k + 1]) >= r0["bid"] and m >= m0:
+            # 売り吸収：見えていた買い板（1段目）の2倍以上の売りが約定したのに、買い気配が1ティックより下がらない
+            if (sell >= ABSORB * avg and sell >= 0.55 * tot and r0["bq1"] > 0 and sell >= ABSORB * r0["bq1"]
+                    and min(x["bid"] for x in rows[j:k + 1]) >= r0["bid"] - tick):
                 hidden = max(0.0, sell - r0["bq1"])
-                found.append(("absorb", f"{W}秒で売り {sell:,.0f}株（ふだんの{sell / avg:.1f}倍）が約定。買い気配 {r0['bid']:,.1f} は割れず。"
+                found.append(("absorb", f"{W}秒で売り {sell:,.0f}株（ふだんの{sell / avg:.1f}倍）が約定。買い気配 {r0['bid']:,.1f} → {r['bid']:,.1f}（割れず）。"
                                         f"最初に見えていた買い板は {r0['bq1']:,.0f}株 → 板に見えない買いが 約{hidden:,.0f}株 吸収"))
             if buy >= BIG * avg and buy >= 0.7 * tot and r["ask"] >= r0["ask"] + 2 * tick:
                 found.append(("sweep", f"{W}秒で買い {buy:,.0f}株（ふだんの{buy / avg:.1f}倍）。"
                                        f"売り気配 {r0['ask']:,.1f} → {r['ask']:,.1f}（{(r['ask'] - r0['ask']) / tick:.0f}ティック）と売り板を食べた"))
             if k >= 300:
                 a5 = (ca[k] - ca[k - 300]) / 300
-                if a5 > 0 and r["aq5"] <= 0.6 * a5 and 0 < tot <= avg and buy > sell and m >= m0 + tick:
+                if a5 > 0 and r["aq5"] <= 0.5 * a5 and 0 < tot <= avg and buy >= 0.6 * tot and m >= m0 + 2 * tick:
                     found.append(("dryup", f"売り板（5段目まで）{a5:,.0f}株（5分の平均）→ {r['aq5']:,.0f}株。"
                                            f"{W}秒の出来高は {tot:,.0f}株（ふだん以下）でも {(m - m0) / tick:.0f}ティック上がった"))
-            if buy >= BIG * avg and buy >= 0.6 * tot and max(x["ask"] for x in rows[j:k + 1]) <= r0["ask"]:
+            if (buy >= ABSORB * avg and buy >= 0.55 * tot and r0["aq1"] > 0 and buy >= ABSORB * r0["aq1"]
+                    and max(x["ask"] for x in rows[j:k + 1]) <= r0["ask"] + tick):
                 hidden = max(0.0, buy - r0["aq1"])
                 found.append(("refill", f"{W}秒で買い {buy:,.0f}株（ふだんの{buy / avg:.1f}倍）が約定。売り気配 {r0['ask']:,.1f} は上がらず。"
                                         f"最初に見えていた売り板は {r0['aq1']:,.0f}株 → 板に見えない売りが 約{hidden:,.0f}株"))
@@ -130,13 +137,12 @@ def detect(board: list, trades: list) -> list[dict]:
                     continue
                 last[kind] = r["t"]
                 ev = dict(t=r["t"], time=hms(r["t"]), kind=kind, price=round(m, 2), text=text)
-                ev["after"] = {h: (round((_mid(rows[k + h]) / m - 1) * 100, 4) if k + h < n and _mid(rows[k + h]) else None)
-                               for h in HORIZONS}
-                ev["path"] = [round((_mid(rows[k + h]) / m - 1) * 100, 4) if k + h < n and _mid(rows[k + h]) else None
-                              for h in PATH]
+                ok = lambda h: k + h < n and rows[k + h]["t"] < AUCTION and _mid(rows[k + h])
+                ev["after"] = {h: (round((_mid(rows[k + h]) / m - 1) * 100, 4) if ok(h) else None) for h in HORIZONS}
+                ev["path"] = [round((_mid(rows[k + h]) / m - 1) * 100, 4) if ok(h) else None for h in PATH]
                 for h in (60, 300):        # 売り気配で買って、h 秒後に買い気配で売ると（スプレッド込み）
                     ev[f"trade{h}"] = (round((rows[k + h]["bid"] / r["ask"] - 1) * 100, 4)
-                                       if k + h < n and rows[k + h]["bid"] > 0 else None)
+                                       if ok(h) and rows[k + h]["bid"] > 0 else None)
                 events.append(ev)
     return events
 
@@ -147,7 +153,7 @@ def baseline(board: list, trades: list, step: int = 10) -> list[dict]:
     for rows in series(board, trades):
         for k in range(0, len(rows), step):
             m = _mid(rows[k])
-            if m is None:
+            if m is None or rows[k]["t"] > END or rows[k]["t"] < OPEN + 300:
                 continue
             out.append(dict(after={h: ((_mid(rows[k + h]) / m - 1) * 100 if k + h < len(rows) and _mid(rows[k + h]) else None)
                                    for h in HORIZONS},

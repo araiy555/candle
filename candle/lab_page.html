@@ -122,7 +122,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <p class="mut" style="margin:0 0 8px">板の厚さではなく、<b>約定したあと値段がどう反応したか</b>を見ます。S3の板（2026年6月・1秒ごと）と歩み値から、次の形を見つけて、その後30秒・1分・3分・5分の値動きを「ふだん」と比べます（検証だけ。売買には使いません）。<br>
 <b style="color:#2563eb">吸</b> 売り吸収型：大量の売りが約定しても買い気配が割れない（見えない買いが吸収）　<b style="color:#16a34a">連</b> 買い連続型：買いが続いて売り板を食べ、上がった　<b style="color:#0891b2">枯</b> 売り枯れ型：売り板が減り、少ない出来高で上がった<br>
 <b style="color:#dc2626">補</b> 売り板の補充：大量に買われても上がらない（見えない売り）　<b style="color:#ea580c">消</b> 買い板が消えた：約定していないのに買い板が急に減った<br>
-「大量」＝その日のそれまでの30秒あたりの出来高の3倍以上。初回は板と歩み値の取得で1日あたり数分かかります（2回目からは速い）。</p>
+「大量」＝その日のそれまでの30秒あたりの出来高の3倍以上（吸・補は2倍以上で、見えていた1段目の板の2倍以上が約定）。寄り付き5分と15:20以降は見ません。初回は板と歩み値の取得で1日あたり数分かかります（2回目からは速い）。</p>
 <div class="form"><div><label>期間（板データは2026年6月）</label><input type="date" id="brFrom" value="2026-06-01"> 〜 <input type="date" id="brTo" value="2026-06-30"></div>
 <div><label>日数（期間の新しい方から。最大20）</label><input type="number" id="brDays" value="5" min="1" max="20"></div>
 <div><label>1日の銘柄数（売買代金の上位）</label><input type="number" id="brTop" value="10" min="1" max="50"></div>
