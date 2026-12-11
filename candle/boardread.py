@@ -49,7 +49,7 @@ EXITS = (
     ("+0.3%で利確・-0.3%で損切（最大5分）", 300, 0.3, -0.3),
     ("+0.5%で利確・-0.3%で損切（最大10分）", 600, 0.5, -0.3),
 )
-YEN = 1_000_000                # 1回あたり100万円分を買ったとして計算
+YEN = 1_000_000                # 元手（ふつうは100万円。画面で変えられる）
 BANDS = (("9:05〜10:00", 9 * 3600, 10 * 3600), ("10:00〜11:30", 10 * 3600, LUNCH[0]),
          ("12:30〜12:35（後場の寄り）", LUNCH[1], LUNCH[1] + 300), ("12:35〜15:20", LUNCH[1] + 300, CLOSE))
 
@@ -158,6 +158,7 @@ def detect(board: list, trades: list) -> list[dict]:
                                        if ok(h) and rows[k + h]["bid"] > 0 else None)
                 if kind == "sweep":
                     ev["exits"] = _exits(rows, k)
+                    ev["entry"] = rows[k + 1]["ask"] if k + 1 < n else None
                 events.append(ev)
     return events
 
@@ -185,19 +186,42 @@ def _exits(rows: list, k: int) -> list:
     return out
 
 
-def sweep_trades(events: list[dict], days: list[str]) -> dict:
-    """「連」で売買したらいくらになったか。同じ銘柄は、売るまで次を買わない。1回100万円分。"""
+def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per: float | None = None) -> dict:
+    """「連」で売買したらいくらになったか。元手 capital 円を全銘柄で使い回す（100株単位）。
+
+    「連」が出たら、そのとき空いているお金（1回 per 円まで）で買えるだけ買う（100株単位）。
+    お金が足りない・100株でも高すぎるときは見送る。売ったらお金が戻る。同じ銘柄は、売るまで次を買わない。
+    損益は毎日の終わりに元手へ足さず、毎日 capital 円から始める（日ごとに比べやすくする）。
+    """
+    per = min(capital, per or capital)
     half = set(days[:max(1, len(days) // 2)])
-    ev = sorted((e for e in events if e["kind"] == "sweep" and e.get("exits")), key=lambda e: (e["day"], e["symbol"], e["t"]))
+    ev = sorted((e for e in events if e["kind"] == "sweep" and e.get("exits") and e.get("entry")),
+                key=lambda e: (e["day"], e["t"], e["symbol"]))
     out = []
     for i, (name, _hold, _tp, _sl) in enumerate(EXITS):
-        trades, busy = [], {}
-        for e in ev:
-            x = e["exits"][i]
-            if x is None or busy.get((e["day"], e["symbol"]), -1) >= e["t"]:
-                continue
-            busy[(e["day"], e["symbol"])] = x[1]
-            trades.append(dict(day=e["day"], t=e["t"], pct=x[0], yen=x[0] / 100 * YEN))
+        trades, skip_cash, skip_price, max_used = [], 0, 0, 0.0
+        for day in days:
+            open_: list = []                                  # [売る時刻, 使ったお金, 銘柄]
+            for e in (x for x in ev if x["day"] == day):
+                x = e["exits"][i]
+                if x is None:
+                    continue
+                open_ = [o for o in open_ if o[0] >= e["t"]]   # 売ったものはお金が戻る
+                if any(o[2] == e["symbol"] for o in open_):
+                    continue
+                lot = e["entry"] * 100
+                if lot > per:
+                    skip_price += 1
+                    continue
+                free = min(per, capital - sum(o[1] for o in open_))
+                n_lot = int(free // lot)
+                if n_lot < 1:
+                    skip_cash += 1
+                    continue
+                cost = n_lot * lot
+                open_.append([x[1], cost, e["symbol"]])
+                max_used = max(max_used, sum(o[1] for o in open_))
+                trades.append(dict(day=day, t=e["t"], pct=x[0], yen=cost * x[0] / 100, cost=cost))
         per_day = {d: 0.0 for d in days}
         for t in trades:
             per_day[t["day"]] += t["yen"]
@@ -207,9 +231,11 @@ def sweep_trades(events: list[dict], days: list[str]) -> dict:
             peak = max(peak, run_)
             dd = min(dd, run_ - peak)
         n = len(trades)
+        tot = sum(t["yen"] for t in trades)
         out.append(dict(
-            name=name, n=n, wins=sum(1 for t in trades if t["pct"] > 0),
-            total=round(sum(t["yen"] for t in trades)), avg=round(sum(t["yen"] for t in trades) / n) if n else None,
+            name=name, n=n, wins=sum(1 for t in trades if t["pct"] > 0), skip_cash=skip_cash, skip_price=skip_price,
+            total=round(tot), ret=round(tot / capital * 100, 2), avg=round(tot / n) if n else None,
+            avg_cost=round(sum(t["cost"] for t in trades) / n) if n else None, max_used=round(max_used),
             best=round(max((t["yen"] for t in trades), default=0)), worst=round(min((t["yen"] for t in trades), default=0)),
             first=round(sum(t["yen"] for t in trades if t["day"] in half)),
             second=round(sum(t["yen"] for t in trades if t["day"] not in half)),
@@ -218,7 +244,7 @@ def sweep_trades(events: list[dict], days: list[str]) -> dict:
             days={d: round(v) for d, v in per_day.items()},
             bands=[dict(name=b, n=len(v := [t for t in trades if lo <= t["t"] < hi]), total=round(sum(t["yen"] for t in v)),
                         wins=sum(1 for t in v if t["pct"] > 0)) for b, lo, hi in BANDS]))
-    return dict(yen=YEN, exits=out)
+    return dict(capital=round(capital), per=round(per), exits=out)
 
 
 def baseline(board: list, trades: list, step: int = 10) -> list[dict]:
@@ -316,7 +342,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     s = summarize(events, base, sel)
     for k in s["kinds"]:
         k["verdict"] = verdict(k, s["base"])
-    s["sweep_trade"] = sweep_trades(events, sel)
+    cap = max(100_000, float(p.get("capital") or YEN))
+    s["sweep_trade"] = sweep_trades(events, sel, cap, float(p.get("per") or 0) or None)
     ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]
     for e in ex:
         e.pop("path", None)

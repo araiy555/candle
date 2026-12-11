@@ -53,12 +53,23 @@ def test_sweep_trade_simulation():
     board, trades = make_day({2000: "sweep"})
     ev = [dict(e, day="2026-06-16", symbol="9984") for e in boardread.detect(board, trades)]
     sw = [e for e in ev if e["kind"] == "sweep"]
-    assert sw and len(sw[0]["exits"]) == len(boardread.EXITS)
-    st = boardread.sweep_trades(ev, ["2026-06-16"])
+    assert sw and len(sw[0]["exits"]) == len(boardread.EXITS) and sw[0]["entry"] > 0
+    st = boardread.sweep_trades(ev, ["2026-06-16"], 1_000_000)
     x = st["exits"][1]                                   # 5分たったら売る
+    lots = int(1_000_000 // (sw[0]["entry"] * 100))
     assert x["n"] == 1 and x["days"]["2026-06-16"] == x["total"]
-    assert x["total"] == round(sw[0]["exits"][1][0] / 100 * boardread.YEN)
-    assert sum(b["n"] for b in x["bands"]) == 1
+    assert x["total"] == round(lots * sw[0]["entry"] * 100 * sw[0]["exits"][1][0] / 100)
+    assert x["max_used"] <= 1_000_000 and sum(b["n"] for b in x["bands"]) == 1
     # 同じ銘柄は売るまで次を買わない
     dup = [dict(sw[0]), dict(sw[0], t=sw[0]["t"] + 10)]
     assert boardread.sweep_trades(dup, ["2026-06-16"])["exits"][1]["n"] == 1
+    # 別の銘柄が同時に出ても、元手を使い切っていたら見送る
+    two = [dict(sw[0]), dict(sw[0], symbol="6920", t=sw[0]["t"] + 10)]
+    y = boardread.sweep_trades(two, ["2026-06-16"], 1_000_000)["exits"][1]
+    assert y["n"] == 1 and y["skip_cash"] == 1
+    # 1回の上限を半分にすると、2銘柄とも買える
+    z = boardread.sweep_trades(two, ["2026-06-16"], 1_000_000, 500_000)["exits"][1]
+    assert z["n"] == 2 and z["max_used"] <= 1_000_000
+    # 100株でも元手より高い銘柄は買えない
+    big = [dict(sw[0], entry=20_000)]
+    assert boardread.sweep_trades(big, ["2026-06-16"], 1_000_000)["exits"][1]["skip_price"] == 1

@@ -127,10 +127,12 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div><label>日数（期間の新しい方から。最大20）</label><input type="number" id="brDays" value="5" min="1" max="20"></div>
 <div><label>1日の銘柄数（売買代金の上位）</label><input type="number" id="brTop" value="10" min="1" max="50"></div>
 <div><label>銘柄（空なら上位。スペース区切り）</label><input type="text" id="brSymbols" placeholder="9984 6920"></div>
+<div><label>連の売買：元手（円）</label><input type="number" id="brCap" value="1000000" min="100000" step="100000"></div>
+<div><label>1回に使う上限（円。空なら元手まで）</label><input type="number" id="brPer" value="" min="0" step="100000"></div>
 <button class="main" id="runBr">分析する</button><span id="brStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="brPast"></select></label></div></section>
 <div id="brResult" hidden>
 <section><h2 id="brTitle"></h2><div class="scroll"><table id="brTable"></table></div><div class="mut" style="margin-top:6px">値動きは気配の仲値の変化（平均）。かっこ内は上がった割合（「補」「消」は下がった割合）。「買って売ると」は売り気配で買って、1分後・5分後に買い気配で売った場合（スプレッド込み・手数料なし）。</div></section>
-<section id="brTradeBox" hidden><h2>連（買い連続型）で売買したら</h2><div id="brTradeNote" class="mut" style="margin-bottom:6px"></div><div class="scroll"><table id="brTrade"></table></div>
+<section id="brTradeBox" hidden><h2>連（買い連続型）で売買したら（元手で計算）</h2><div id="brTradeNote" class="mut" style="margin-bottom:6px"></div><div class="scroll"><table id="brTrade"></table></div>
 <h2 style="margin-top:12px">時間帯ごと（<select id="brTradeSel"></select>）</h2><div class="scroll"><table id="brTradeBand"></table></div>
 <h2 style="margin-top:12px">日ごと</h2><div class="scroll"><table id="brTradeDay"></table></div></section>
 <section><h2>形が出たあとの値動き（平均・%。点線＝ふだん）</h2><svg id="brPath" viewBox="0 0 1000 300" style="height:300px"></svg></section>
@@ -362,7 +364,7 @@ const KNAME={absorb:'売り吸収型',sweep:'買い連続型',dryup:'売り枯�
 KCOL={absorb:'#2563eb',sweep:'#16a34a',dryup:'#0891b2',refill:'#dc2626',pull:'#ea580c'},KSIGN={absorb:1,sweep:1,dryup:1,refill:-1,pull:-1};let bsGoto=null,br=null;
 $('bsReads').onchange=()=>{if(bs)bsRender()};
 $('brPast').onchange=e=>show('boardread',e.target.value);
-$('runBr').onclick=()=>run('boardread',{from:$('brFrom').value,to:$('brTo').value,ndays:+$('brDays').value,top:+$('brTop').value,symbols:$('brSymbols').value.split(/[\s,、]+/).filter(Boolean)},$('brStatus'));
+$('runBr').onclick=()=>run('boardread',{from:$('brFrom').value,to:$('brTo').value,ndays:+$('brDays').value,top:+$('brTop').value,symbols:$('brSymbols').value.split(/[\s,、]+/).filter(Boolean),capital:+$('brCap').value,per:+$('brPer').value||0},$('brStatus'));
 const p2=v=>v==null?'—':(v>=0?'+':'')+v.toFixed(3)+'%';
 function showBr(r){if(r.error){$('brStatus').textContent=r.error;return}br=r;$('brResult').hidden=false;
 $('brTitle').textContent=`${r.title}　形 ${r.summary.n}件（${r.finished} 計算）`;const b=r.base;
@@ -382,9 +384,10 @@ function drawBrEvents(){if(!br)return;const f=$('brKind').value,ev=br.events.fil
 $('brEvents').innerHTML='<tr><th class="l">日付</th><th class="l">時刻</th><th class="l">銘柄</th><th class="l">形</th><th>値段</th><th>1分後</th><th>5分後</th><th class="l">中身</th></tr>'+ev.map(e=>`<tr class="row" data-brgo="${esc(e.day)}|${esc(e.symbol)}|${e.t}"><td class="l">${esc(e.day.slice(5))}</td><td class="l">${esc(e.time)}</td><td class="l">${esc(e.symbol)}</td><td class="l"><b style="color:${KCOL[e.kind]}">${KCH[e.kind]} ${KNAME[e.kind]}</b></td><td>${Number(e.price).toLocaleString()}</td><td class="${cls(e.after['60'])}">${p2(e.after['60'])}</td><td class="${cls(e.after['300'])}">${p2(e.after['300'])}</td><td class="l" style="white-space:normal;min-width:320px">${esc(e.text)}</td></tr>`).join('')}
 $('brKind').onchange=drawBrEvents;
 function drawBrTrade(r){const st=r.sweep_trade;$('brTradeBox').hidden=!st;if(!st)return;
-$('brTradeNote').innerHTML=`「連」が出た<b>1秒後の売り気配で${(st.yen/10000).toLocaleString()}万円分</b>買い、下のやり方で<b>買い気配で売った</b>場合（スプレッド込み・<b>手数料なし</b>）。同じ銘柄は、売るまで次を買いません。15:25の板寄せの前には必ず売ります。`;
-$('brTrade').innerHTML='<tr><th class="l">売り方</th><th>売買</th><th>勝率</th><th>合計</th><th>1回平均</th><th>いちばん勝った</th><th>いちばん負けた</th><th>勝った日／負けた日</th><th>いちばん悪い日</th><th>いちばん減った幅</th><th>前半の日</th><th>後半の日</th></tr>'+
-st.exits.map(x=>`<tr><td class="l">${esc(x.name)}</td><td>${x.n}回</td><td>${x.n?Math.round(x.wins/x.n*100)+'%':'—'}</td><td class="${cls(x.total)}"><b>${yen(x.total)}</b></td><td class="${cls(x.avg)}">${yen(x.avg)}</td><td class="${cls(x.best)}">${yen(x.best)}</td><td class="${cls(x.worst)}">${yen(x.worst)}</td><td>${x.plus_days}日／${x.minus_days}日</td><td class="${cls(x.worst_day)}">${yen(x.worst_day)}</td><td class="${cls(x.drawdown)}">${yen(x.drawdown)}</td><td class="${cls(x.first)}">${yen(x.first)}</td><td class="${cls(x.second)}">${yen(x.second)}</td></tr>`).join('');
+if(st.capital==null){$('brTradeNote').innerHTML='この結果は古い計算（1回100万円分ずつ）です。もう一度「分析する」を押すと、元手での計算になります。';$('brTrade').innerHTML='';}else{
+$('brTradeNote').innerHTML=`<b>元手 ${(st.capital/10000).toLocaleString()}万円</b>を全部の銘柄で使い回します。「連」が出たら1秒後の売り気配で、そのとき空いているお金（1回 ${(st.per/10000).toLocaleString()}万円まで）で<b>100株単位で買えるだけ</b>買い、下のやり方で買い気配で売ります（スプレッド込み・<b>手数料なし</b>）。お金が空いていない・100株でも高すぎるときは見送ります。同じ銘柄は売るまで次を買いません。毎日 元手から始めます。`;
+$('brTrade').innerHTML='<tr><th class="l">売り方</th><th>売買</th><th>見送り（お金が空いていない）</th><th>見送り（100株でも高い）</th><th>勝率</th><th>合計</th><th>元手に対して</th><th>1回平均</th><th>1回に使ったお金（平均）</th><th>勝った日／負けた日</th><th>いちばん悪い日</th><th>いちばん減った幅</th><th>前半の日</th><th>後半の日</th></tr>'+
+st.exits.map(x=>`<tr><td class="l">${esc(x.name)}</td><td>${x.n}回</td><td>${x.skip_cash}回</td><td>${x.skip_price}回</td><td>${x.n?Math.round(x.wins/x.n*100)+'%':'—'}</td><td class="${cls(x.total)}"><b>${yen(x.total)}</b></td><td class="${cls(x.ret)}">${x.ret>=0?'+':''}${x.ret}%</td><td class="${cls(x.avg)}">${yen(x.avg)}</td><td>${x.avg_cost==null?'—':Math.round(x.avg_cost).toLocaleString()+'円'}</td><td>${x.plus_days}日／${x.minus_days}日</td><td class="${cls(x.worst_day)}">${yen(x.worst_day)}</td><td class="${cls(x.drawdown)}">${yen(x.drawdown)}</td><td class="${cls(x.first)}">${yen(x.first)}</td><td class="${cls(x.second)}">${yen(x.second)}</td></tr>`).join('')}
 $('brTradeSel').innerHTML=st.exits.map((x,i)=>`<option value="${i}"${i===1?' selected':''}>${esc(x.name)}</option>`).join('');drawBrTradeSel()}
 function drawBrTradeSel(){const st=br&&br.sweep_trade;if(!st)return;const x=st.exits[+$('brTradeSel').value||0];
 $('brTradeBand').innerHTML='<tr><th class="l">時間帯</th><th>売買</th><th>勝率</th><th>合計</th></tr>'+x.bands.map(b=>`<tr><td class="l">${esc(b.name)}</td><td>${b.n}回</td><td>${b.n?Math.round(b.wins/b.n*100)+'%':'—'}</td><td class="${cls(b.total)}">${yen(b.total)}</td></tr>`).join('');
