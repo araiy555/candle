@@ -19,18 +19,22 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 [hidden]{display:none!important}a.mini{font-size:12px;border:1px solid var(--line);border-radius:4px;padding:0 5px;text-decoration:none}
 </style></head><body>
 <header><h1>検証</h1><a href="/">← 管理画面</a>
-<span class="tabs"><button data-tab="sim" class="on">シミュレーション</button> <button data-tab="bsim">板のシミュレーション</button> <button data-tab="day">デイトレの手法（まとめて）</button> <button data-tab="tdnet">適時開示（中長期）</button> <button data-tab="board">板の形</button></span>
+<span class="tabs"><button data-tab="sim" class="on">シミュレーション</button> <button data-tab="bsim">板のシミュレーション</button> <button data-tab="day" hidden>デイトレの手法（まとめて）</button> <button data-tab="tdnet">適時開示（中長期）</button> <button data-tab="board">板の形</button></span>
 <span class="mut">計算は別のプロセスで行うので、テスト注文・本番の自動売買は遅くなりません</span></header>
 <main>
 <div id="tab-sim">
 <section><h2>シミュレーション（その日のチャートを流して、手法がどう売買するかを見る）</h2><div class="form">
 <div><label>データ</label><select id="simSource"><option value="s3">S3（売買代金の上位）</option><option value="local">手元（candleが受信した分）</option></select></div>
 <div><label>日付（空なら一番新しい日。数日ならこの日が最後）</label><input type="date" id="simDay"></div>
-<div><label>日数（この日までの営業日）</label><select id="simNdays"><option value="1">1日</option><option value="3">3日</option><option value="5">5日</option><option value="10">10日</option></select></div>
+<div><label>日数（この日までの営業日）</label><select id="simNdays"><option value="1">1日</option><option value="3">3日</option><option value="5">5日</option><option value="10">10日</option><option value="20">1か月（20日）</option></select></div>
 <div><label>手法</label><select id="simStrategy"><option value="dip">押し目買い（割安ゾーン）</option><option value="tweezer">毛抜き底（5分足）</option></select></div>
 <div><label>銘柄数（売買代金の上位）</label><input type="number" id="simTop" value="50" min="5" max="100"></div>
+<label class="chk"><input type="checkbox" id="simCompare"> 追加の条件（寄り付き15分の上昇を使わない／深い押しだけ／VWAPが下向きなら買わない／3つ全部）とも比べて、まとめを出す（時間が5倍かかる）</label>
 <button class="main" id="simLoad">読み込む</button><span id="simStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前に読み込んだ日 <select id="simPast"></select></label></div>
 <p class="mut" style="margin:6px 0 0">売買の条件はテスト売買とまったく同じです（管理画面の設定と、押し目買いの決まった条件。11:30まで・1時間足が上向き など）。チャートの下に、その時刻の判定（どの条件まで通ったか・買わない理由）を出します。読み込みは数十秒かかります（別のプロセスで計算するので売買は遅くなりません）。</p></section>
+<section id="simSumBox" hidden><h2 id="simSumTitle">期間のまとめ</h2><div id="simReport" style="line-height:1.8"></div><div class="kpis" id="simSumKpis" style="margin-top:6px"></div>
+<div class="scroll" style="margin-top:8px"><table id="simCompareT"></table></div>
+<details style="margin-top:8px"><summary>日ごとの損益（押すとその日のチャートを流す）</summary><div class="scroll" style="max-height:300px"><table id="simDayT"></table></div></details></section>
 <section id="player" hidden><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
 <button class="main" id="play">▶ 開始</button><button id="reset">最初から</button>
 <label class="mut">速さ <select id="speed"><option value="10">10倍（1分足が6秒ごと）</option><option value="60" selected>60倍（1秒ごと）</option><option value="300">300倍</option><option value="1200">1200倍</option></select></label>
@@ -223,12 +227,18 @@ $('bFeat').onchange=drawBFeat;function drawBFeat(){$('bTable').innerHTML='<tr><t
 let sim=null,simT=null,simIdx=0,simSel=null;
 $('simPast').onchange=e=>show('sim',e.target.value);
 $('simLoad').onclick=()=>{const v=id=>$(id)?$(id).value:'',c=id=>$(id)?$(id).checked:true;
-run('sim',{source:v('simSource'),day:v('simDay'),ndays:+v('simNdays'),strategy:v('simStrategy'),top:+v('simTop'),minutes:5},$('simStatus'))};   // 売買の条件はテスト売買と同じ（画面の入力は使わない）
+run('sim',{source:v('simSource'),day:v('simDay'),ndays:+v('simNdays'),strategy:v('simStrategy'),top:+v('simTop'),minutes:5,compare:$('simCompare').checked},$('simStatus'))};   // 売買の条件はテスト売買と同じ（画面の入力は使わない）
 let simAll=null,simK=0,simPrev=0;
+function simSummary(r){const box=$('simSumBox'),ss=r.sessions||[];box.hidden=ss.length<2&&!(r.compare||[]).length;if(box.hidden)return;
+const s=r.summary||{},cp=r.compare||[],b=cp.length?cp[0].total||0:0;$('simSumTitle').textContent=`期間のまとめ　${ss[0].day}〜${ss[ss.length-1].day}（${ss.length}日・${s.symbols||0}銘柄）`;
+$('simReport').innerHTML=(r.report||[]).map(x=>`<div${x.startsWith('まとめ')?' style="font-weight:700;font-size:15px"':x.startsWith('注意')?' class="mut"':''}>${esc(x)}</div>`).join('');
+$('simSumKpis').innerHTML=[['回数',s.n||0],['勝率',wr(s.win)],['合計',`<span class="${cls(s.total)}">${yen(s.total)}</span>`],['1回あたり',`<span class="${cls(s.avg)}">${yen(s.avg)}</span>`],['PF',s.pf==null?'—':s.pf.toFixed(2)],['最大の落ち込み',s.max_dd?'-'+s.max_dd.toLocaleString()+'円':'—'],['売買した日',(s.days_traded||0)+'日']].map(([a,v])=>`<div><span>${a}</span><b>${v}</b></div>`).join('');
+$('simCompareT').innerHTML=cp.length?'<tr><th class="l">条件</th><th>回数</th><th>勝率</th><th>合計</th><th>今のルールとの差</th><th>1回あたり</th><th>PF</th><th>最大の落ち込み</th></tr>'+cp.map((c,i)=>`<tr${i?'':' style="font-weight:700"'}><td class="l">${esc(c.name)}</td><td>${c.n||0}</td><td>${wr(c.win)}</td><td class="${cls(c.total)}">${yen(c.total)}</td><td class="${cls((c.total||0)-b)}">${i?yen((c.total||0)-b):'—'}</td><td class="${cls(c.avg)}">${yen(c.avg)}</td><td>${c.pf==null?'—':c.pf.toFixed(2)}</td><td>${c.max_dd?'-'+c.max_dd.toLocaleString()+'円':'—'}</td></tr>`).join(''):'';
+let cum=0;$('simDayT').innerHTML='<tr><th class="l">日付</th><th>回数</th><th>勝ち</th><th>損益</th><th>累計</th></tr>'+ss.map((y,i)=>{const p=y.trades.reduce((a,z)=>a+z.pnl,0);cum+=p;return `<tr class="row" data-simday="${i}"><td class="l">${esc(y.day)}</td><td>${y.trades.length}</td><td>${y.trades.filter(z=>z.pnl>0).length}</td><td class="${cls(p)}">${yen(p)}</td><td class="${cls(cum)}">${yen(cum)}</td></tr>`}).join('')}
 function showSim(r){stopSim();if(r.error){$('simStatus').textContent=r.error;return}
 simAll=r;if(!r.sessions)r.sessions=[{day:r.day,bars:r.bars,trades:r.trades,index:r.index,zones:{}}];   // 前の形式の結果
 $('player').hidden=false;$('simMain').hidden=false;$('simLog').innerHTML='';simDay(0);
-const ss=r.sessions;
+const ss=r.sessions;simSummary(r);
 $('simStatus').textContent=(ss.length>1?`${ss[0].day}〜${ss[ss.length-1].day}（${ss.length}日）`:r.day)+`・${Object.keys(ss[ss.length-1].bars).length}銘柄を読み込みました。「▶ 開始」で流します`+(ss.length>1?'（日の終わりで次の日へ続けます）':'')}
 function simDay(k){const r=simAll,x=r.sessions[k];simK=k;simEntryOpen=null;$('simEntry').innerHTML='';simPrev=r.sessions.slice(0,k).reduce((a,y)=>a+y.trades.reduce((b,z)=>b+z.pnl,0),0);
 sim={...x,names:r.names,minutes:r.minutes,zones:x.zones||{},signals:x.signals||[],checks:x.checks||null,stages:r.stages||[]};

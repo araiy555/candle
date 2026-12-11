@@ -208,7 +208,7 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
     strategy = "dip" if p.get("strategy", "dip") == "dip" else "tweezer"
     minutes = 1 if strategy == "dip" else int(p.get("minutes", 5))
     day = (p.get("day") or "9999-99-99")[:10]
-    ndays = max(1, min(10, int(p.get("ndays", 1) or 1)))
+    ndays = max(1, min(25, int(p.get("ndays", 1) or 1)))
     if p.get("source") == "s3":
         days, index, names = _load_s3_minutes(cfg, dict(p, to=day, max_days=ndays + 5, **{"from": ""}), minutes, progress)
     else:
@@ -226,7 +226,7 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
     sigs: list = []
     trace: dict = {} if strategy == "dip" else None
     # 売買の条件は、テスト売買と同じ（管理画面の設定と、押し目買いの決まった条件）。画面の入力は使わない
-    p = {k: p[k] for k in ("source", "day", "ndays", "strategy", "top", "minutes", "symbols") if k in p}
+    p = {k: p[k] for k in ("source", "day", "ndays", "strategy", "top", "minutes", "symbols", "compare") if k in p}
     trades, title = _replay(cfg, days, index, p, strategy, minutes, sigs, trace)
     sessions, rows_all = [], []
     # 買った日の時点の会社のデータ（PER・開示など。S3 から取って、その日までに分かっていた値で計算）
@@ -263,13 +263,26 @@ def run_sim(cfg, p: dict, progress=lambda m: None) -> dict:
                   for sym, v in (trace or {}).items()}
         sessions.append(dict(day=d, trades=rows, bars=bars, zones=zones, signals=signals, checks=checks, summary=_stats([r["pnl"] for r in rows]),
                              index=[[b.start.strftime("%H:%M"), b.close] for b in index["fut"].get(d, [])]))
-    s = _stats([r["pnl"] for r in rows_all])
+    rows_all.sort(key=lambda r: (r["day"], r.get("exit_time") or ""))
+    s = _summary_of(rows_all)
     syms = {sym for x in sessions for sym in x["bars"]}
     s.update(day=shown[-1], days=len(shown), symbols=len(syms))
+    # 今のルールと、追加の条件（テスト売買には入っていない）を同じ期間・銘柄で比べる
+    compare, report = [], []
+    if p.get("compare") and strategy == "dip":
+        keep = {k: v for k, v in days.items() if k[1] in shown}
+        compare.append(dict(name=DIP_VARIANTS[0][0], **_summary_of(rows_all)))
+        for k, (name, extra) in enumerate(DIP_VARIANTS[1:], 2):
+            progress(f"比べています {k}/{len(DIP_VARIANTS)}：{name}")
+            tr, _ = _replay(cfg, days, index, dict(p, **extra), strategy, minutes)
+            rr = [_trade_row(t, names) for t in sorted(tr, key=lambda t: t.exit_time)
+                  if t.entry_time.strftime("%Y-%m-%d") in shown]
+            compare.append(dict(name=name, **_summary_of(rr)))
+        report = dip_report(compare, shown, len({sym for sym, _ in keep}))
     span = shown[0] if len(shown) == 1 else f"{shown[0]}〜{shown[-1]}（{len(shown)}日）"
     from .discount import STAGES
     return dict(title=f"シミュレーション {span} {title}", summary=s, day=shown[-1], minutes=minutes, strategy=strategy,
-                stages=list(STAGES),
+                stages=list(STAGES), compare=compare, report=report,
                 sessions=sessions, names={k: names.get(k, "") for k in syms})
 
 

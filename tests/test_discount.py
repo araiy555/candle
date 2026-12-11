@@ -398,6 +398,9 @@ def test_sim_returns_signals_with_skip_reason(tmp_path):
     assert any(k == len(r["stages"]) and "合図" in why for _, k, why in ck)    # 条件がそろった足
     assert any(0 <= k < len(r["stages"]) and why for _, k, why in ck)         # そろわない足は、足りない条件
     assert sess["zones"]["5803"]
+    r = lab.run_sim(cfg, dict(source="local", day=day2, ndays=2, compare=True))   # 期間のまとめと、追加の条件との比較
+    assert [c["name"] for c in r["compare"]][0] == "今のルール" and len(r["compare"]) == 5
+    assert r["summary"]["days"] == 2 and "max_dd" in r["summary"] and r["report"][0].startswith("期間")
 
 
 def test_dip_funnel_counts_how_far_each_symbol_got(tmp_path, monkeypatch):
