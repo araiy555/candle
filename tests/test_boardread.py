@@ -94,3 +94,20 @@ def test_sweep_trade_delay():
     a = boardread.sweep_trades([sw], ["2026-06-16"], delay=1)["exits"][1]["total"]
     b = boardread.sweep_trades([sw], ["2026-06-16"], delay=5)
     assert b["delay"] == 5 and b["exits"][1]["n"] == 1 and b["exits"][1]["total"] <= a
+
+
+def test_day_rules_stop_after_loss():
+    board, trades = make_day({2000: "sweep"})
+    ev = [dict(e, day="2026-06-16", symbol="9984") for e in boardread.detect(board, trades)]
+    sw = [e for e in ev if e["kind"] == "sweep"][0]
+    assert sw["ratio"] >= boardread.BIG
+    lose = dict(sw, fills={d: dict(entry=1000, exits=[[-1.0, sw["t"] + 300]] * 4) for d in boardread.DELAYS})
+    later = dict(lose, symbol="6920", t=sw["t"] + 400,
+                 fills={d: dict(entry=1000, exits=[[1.0, sw["t"] + 700]] * 4) for d in boardread.DELAYS})
+    days = ["2026-06-16"]
+    assert boardread.sweep_trades([lose, later], days, 1_000_000, delay=5)["exits"][1]["n"] == 2
+    x = boardread.sweep_trades([lose, later], days, 1_000_000, delay=5, day_loss=5_000)["exits"][1]
+    assert x["n"] == 1 and x["total"] == -10_000                        # 負けたあとは、その日は買わない
+    assert boardread.sweep_trades([lose, later], days, 1_000_000, delay=5, min_ratio=999)["exits"][1]["n"] == 0
+    rs = boardread.day_rules([lose, later], days, 1_000_000)
+    assert rs[0]["n"] == 2 and rs[1]["n"] == 1 and rs[1]["minus_days"] == 1

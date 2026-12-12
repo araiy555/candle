@@ -158,6 +158,7 @@ def detect(board: list, trades: list) -> list[dict]:
                     ev[f"trade{h}"] = (round((rows[k + h]["bid"] / r["ask"] - 1) * 100, 4)
                                        if ok(h) and rows[k + h]["bid"] > 0 else None)
                 if kind == "sweep":
+                    ev["ratio"] = round(buy / avg, 2)
                     ev["fills"] = {d: dict(entry=rows[k + d]["ask"] if k + d < n else None, exits=_exits(rows, k, d))
                                    for d in DELAYS}
                     ev["exits"], ev["entry"] = ev["fills"][1]["exits"], ev["fills"][1]["entry"]
@@ -192,7 +193,8 @@ OPEN_ONLY = ((9 * 3600 + 5 * 60, 10 * 3600), (LUNCH[1], LUNCH[1] + 300))   # 寄
 
 
 def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per: float | None = None,
-                 only: tuple | None = None, delay: int = 1) -> dict:
+                 only: tuple | None = None, delay: int = 1, day_loss: float | None = None,
+                 day_gain: float | None = None, min_ratio: float | None = None) -> dict:
     """「連」で売買したらいくらになったか。元手 capital 円を全銘柄で使い回す（100株単位）。
 
     「連」が出たら、そのとき空いているお金（1回 per 円まで）で買えるだけ買う（100株単位）。
@@ -204,17 +206,22 @@ def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per:
               if e.get("fills") and delay in e["fills"] else e for e in events]
     half = set(days[:max(1, len(days) // 2)])
     ev = sorted((e for e in events if e["kind"] == "sweep" and e.get("exits") and e.get("entry")
-                 and (not only or any(lo <= e["t"] < hi for lo, hi in only))),
+                 and (not only or any(lo <= e["t"] < hi for lo, hi in only))
+                 and (not min_ratio or (e.get("ratio") or 0) >= min_ratio)),
                 key=lambda e: (e["day"], e["t"], e["symbol"]))
     out = []
     for i, (name, _hold, _tp, _sl) in enumerate(EXITS):
         trades, skip_cash, skip_price, max_used = [], 0, 0, 0.0
         for day in days:
             open_: list = []                                  # [売る時刻, 使ったお金, 銘柄]
+            done: list = []                                   # その日の [売った時刻, 損益]
             for e in (x for x in ev if x["day"] == day):
                 x = e["exits"][i]
                 if x is None:
                     continue
+                real = sum(y for t_, y in done if t_ <= e["t"])   # その時点で確定している、その日の損益
+                if (day_loss and real <= -day_loss) or (day_gain and real >= day_gain):
+                    continue                                  # その日はもうやめる
                 open_ = [o for o in open_ if o[0] >= e["t"]]   # 売ったものはお金が戻る
                 if any(o[2] == e["symbol"] for o in open_):
                     continue
@@ -231,6 +238,7 @@ def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per:
                 open_.append([x[1], cost, e["symbol"]])
                 max_used = max(max_used, sum(o[1] for o in open_))
                 trades.append(dict(day=day, t=e["t"], pct=x[0], yen=cost * x[0] / 100, cost=cost))
+                done.append((x[1], cost * x[0] / 100))
         per_day = {d: 0.0 for d in days}
         for t in trades:
             per_day[t["day"]] += t["yen"]
@@ -321,6 +329,30 @@ def verdict(k: dict, base: dict) -> str:
     return f"ふだんと変わらない（5分後 {a:+.2f}%）"
 
 
+def day_rules(events: list[dict], days: list[str], capital: float = YEN, per: float | None = None) -> list[dict]:
+    """損が出る日を減らすやり方を比べる（遅れ5秒・5分たったら売る）。"""
+    stop = round(capital * 0.01)
+    man = f"{stop / 10000:g}万円"
+    rules = [
+        ("今のまま", {}),
+        (f"1日の損が -{man}になったら、その日はやめる", dict(day_loss=stop)),
+        (f"1日の利益が +{man}になったら、その日はやめる", dict(day_gain=stop)),
+        (f"両方（-{man}か +{man}でやめる）", dict(day_loss=stop, day_gain=stop)),
+        ("寄りのあとだけ（9:05〜10:00 と 12:30〜12:35）", dict(only=OPEN_ONLY)),
+        ("強い連だけ（買いがふだんの5倍以上）", dict(min_ratio=5.0)),
+        (f"寄りのあとだけ＋1日 -{man}でやめる", dict(only=OPEN_ONLY, day_loss=stop)),
+    ]
+    out = []
+    for name, kw in rules:
+        x = sweep_trades(events, days, capital, per, delay=5, **kw)["exits"][1]
+        vals = list(x["days"].values())
+        out.append(dict(name=name, n=x["n"], wins=x["wins"], total=x["total"], ret=x["ret"],
+                        plus_days=x["plus_days"], minus_days=x["minus_days"],
+                        zero_days=sum(1 for v in vals if v == 0), worst_day=x["worst_day"], drawdown=x["drawdown"],
+                        first=x["first"], second=x["second"]))
+    return out
+
+
 def run(cfg, p: dict, progress=lambda m: None) -> dict:
     """検証ページの「板読み」：数日分・数銘柄で形を見つけて、その後の値動きをまとめる。"""
     from .s3lab import top_symbols
@@ -356,6 +388,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     s["sweep_sets"] = {f"{d}_{w}": sweep_trades(events, sel, cap, per, OPEN_ONLY if w == "open" else None, d)
                        for d in DELAYS for w in ("all", "open")}
     s["sweep_trade"], s["sweep_trade_open"] = s["sweep_sets"]["1_all"], s["sweep_sets"]["1_open"]
+    s["day_rules"] = day_rules(events, sel, cap, per)
     ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]
     for e in ex:
         e.pop("path", None)

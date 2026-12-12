@@ -134,6 +134,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <section><h2 id="brTitle"></h2><div class="scroll"><table id="brTable"></table></div><div class="mut" style="margin-top:6px">値動きは気配の仲値の変化（平均）。かっこ内は上がった割合（「補」「消」は下がった割合）。「買って売ると」は売り気配で買って、1分後・5分後に買い気配で売った場合（スプレッド込み・手数料なし）。</div></section>
 <section id="brTradeBox" hidden><h2>連（買い連続型）で売買したら（元手で計算） <select id="brTradeWhen"><option value="">時間帯：全部</option><option value="open">寄りのあとだけ（9:05〜10:00 と 12:30〜12:35）</option></select> <select id="brTradeDelay"><option value="1">注文の遅れ：1秒</option><option value="3">遅れ：3秒</option><option value="5">遅れ：5秒</option></select></h2>
 <div id="brDelayBox"><div class="mut" style="margin-bottom:4px">注文の遅れでどれだけ変わるか（5分たったら売る）</div><div class="scroll"><table id="brDelay"></table></div></div><div id="brTradeNote" class="mut" style="margin-bottom:6px"></div><div class="scroll"><table id="brTrade"></table></div>
+<div id="brRuleBox" hidden><h2 style="margin-top:12px">損が出る日を減らすには（遅れ5秒・5分たったら売る）</h2><div class="scroll"><table id="brRule"></table></div><div class="mut" style="margin-top:4px">「やめる」は、その日に確定した損益がそこに届いたら、その日はもう買わない（持っている分は5分で売る）。</div></div>
 <h2 style="margin-top:12px">時間帯ごと（<select id="brTradeSel"></select>）</h2><div class="scroll"><table id="brTradeBand"></table></div>
 <h2 style="margin-top:12px">日ごと</h2><div class="scroll"><table id="brTradeDay"></table></div></section>
 <section><h2>形が出たあとの値動き（平均・%。点線＝ふだん）</h2><svg id="brPath" viewBox="0 0 1000 300" style="height:300px"></svg></section>
@@ -389,7 +390,10 @@ function drawBrDelay(r){const ss=r.sweep_sets;$('brDelayBox').hidden=!ss;$('brTr
 const c=x=>`<td class="${cls(x.total)}"><b>${yen(x.total)}</b>（${x.ret>=0?'+':''}${x.ret}%）</td><td>${x.n}回</td><td>${x.n?Math.round(x.wins/x.n*100)+'%':'—'}</td><td class="${cls(x.second)}">${yen(x.second)}</td>`;
 $('brDelay').innerHTML='<tr><th class="l">遅れ</th><th>全部：合計</th><th>売買</th><th>勝率</th><th>後半の日</th><th>寄りのあとだけ：合計</th><th>売買</th><th>勝率</th><th>後半の日</th></tr>'+
 [1,3,5].map(d=>`<tr><td class="l">${d}秒</td>${c(ss[d+'_all'].exits[1])}${c(ss[d+'_open'].exits[1])}</tr>`).join('')}
-function drawBrTrade(r){const st=brSt(r);drawBrDelay(r);$('brTradeWhen').disabled=!r.sweep_trade_open;$('brTradeBox').hidden=!st;if(!st)return;
+function drawBrRule(r){const rs=r.day_rules;$('brRuleBox').hidden=!rs;if(!rs)return;
+$('brRule').innerHTML='<tr><th class="l">やり方</th><th>売買</th><th>勝率</th><th>合計</th><th>勝った日</th><th>負けた日</th><th>売買なしの日</th><th>いちばん悪い日</th><th>いちばん減った幅</th><th>前半の日</th><th>後半の日</th></tr>'+
+rs.map(x=>`<tr><td class="l">${esc(x.name)}</td><td>${x.n}回</td><td>${x.n?Math.round(x.wins/x.n*100)+'%':'—'}</td><td class="${cls(x.total)}"><b>${yen(x.total)}</b>（${x.ret>=0?'+':''}${x.ret}%）</td><td>${x.plus_days}日</td><td><b>${x.minus_days}日</b></td><td>${x.zero_days}日</td><td class="${cls(x.worst_day)}">${yen(x.worst_day)}</td><td class="${cls(x.drawdown)}">${yen(x.drawdown)}</td><td class="${cls(x.first)}">${yen(x.first)}</td><td class="${cls(x.second)}">${yen(x.second)}</td></tr>`).join('')}
+function drawBrTrade(r){const st=brSt(r);drawBrDelay(r);drawBrRule(r);$('brTradeWhen').disabled=!r.sweep_trade_open;$('brTradeBox').hidden=!st;if(!st)return;
 if(st.capital==null){$('brTradeNote').innerHTML='この結果は古い計算（1回100万円分ずつ）です。もう一度「分析する」を押すと、元手での計算になります。';$('brTrade').innerHTML='';}else{
 $('brTradeNote').innerHTML=`<b>元手 ${(st.capital/10000).toLocaleString()}万円</b>を全部の銘柄で使い回します。「連」が出たら<b>${st.delay||1}秒後</b>の売り気配で、そのとき空いているお金（1回 ${(st.per/10000).toLocaleString()}万円まで）で<b>100株単位で買えるだけ</b>買い、下のやり方で買い気配で売ります（スプレッド込み・<b>手数料なし</b>）。お金が空いていない・100株でも高すぎるときは見送ります。同じ銘柄は売るまで次を買いません。毎日 元手から始めます。`;
 $('brTrade').innerHTML='<tr><th class="l">売り方</th><th>売買</th><th>見送り（お金が空いていない）</th><th>見送り（100株でも高い）</th><th>勝率</th><th>合計</th><th>元手に対して</th><th>1回平均</th><th>1回に使ったお金（平均）</th><th>勝った日／負けた日</th><th>いちばん悪い日</th><th>いちばん減った幅</th><th>前半の日</th><th>後半の日</th></tr>'+
