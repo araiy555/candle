@@ -50,6 +50,20 @@ GROUP_NAME = dict(board="① 板", tape="② 歩み値", price="③ 値段", oth
 NF = len(NAMES)
 
 
+def _groups(i: int) -> set:
+    """特徴 i が使っているデータの種類（掛け算は、元の2つの種類と「組み合わせ」）。"""
+    if i < len(BASE_NAMES):
+        return {BASE_NAMES[i][0]}
+    a, b, _ = PAIRS[i - len(BASE_NAMES)]
+    return {BASE_NAMES[a][0], BASE_NAMES[b][0], "mix"}
+
+
+# データを1種類ずつ外して、当たりがどれだけ落ちるかを見る（落ちるほど、そのデータが効いている）
+ABLATIONS = (("全部使う", set()), ("① 板を外す", {"board"}), ("② 歩み値を外す", {"tape"}), ("③ 値段を外す", {"price"}),
+             ("④ 先物・ほかの銘柄を外す", {"other"}), ("⑤ 時間を外す", {"time"}), ("組み合わせ（掛け算）を外す", {"mix"}),
+             ("① 板だけ", {"tape", "price", "other", "time", "mix"}))
+
+
 def _ln(a, b):
     return math.log((a + 1) / (b + 1))
 
@@ -198,8 +212,9 @@ def _solve(a, b):
     return [m[i][n] / m[i][i] if abs(m[i][i]) >= 1e-12 else 0.0 for i in range(n)]
 
 
-def fit(mo: Moments) -> dict:
-    """標準化した特徴でリッジ回帰。{h: (重み(標準化), 平均, 標準偏差, 切片)}。"""
+def fit(mo: Moments, drop: set = frozenset()) -> dict:
+    """標準化した特徴でリッジ回帰。{h: (重み(標準化), 平均, 標準偏差, 切片)}。drop の種類のデータは使わない（重み0）。"""
+    keep = [i for i in range(NF) if not (_groups(i) & drop)]
     n = max(1, mo.n)
     mu = [s / n for s in mo.sx]
     cov = [[0.0] * NF for _ in range(NF)]
@@ -214,14 +229,18 @@ def fit(mo: Moments) -> dict:
     for h in HORIZONS:
         ym = mo.sy[h] / n
         c = [((mo.xy[h][i] / n - mu[i] * ym) / sd[i]) if sd[i] else 0.0 for i in range(NF)]
-        w = _solve(corr, c)
-        out[h] = (w, mu, sd, ym)
+        wk = _solve([[corr[i][j] for j in keep] for i in keep], [c[i] for i in keep])
+        w = [0.0] * NF
+        for i, v in zip(keep, wk):
+            w[i] = v
+        coef = [(i, w[i] / sd[i]) for i in range(NF) if sd[i] and w[i]]
+        out[h] = (w, mu, sd, ym, coef, ym - sum(c * mu[i] for i, c in coef))
     return out
 
 
 def predict(model, h, x) -> float:
-    w, mu, sd, ym = model[h]
-    return ym + sum(w[i] * (x[i] - mu[i]) / sd[i] for i in range(NF) if sd[i])
+    coef, const = model[h][4], model[h][5]
+    return const + sum(c * x[i] for i, c in coef)
 
 
 # --- 組み合わせの表 ----------------------------------------------------------------
@@ -273,6 +292,45 @@ def evaluate(model, test: dict) -> list[dict]:
     return out
 
 
+def _top(pred, n, frac=0.1):
+    return sorted(range(n), key=lambda i: -abs(pred[i]))[:max(1, int(n * frac))]
+
+
+def by_group(pred, ret, key, idx) -> tuple[int, int]:
+    """日ごと（または銘柄ごと）に当たりとふだんを比べて、(ふだんより当たった数, 比べた数)。"""
+    g: dict = {}
+    for i in idx:
+        g.setdefault(key[i], []).append((pred[i], ret[i]))
+    win = tot = 0
+    for pairs in g.values():
+        hit, _, base, moved = _hit_rate(pairs)
+        if moved >= 20:
+            tot += 1
+            win += hit > base
+    return win, tot
+
+
+def ablation(preds: dict, ret: dict, day: array, sym: array) -> list[dict]:
+    """データを1種類ずつ外したときの当たり（後半の日・自信の高い1割）と、日ごと・銘柄ごとにふだんを上回った数。"""
+    out = []
+    for name, _drop in ABLATIONS:
+        row = dict(name=name)
+        for h in HORIZONS:
+            pr, rt = preds[name][h], ret[h]
+            n = len(pr)
+            if not n:
+                continue
+            idx = _top(pr, n)
+            hit, _, base, _ = _hit_rate([(pr[i], rt[i]) for i in idx])
+            ahit, _, abase, _ = _hit_rate([(pr[i], rt[i]) for i in range(n)])
+            dw, dn = by_group(pr, rt, day, idx)
+            sw, sn = by_group(pr, rt, sym, idx)
+            row[f"h{h}"] = dict(hit=hit, base=base, all=ahit, all_base=abase, days=dw, ndays=dn, syms=sw, nsyms=sn,
+                                gain=sum(rt[i] * (1 if pr[i] > 0 else -1) for i in idx) / len(idx))
+        out.append(row)
+    return out
+
+
 def combos(rows: list) -> list[dict]:
     """rows = [(状態, 前半か, {h: 値動き})] → 組み合わせごとの、1分後・5分後の上がった割合（前半・後半）。"""
     agg: dict = {}
@@ -314,13 +372,17 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     train_days, test_days = sel[:half], sel[half:]
     mo = Moments()
     model = None
+    models: dict = {}
     test = {h: (array("d"), array("d"), array("d")) for h in HORIZONS}
+    preds = {name: {h: array("d") for h in HORIZONS} for name, _ in ABLATIONS}
+    tday, tsym, sym_id = array("i"), array("i"), {}
     crow, used, n_train, no_fut = [], set(), 0, []
     for n, day in enumerate(sel, 1):
         first = day in train_days
         if not first and model is None:
             progress("前半の日で学習しています")
-            model = fit(mo)
+            models = {name: fit(mo, drop) for name, drop in ABLATIONS}
+            model = models["全部使う"]
         codes = want or [c for c in top_symbols(data_dir, day) if len(c) == 4][:top]
         progress(f"{day}（{n}/{len(sel)}日・{'学習' if first else '確かめ'}）の板・歩み値・先物を読んでいます（{len(codes)}銘柄）")
         boards = load_board(data_dir, day, codes, progress)
@@ -345,9 +407,15 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                     pr.append(predict(model, h, x))
                     rt.append(ans[h])
                     sp.append(spr)
+                    for name, _ in ABLATIONS:
+                        preds[name][h].append(predict(models[name], h, x))
+                tday.append(n)
+                tsym.append(sym_id.setdefault(code, len(sym_id)))
     if model is None:
         model = fit(mo)
     res = evaluate(model, test)
+    progress("データを1種類ずつ外して比べています")
+    abl = ablation(preds, {h: test[h][1] for h in HORIZONS}, tday, tsym)
     weights = []
     for i, (g, name) in enumerate(NAMES):
         weights.append(dict(group=GROUP_NAME[g], name=name, **{f"w{h}": model[h][0][i] for h in HORIZONS}))
@@ -355,5 +423,5 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     span = f"{sel[0]}〜{sel[-1]}"
     return dict(title=f"組み合わせ予想 {span}（{len(sel)}日・{len(used)}銘柄）",
                 summary=dict(n=n_train + n_test, train=n_train, test=n_test, days=len(sel), symbols=len(used)),
-                train_days=train_days, test_days=test_days, no_fut=no_fut, horizons=res, weights=weights,
+                train_days=train_days, test_days=test_days, no_fut=no_fut, horizons=res, weights=weights, ablation=abl,
                 combos=combos(crow), step=STEP)

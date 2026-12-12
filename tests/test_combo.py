@@ -74,3 +74,35 @@ def test_no_signal_is_not_better_than_usual(monkeypatch, tmp_path):
 
 def test_solve():
     assert [round(v, 6) for v in combo._solve([[2.0, 1.0], [1.0, 3.0]], [3.0, 5.0])] == [0.8, 1.4]
+
+
+def test_ablation_drops_the_data_that_matters(monkeypatch, tmp_path):
+    data = {f"2026-06-{d:02d}": {"1111": day(d), "2222": day(100 + d)} for d in range(1, 5)}
+    monkeypatch.setattr(combo, "board_days", lambda _d: list(data))
+    monkeypatch.setattr(combo, "load_board", lambda _d, day, codes, _p=None: {c: data[day][c][0] for c in codes})
+    monkeypatch.setattr(combo, "load_trades", lambda _d, day, codes, _p=None: {c: data[day][c][1] for c in codes})
+    monkeypatch.setattr(combo, "load_futures", lambda _d, day, _p=None: [])
+
+    class Cfg:
+        data_dir = tmp_path
+
+    r = combo.run(Cfg(), dict(ndays=4, symbols=["1111", "2222"]))
+    a = {x["name"]: x["h60"] for x in r["ablation"]}
+    assert a["全部使う"]["hit"] > a["全部使う"]["base"] + 0.1
+    assert a["② 歩み値を外す"]["hit"] < a["全部使う"]["hit"] - 0.1      # 答えは約定の向きで決まるので、外すと落ちる
+    assert abs(a["⑤ 時間を外す"]["hit"] - a["全部使う"]["hit"]) < 0.05
+    assert a["全部使う"]["days"] == a["全部使う"]["ndays"] == 2          # 確かめの2日とも、ふだんより当たった
+    assert a["全部使う"]["nsyms"] == 2
+
+
+def test_fit_with_dropped_groups_has_zero_weights():
+    mo = combo.Moments()
+    rnd = random.Random(0)
+    for _ in range(500):
+        x = [rnd.random() for _ in range(combo.NF)]
+        mo.add(x, {h: x[0] - x[4] for h in combo.HORIZONS})
+    m = combo.fit(mo, {"board"})
+    for i in range(combo.NF):
+        if "board" in combo._groups(i):
+            assert m[60][0][i] == 0.0
+    assert m[60][0][4] < 0
