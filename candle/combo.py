@@ -297,6 +297,46 @@ def state(x) -> tuple[str, str, str]:
     return bd, tp, ft
 
 
+WALK_MIN = 2                               # 1日ずつくり返すとき、最初に学習する日数
+
+
+def walk_score(rows) -> dict:
+    """rows = [(答え{h}, {モデル: {h: 予測}})] → {モデル: {h: 当たり・ふだん・自信の高い1割・誤差}}。"""
+    out = {}
+    for key, _nm, _d in LIVE_MODELS:
+        out[key] = {}
+        for h in HORIZONS:
+            pairs = [(p[key][h], a[h]) for a, p in rows]
+            if not pairs:
+                continue
+            top = sorted(pairs, key=lambda x: -abs(x[0]))[:max(1, len(pairs) // 10)]
+            hit, _s, base, _m = _hit_rate(pairs)
+            thit, _s, tbase, _m = _hit_rate(top)
+            out[key][str(h)] = dict(n=len(pairs), hit=hit, base=base, top=thit, top_base=tbase,
+                                    mae=sum(abs(p - r) for p, r in pairs) / len(pairs),
+                                    mae0=sum(abs(r) for _, r in pairs) / len(pairs))
+    return out
+
+
+def walk_sum(walk: list) -> dict:
+    """日ごとの成績をまとめる（件数で重みをつけた平均）。days＝自信の高い1割で、ふだんより当たった日の数。"""
+    out = {}
+    for key, _nm, _d in LIVE_MODELS:
+        for h in HORIZONS:
+            xs = [d["score"][key][str(h)] for d in walk if str(h) in d["score"].get(key, {})]
+            if not xs:
+                continue
+
+            def avg(f, xs=xs):
+                w = [(x[f], x["n"]) for x in xs if x[f] is not None]
+                return sum(v * c for v, c in w) / sum(c for _, c in w) if w else None
+            out.setdefault(key, {})[str(h)] = dict(
+                n=sum(x["n"] for x in xs), **{f: avg(f) for f in ("hit", "base", "top", "top_base", "mae", "mae0")},
+                days=sum(1 for x in xs if x["top"] is not None and x["top_base"] is not None and x["top"] > x["top_base"]),
+                ndays=len(xs))
+    return out
+
+
 def _hit_rate(pairs):
     """[(予想の向き, 値動き)] → (当たり, 動かなかった割合, ふだん, 件数(動いた))。"""
     moved = [(p, r) for p, r in pairs if r != 0]
@@ -423,7 +463,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     test = {h: (array("d"), array("d"), array("d")) for h in HORIZONS}
     preds = {name: {h: array("d") for h in HORIZONS} for name, _ in ABLATIONS}
     tday, tsym, sym_id = array("i"), array("i"), {}
-    crow, used, n_train, no_fut = [], set(), 0, []
+    crow, used, n_train, no_fut, walk = [], set(), 0, [], []
     for n, day in enumerate(sel, 1):
         first = day in train_days
         if not first and model is None:
@@ -443,8 +483,13 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 sym[c] = compact(boards[c], trades[c])
                 used.add(c)
         progress(f"{day}（{n}/{len(sel)}日）特徴を作っています（{len(sym)}銘柄）")
+        # 1日ずつくり返す：その日より前の全部の日で学習 → その日を予測 → 照合 → その日も学習に足す
+        wm = {key: fit(mo_all, drop) for key, _nm, drop in LIVE_MODELS} if n - 1 >= WALK_MIN else None
+        wrows = []
         for code, t, x, ans, spr in samples(sym, fut):
             crow.append((state(x), first, ans))
+            if wm:
+                wrows.append((ans, {key: {h: predict(wm[key], h, x) for h in HORIZONS} for key in wm}))
             mo_all.add(x, ans)
             if first:
                 mo.add(x, ans)
@@ -459,9 +504,12 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                         preds[name][h].append(predict(models[name], h, x))
                 tday.append(n)
                 tsym.append(sym_id.setdefault(code, len(sym_id)))
+        if wm and wrows:
+            walk.append(dict(day=day, learned=n - 1, n=len(wrows), score=walk_score(wrows)))
     if model is None:
         model = fit(mo)
     res = evaluate(model, test)
+    walk_total = walk_sum(walk) if walk else None
     progress("データを1種類ずつ外して比べています")
     abl = ablation(preds, {h: test[h][1] for h in HORIZONS}, tday, tsym)
     weights = []
@@ -476,5 +524,5 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     span = f"{sel[0]}〜{sel[-1]}"
     return dict(title=f"組み合わせ予想 {span}（{len(sel)}日・{len(used)}銘柄）",
                 summary=dict(n=n_train + n_test, train=n_train, test=n_test, days=len(sel), symbols=len(used)),
-                train_days=train_days, test_days=test_days, no_fut=no_fut, horizons=res, weights=weights, ablation=abl,
+                train_days=train_days, test_days=test_days, no_fut=no_fut, horizons=res, weights=weights, ablation=abl, walk=walk, walk_total=walk_total,
                 combos=combos(crow), step=STEP)

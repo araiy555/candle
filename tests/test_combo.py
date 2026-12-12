@@ -106,3 +106,23 @@ def test_fit_with_dropped_groups_has_zero_weights():
         if "board" in combo._groups(i):
             assert m[60][0][i] == 0.0
     assert m[60][0][4] < 0
+
+
+def test_walk_forward_learns_each_day_from_the_days_before(monkeypatch, tmp_path):
+    data = {f"2026-06-{d:02d}": {"1111": day(d), "2222": day(100 + d)} for d in range(1, 6)}
+    monkeypatch.setattr(combo, "board_days", lambda _d: list(data))
+    monkeypatch.setattr(combo, "load_board", lambda _d, day, codes, _p=None: {c: data[day][c][0] for c in codes})
+    monkeypatch.setattr(combo, "load_trades", lambda _d, day, codes, _p=None: {c: data[day][c][1] for c in codes})
+    monkeypatch.setattr(combo, "load_futures", lambda _d, day, _p=None: [])
+
+    class Cfg:
+        data_dir = tmp_path
+
+    r = combo.run(Cfg(), dict(ndays=5, symbols=["1111", "2222"]))
+    assert [w["day"] for w in r["walk"]] == ["2026-06-03", "2026-06-04", "2026-06-05"]
+    assert [w["learned"] for w in r["walk"]] == [2, 3, 4]
+    for w in r["walk"]:
+        s = w["score"]["all"]["60"]
+        assert s["hit"] > s["base"] + 0.1 and s["mae"] < s["mae0"]
+    t = r["walk_total"]["all"]["60"]
+    assert t["days"] == t["ndays"] == 3 and t["n"] == sum(w["n"] for w in r["walk"])
