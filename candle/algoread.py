@@ -196,7 +196,7 @@ def detect(board: list, trades: list, base_out: dict | None = None) -> list[dict
             # 行動の変化
             if k >= 330:
                 pb, ps = span(cb, k - 330, k - 30), span(cs, k - 330, k - 30)
-                if (0 < r["bid"] < rows[k - 1]["bid"] and ps >= 0.55 * (pb + ps) and ps >= 5 * avg60
+                if (avg60 > 0 and 0 < r["bid"] < rows[k - 1]["bid"] and ps >= 0.55 * (pb + ps) and ps >= 5 * avg60
                         and r["bq5"] <= 0.6 * span(cbq, k - 330, k - 30) / 300):
                     bids = [x["bid"] for x in rows[k - 330:k - 30]]
                     lv = min(bids)
@@ -204,7 +204,7 @@ def detect(board: list, trades: list, base_out: dict | None = None) -> list[dict
                         bq = span(cbq, k - 330, k - 30) / 300
                         found.append(("c_support_end", {}, f"5分間 {ps:,.0f}株の売りを受けても買い気配 {lv:,.1f} を守っていたが、"
                                                            f"買い板（5段目まで）{bq:,.0f}株 → {r['bq5']:,.0f}株に減り、{r['bid']:,.1f} に割れた"))
-                if (r["ask"] > rows[k - 1]["ask"] > 0 and pb >= 0.55 * (pb + ps) and pb >= 5 * avg60
+                if (avg60 > 0 and r["ask"] > rows[k - 1]["ask"] > 0 and pb >= 0.55 * (pb + ps) and pb >= 5 * avg60
                         and r["aq5"] <= 0.6 * span(caq, k - 330, k - 30) / 300):
                     asks = [x["ask"] for x in rows[k - 330:k - 30]]
                     lv = max(asks)
@@ -214,7 +214,7 @@ def detect(board: list, trades: list, base_out: dict | None = None) -> list[dict
                                                        f"売り板（5段目まで）{aq:,.0f}株 → {r['aq5']:,.0f}株に減り、{r['ask']:,.1f} に抜けた"))
                 b2, s2 = span(cb, k - 150, k - 30), span(cs, k - 150, k - 30)
                 rb, rs = span(cb, k - 29, k + 1), span(cs, k - 29, k + 1)
-                if b2 + s2 >= 3 * avg60 and (rb + rs) <= 0.5 * (b2 + s2) / 4:
+                if avg60 > 0 and b2 + s2 > 0 and b2 + s2 >= 3 * avg60 and (rb + rs) <= 0.5 * (b2 + s2) / 4:
                     m_a, m_b = _mid(rows[k - 150]), _mid(rows[k - 31])
                     if m_a and m_b and b2 >= 0.65 * (b2 + s2) and m_b - m_a >= 3 * tick and (rb + rs == 0 or rb < 0.5 * (rb + rs)):
                         found.append(("c_buy_stop", {}, f"2分間 買い {b2:,.0f}株（{b2 / (b2 + s2):.0%}）で {(m_b - m_a) / tick:.0f}ティック上がったが、"

@@ -80,3 +80,12 @@ def test_change_of_behavior():
     assert 1120 <= e["t"] - OPEN <= 1160 and "細った" in e["text"] and e["hit"] is True
     k, _ = kinds("mm")
     assert not any(x.startswith("c_") for x in k)                       # 狭い往復では出ない
+
+
+def test_no_trades_does_not_crash():
+    board, _ = day("mm")
+    for r in board[1000:1200]:
+        up = (r[0] % 300) // 10                        # 約定が1つもないまま気配だけ上がる
+        r[1] += up
+        r[2] += up
+    assert isinstance(algoread.detect(board, [], {}), list)
