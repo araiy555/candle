@@ -143,7 +143,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div id="tab-algo" hidden>
 <section><h2>アルゴの次の動きを予想する</h2>
 <p class="mut" style="margin:0 0 8px">アルゴの中身を当てるのではなく、板・歩み値・値段の変化から<b>「次に取りそうな行動」を予想して、本当にそうなったか</b>を数えます。同じことが「ふだん」どれくらい起きるかと比べて、当たりが多ければ予想に意味があります（検証だけ。売買には使いません）。<br>
-<b>分</b> 分割執行　<b>継</b> 売りの継続補充　<b>支</b> 大口の買いが価格を維持　<b>周</b> 一定間隔の執行　<b>撤</b> 流動性の撤退　<b>往</b> マーケットメイク（狭い範囲の往復）。板データは2026年6月。板は「板読み」と同じものを使うので、取得済みなら速いです。</p>
+<b>分</b> 分割執行　<b>継</b> 売りの継続補充　<b>支</b> 大口の買いが価格を維持　<b>周</b> 一定間隔の執行　<b>撤</b> 流動性の撤退　<b>往</b> マーケットメイク（狭い範囲の往復）。<br><b>行動の変化</b>（続いていた動きが急に変わった瞬間）：<b>終</b> 支えの終わり（下がる？）　<b>抜</b> 重しの終わり（上がる？）　<b>鈍</b> 買いの勢いが止まった（下がる？）　<b>底</b> 売りの勢いが止まった（上がる？）。板データは2026年6月。板は「板読み」と同じものを使うので、取得済みなら速いです。</p>
 <div class="form"><div><label>期間（板データは2026年6月）</label><input type="date" id="alFrom" value="2026-06-01"> 〜 <input type="date" id="alTo" value="2026-06-30"></div>
 <div><label>日数（期間の新しい方から。最大20）</label><input type="number" id="alDays" value="20" min="1" max="20"></div>
 <div><label>1日の銘柄数（売買代金の上位）</label><input type="number" id="alTop" value="10" min="1" max="50"></div>
@@ -403,10 +403,10 @@ function drawBrTradeSel(){const st=br&&brSt(br);if(!st)return;const x=st.exits[+
 $('brTradeBand').innerHTML='<tr><th class="l">時間帯</th><th>売買</th><th>勝率</th><th>合計</th></tr>'+x.bands.map(b=>`<tr><td class="l">${esc(b.name)}</td><td>${b.n}回</td><td>${b.n?Math.round(b.wins/b.n*100)+'%':'—'}</td><td class="${cls(b.total)}">${yen(b.total)}</td></tr>`).join('');
 let run=0;$('brTradeDay').innerHTML='<tr><th class="l">日付</th><th>その日</th><th>累計</th></tr>'+Object.entries(x.days).map(([d,v])=>{run+=v;return `<tr><td class="l">${esc(d)}</td><td class="${cls(v)}">${yen(v)}</td><td class="${cls(run)}">${yen(run)}</td></tr>`}).join('')}
 $('brTradeSel').onchange=drawBrTradeSel;$('brTradeWhen').onchange=$('brTradeDelay').onchange=()=>{if(br){const i=$('brTradeSel').value;drawBrTrade(br);$('brTradeSel').value=i;drawBrTradeSel()}};
-Object.assign(KNAME,{a_split:'分割執行',a_refill:'売りの継続補充',a_hold:'買いが価格を維持',a_period:'一定間隔の執行',a_pull:'流動性の撤退',a_mm:'マーケットメイク'});
-Object.assign(KCH,{a_split:'分',a_refill:'継',a_hold:'支',a_period:'周',a_pull:'撤',a_mm:'往'});
-Object.assign(KCOL,{a_split:'#7c3aed',a_refill:'#b91c1c',a_hold:'#1d4ed8',a_period:'#9333ea',a_pull:'#c2410c',a_mm:'#64748b'});
-Object.assign(KSIGN,{a_split:1,a_refill:-1,a_hold:1,a_period:1,a_pull:-1,a_mm:-1});
+Object.assign(KNAME,{a_split:'分割執行',a_refill:'売りの継続補充',a_hold:'買いが価格を維持',a_period:'一定間隔の執行',a_pull:'流動性の撤退',a_mm:'マーケットメイク',a_c_support_end:'支えの終わり',a_c_cap_end:'重しの終わり',a_c_buy_stop:'買いの勢いが止まった',a_c_sell_stop:'売りの勢いが止まった'});
+Object.assign(KCH,{a_split:'分',a_refill:'継',a_hold:'支',a_period:'周',a_pull:'撤',a_mm:'往',a_c_support_end:'終',a_c_cap_end:'抜',a_c_buy_stop:'鈍',a_c_sell_stop:'底'});
+Object.assign(KCOL,{a_split:'#7c3aed',a_refill:'#b91c1c',a_hold:'#1d4ed8',a_period:'#9333ea',a_pull:'#c2410c',a_mm:'#64748b',a_c_support_end:'#be123c',a_c_cap_end:'#15803d',a_c_buy_stop:'#a16207',a_c_sell_stop:'#0e7490'});
+Object.assign(KSIGN,{a_split:1,a_refill:-1,a_hold:1,a_period:1,a_pull:-1,a_mm:-1,a_c_support_end:-1,a_c_cap_end:1,a_c_buy_stop:-1,a_c_sell_stop:1});
 let al=null;$('alPast').onchange=e=>show('algoread',e.target.value);
 $('runAl').onclick=()=>run('algoread',{from:$('alFrom').value,to:$('alTo').value,ndays:+$('alDays').value,top:+$('alTop').value,symbols:$('alSymbols').value.split(/[\s,、]+/).filter(Boolean)},$('alStatus'));
 function showAl(r){if(r.error){$('alStatus').textContent=r.error;return}al=r;$('alResult').hidden=false;

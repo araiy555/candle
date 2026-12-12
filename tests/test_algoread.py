@@ -20,6 +20,19 @@ def day(pattern):
             if k >= 1203:
                 bid += (k - 1203) // 5                        # その後、値が飛ぶ
             trades.append([s + 0.5, bid + (k % 2), 100])
+        elif pattern == "support_end" and 900 <= k < 1200:   # 売りを受けても買い気配1000を守る
+            trades.append([s + 0.5, bid, 300])
+        elif pattern == "support_end" and k >= 1200:         # 買い板が減って割れ、下がっていく
+            bq5 = 1000
+            bid -= 1 + (k - 1200) // 10
+            trades.append([s + 0.5, bid, 100])
+        elif pattern == "buy_stop" and 1000 <= k < 1120:     # 買いが続いて上がる
+            bid += (k - 1000) // 10
+            trades.append([s + 0.5, bid + 1, 600])
+        elif pattern == "buy_stop" and k >= 1120:            # 約定が細り、ゆっくり下がる
+            bid += 12 - (k - 1120) // 20
+            if k >= 1160:
+                trades.append([s + 0.5, bid, 100])
         else:
             if pattern == "mm":
                 bid += (k // 20) % 3                          # 1000〜1002 を行ったり来たり
@@ -55,3 +68,15 @@ def test_summary_compares_hits_with_usual():
     rows = algoread.summarize(ev, {"refill": [100, 40]})
     r = next(x for x in rows if x["key"] == "refill")
     assert r["n"] >= 1 and r["base"] == 0.4 and r["verdict"].startswith("件数が少なく")
+
+
+def test_change_of_behavior():
+    k, base = kinds("support_end")
+    e = k["c_support_end"]
+    assert 1200 <= e["t"] - OPEN <= 1210 and "割れた" in e["text"] and e["hit"] is True and e["sign"] == -1
+    assert base["c_support_end"][0] > 0
+    k, _ = kinds("buy_stop")
+    e = k["c_buy_stop"]
+    assert 1120 <= e["t"] - OPEN <= 1160 and "細った" in e["text"] and e["hit"] is True
+    k, _ = kinds("mm")
+    assert not any(x.startswith("c_") for x in k)                       # 狭い往復では出ない

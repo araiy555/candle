@@ -37,7 +37,17 @@ KINDS = {
              "値が飛びやすい。成行は避ける"),
     "mm": ("往", "マーケットメイク", "狭い範囲（3ティック以内）を何度も往復", "次の2分、この範囲の中にいる",
            "範囲の下で買い、上で売る。範囲を抜けたら手じまい"),
+    # 行動の変化（それまで続いていた動きが、急に変わった瞬間）。予想は5分後の向き
+    "c_support_end": ("終", "支えの終わり", "5分間、売りを吸収して買い気配を守っていたのに、買い板が減って割れた", "次の5分で下がる",
+                      "買っていたら手じまい。ここでは買わない"),
+    "c_cap_end": ("抜", "重しの終わり", "5分間、買いを受け止めて売り気配を抑えていたのに、売り板が減って上に抜けた", "次の5分で上がる",
+                  "抜けたところで買う"),
+    "c_buy_stop": ("鈍", "買いの勢いが止まった", "2分間、買いが続いて上がっていたのに、直近30秒で約定が細り、買いが半分を割った",
+                   "次の5分で下がる", "買っていたら利益確定"),
+    "c_sell_stop": ("底", "売りの勢いが止まった", "2分間、売りが続いて下がっていたのに、直近30秒で約定が細り、売りが半分を割った",
+                    "次の5分で上がる", "下げ止まりを確かめて買う"),
 }
+CHANGE_DIR = {"c_support_end": -1, "c_cap_end": 1, "c_buy_stop": -1, "c_sell_stop": 1}
 COOL = {"mm": 300}
 HORIZON = 60
 
@@ -65,7 +75,7 @@ def _prints(board, trades):
 def _outcome(kind, rows, k, ctx) -> bool | None:
     """予想が当たったか。先が足りなければ None。"""
     n = len(rows)
-    h = 120 if kind == "mm" else HORIZON
+    h = 120 if kind == "mm" else 300 if kind in CHANGE_DIR else HORIZON
     if k + h >= n or rows[k + h]["t"] >= AUCTION:
         return None
     fut = rows[k + 1:k + h + 1]
@@ -85,6 +95,9 @@ def _outcome(kind, rows, k, ctx) -> bool | None:
     if kind == "mm":
         ms = [m for m in (_mid(x) for x in fut) if m]
         return bool(ms) and min(ms) >= ctx["lo"] and max(ms) <= ctx["hi"]
+    if kind in CHANGE_DIR:
+        m0, m1 = _mid(rows[k]), _mid(rows[k + h])
+        return None if not m0 or not m1 else (m1 - m0) * CHANGE_DIR[kind] > 0
     return None
 
 
@@ -106,6 +119,13 @@ def detect(board: list, trades: list, base_out: dict | None = None) -> list[dict
     for rows in series(board, trades):
         n = len(rows)
         last: dict = {}
+        cb, cs, cbq, caq = [0.0], [0.0], [0.0], [0.0]      # 累計（窓の合計をすばやく出すため）
+        for x in rows:
+            cb.append(cb[-1] + x["buy"])
+            cs.append(cs[-1] + x["sell"])
+            cbq.append(cbq[-1] + x["bq5"])
+            caq.append(caq[-1] + x["aq5"])
+        span = lambda c, i, j: c[j] - c[i]                  # rows[i:j] の合計
         for k in range(n):
             r = rows[k]
             cum_vol += r["buy"] + r["sell"]
@@ -125,7 +145,7 @@ def detect(board: list, trades: list, base_out: dict | None = None) -> list[dict
                 side = 1 if buy60 >= sell60 else -1
                 ms = [x for x in (_mid(y) for y in rows[k - 299:k + 1]) if x]
                 ctxs = dict(split=dict(side=side), refill=dict(ask=r["ask"]), hold=dict(bid=r["bid"]), pull=dict(tick=tick),
-                            mm=dict(lo=min(ms), hi=max(ms)) if ms else None)
+                            mm=dict(lo=min(ms), hi=max(ms)) if ms else None, **{c: {} for c in CHANGE_DIR})
                 for kk, c in ctxs.items():
                     if c is None:
                         continue
@@ -173,6 +193,35 @@ def detect(board: list, trades: list, base_out: dict | None = None) -> list[dict
                         found.append(("period", dict(q=q, side=side, at=nxt, gap=mg),
                                       f"{q:,.0f}株の{'買い' if side > 0 else '売り'}が {len(ts)}回、約{mg:.0f}秒おき → 次は {hms(nxt)} ごろ"))
                         break
+            # 行動の変化
+            if k >= 330:
+                pb, ps = span(cb, k - 330, k - 30), span(cs, k - 330, k - 30)
+                if (0 < r["bid"] < rows[k - 1]["bid"] and ps >= 0.55 * (pb + ps) and ps >= 5 * avg60
+                        and r["bq5"] <= 0.6 * span(cbq, k - 330, k - 30) / 300):
+                    bids = [x["bid"] for x in rows[k - 330:k - 30]]
+                    lv = min(bids)
+                    if lv > 0 and max(bids) - lv <= 2 * tick and r["bid"] < lv:
+                        bq = span(cbq, k - 330, k - 30) / 300
+                        found.append(("c_support_end", {}, f"5分間 {ps:,.0f}株の売りを受けても買い気配 {lv:,.1f} を守っていたが、"
+                                                           f"買い板（5段目まで）{bq:,.0f}株 → {r['bq5']:,.0f}株に減り、{r['bid']:,.1f} に割れた"))
+                if (r["ask"] > rows[k - 1]["ask"] > 0 and pb >= 0.55 * (pb + ps) and pb >= 5 * avg60
+                        and r["aq5"] <= 0.6 * span(caq, k - 330, k - 30) / 300):
+                    asks = [x["ask"] for x in rows[k - 330:k - 30]]
+                    lv = max(asks)
+                    if min(asks) > 0 and lv - min(asks) <= 2 * tick and r["ask"] > lv:
+                        aq = span(caq, k - 330, k - 30) / 300
+                        found.append(("c_cap_end", {}, f"5分間 {pb:,.0f}株の買いを受けても売り気配 {lv:,.1f} で抑えていたが、"
+                                                       f"売り板（5段目まで）{aq:,.0f}株 → {r['aq5']:,.0f}株に減り、{r['ask']:,.1f} に抜けた"))
+                b2, s2 = span(cb, k - 150, k - 30), span(cs, k - 150, k - 30)
+                rb, rs = span(cb, k - 29, k + 1), span(cs, k - 29, k + 1)
+                if b2 + s2 >= 3 * avg60 and (rb + rs) <= 0.5 * (b2 + s2) / 4:
+                    m_a, m_b = _mid(rows[k - 150]), _mid(rows[k - 31])
+                    if m_a and m_b and b2 >= 0.65 * (b2 + s2) and m_b - m_a >= 3 * tick and (rb + rs == 0 or rb < 0.5 * (rb + rs)):
+                        found.append(("c_buy_stop", {}, f"2分間 買い {b2:,.0f}株（{b2 / (b2 + s2):.0%}）で {(m_b - m_a) / tick:.0f}ティック上がったが、"
+                                                        f"直近30秒は約定 {rb + rs:,.0f}株・買い {rb:,.0f}株に細った"))
+                    if m_a and m_b and s2 >= 0.65 * (b2 + s2) and m_a - m_b >= 3 * tick and (rb + rs == 0 or rs < 0.5 * (rb + rs)):
+                        found.append(("c_sell_stop", {}, f"2分間 売り {s2:,.0f}株（{s2 / (b2 + s2):.0%}）で {(m_a - m_b) / tick:.0f}ティック下がったが、"
+                                                         f"直近30秒は約定 {rb + rs:,.0f}株・売り {rs:,.0f}株に細った"))
             # 撤 流動性撤退
             r5 = rows[k - 5]
             d0, d1 = r5["aq5"] + r5["bq5"], r["aq5"] + r["bq5"]
@@ -214,7 +263,8 @@ def detect(board: list, trades: list, base_out: dict | None = None) -> list[dict
                         bp[1] += 1 - math.exp(-cnt / 600 * ctx["gap"])
                 else:
                     hit = _outcome(kind, rows, k, ctx)
-                sign = ctx.get("side", 0) if kind in ("split", "period") else {"refill": -1, "hold": 1}.get(kind, 0)
+                sign = (ctx.get("side", 0) if kind in ("split", "period") else CHANGE_DIR[kind] if kind in CHANGE_DIR
+                        else {"refill": -1, "hold": 1}.get(kind, 0))
                 events.append(dict(t=r["t"], time=hms(r["t"]), kind=kind, price=round(m, 2), text=text, hit=hit, sign=sign,
                                    m60=_move(rows, k, 60), m300=_move(rows, k, 300), **({"at": ctx["at"]} if kind == "period" else {})))
     return events
