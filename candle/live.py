@@ -71,7 +71,7 @@ class LiveEngine(PaperEngine):
     # --- 入力 -----------------------------------------------------------------
     def on_price(self, symbol: str, price: float, ts: datetime) -> None:
         self.last_tick = datetime.now(JST)
-        if self.market.on_price(symbol, price, ts.astimezone(JST)):
+        if self._market_price(symbol, price, ts):
             return   # 先物・TOPIX
         self.prices[symbol] = price
         if self.day != ts.date():

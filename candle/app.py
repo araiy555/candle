@@ -358,6 +358,7 @@ class App:
         else:
             engine = PaperEngine(self.store, risk, trade_enabled=mode != "watch", **common)
         engine.on_auto_chart = self.chart_switcher
+        engine.predictor = old.predictor if old is not None and old.predictor is not None else _predictor(self.store, cfg)
         engine.company_fn = self.companies.at if getattr(self, "companies", None) else None   # 買った時の会社のデータ
         flag = cfg.data_dir / "auto_chart.txt"
         engine.auto_chart = flag.exists() and flag.read_text().strip() == "1"
@@ -382,3 +383,13 @@ class App:
             engine.warnings.update(self.problems)
             engine.snapshot = {}
         return engine
+
+
+def _predictor(store, cfg):
+    """配信で予測して照合する（記録だけ）。用意できなくても、ほかは動かす。"""
+    try:
+        from .predict import LivePredictor
+        return LivePredictor(store, cfg.data_dir)
+    except Exception as e:
+        log.warning("予測の記録を始められませんでした: %s", e)
+        return None

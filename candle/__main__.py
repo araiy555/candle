@@ -342,6 +342,8 @@ def main(argv: list[str] | None = None) -> int:
                 engine = PaperEngine(store, RiskManager(cfg.risk), trade_enabled=not watch, **common)
             flag = cfg.data_dir / "auto_chart.txt"
             engine.on_auto_chart = show_chart_async
+            from .app import _predictor
+            engine.predictor = _predictor(store, cfg)
             engine.auto_chart = flag.exists() and flag.read_text().strip() == "1"
             start_web(engine, cfg.web_port, cfg.data_dir, cfg.db_path)
             print(f"モード: {engine.mode_label if engine.trade_enabled else '通知のみ'}")

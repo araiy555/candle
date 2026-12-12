@@ -95,6 +95,7 @@ class PaperEngine:
         except Exception as e:
             log.warning("前向きの検証の記録を始められませんでした: %s", e)
             self.forward = None
+        self.predictor = None                # 配信で予測して照合する（記録だけ）。app が用意する
         self.run_wait: dict[str, list[tuple[datetime, datetime, float]]] = defaultdict(list)   # 銘柄 → [(買う時刻, 合図の時刻, 安値)]
         self.entry_meta: dict = {}           # 合図 → 判定の条件と数値（買った時のデータとして残す）
         self.company_fn = None               # 銘柄 → 会社のデータ（手元にある分だけ。ネットに行かない）
@@ -949,6 +950,13 @@ class PaperEngine:
         """配信1件ごとに呼ばれる。板と約定の流れからスクイーズを判定する。"""
         self.quotes[symbol] = {k: msg.get(k) for k in QUOTE_FIELDS}
         self.last_msg[symbol] = msg
+        if self.predictor is not None:
+            try:
+                if not self.market.is_market_symbol(symbol):
+                    self.predictor.update(symbol, msg, now)
+            except Exception as e:                 # 予測の記録に失敗しても売買は止めない
+                log.warning("予測の記録に失敗 %s: %s", symbol, e)
+                self.predictor = None
         if not self.market.is_market_symbol(symbol):
             self._check_run(symbol, msg, now)
             if self.forward is not None:
@@ -1029,9 +1037,20 @@ class PaperEngine:
             self.run_wait[symbol] = [w for w in waits if ts < w[0]]
             self.pending[symbol].extend((RUN_STRATEGY, sig_time, low) for _due, sig_time, low in due)
 
+    def _market_price(self, symbol: str, price: float, ts: datetime) -> bool:
+        """先物・TOPIXなら取り込んで True。先物は予測の記録にも渡す。"""
+        if not self.market.on_price(symbol, price, ts.astimezone(JST)):
+            return False
+        if self.predictor is not None and self.market.symbols.get(symbol) == "fut":
+            try:
+                self.predictor.on_future(price, ts)
+            except Exception as e:
+                log.warning("予測の記録に失敗（先物）: %s", e)
+        return True
+
     def on_price(self, symbol: str, price: float, ts: datetime) -> None:
         self.last_tick = datetime.now(JST)
-        if self.market.on_price(symbol, price, ts.astimezone(JST)):
+        if self._market_price(symbol, price, ts):
             return   # 先物・TOPIX
         self.prices[symbol] = price
         if self.day != ts.date():
@@ -1062,6 +1081,12 @@ class PaperEngine:
 
     def on_clock(self, now: datetime) -> None:
         now = now.astimezone(JST)
+        if self.predictor is not None:
+            try:
+                self.predictor.tick(now)
+            except Exception as e:
+                log.warning("予測の記録に失敗: %s", e)
+                self.predictor = None
         late = now.time() >= self.exit_after
         if late:
             self.pending.clear()

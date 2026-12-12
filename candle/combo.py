@@ -110,6 +110,29 @@ def fut_series(fut: list, t0: int, n: int) -> array:
     return out
 
 
+def features(s, cb, cs, k: int, t: int, fs, o1: float, o5: float) -> list[float]:
+    """k 秒目（前場・後場の始まりから）の特徴。s は1秒ごとの配列、cb/cs は買い・売りの約定の累計（cb[i] = 0〜i-1秒の合計）、
+    fs は先物の1秒ごとの値段、o1/o5 はほかの銘柄の値動きの平均。検証（6月のデータ）と配信の予測で同じものを使う。"""
+    m = s["mid"][k]
+    b30, s30 = cb[k + 1] - cb[k - 29], cs[k + 1] - cs[k - 29]
+    b120, s120 = cb[k + 1] - cb[k - 119], cs[k + 1] - cs[k - 119]
+    avg30 = (cb[k + 1] + cs[k + 1]) / (k + 1) * 30
+    bq5, aq5 = s["bq5"][k], s["aq5"][k]
+    bq1, aq1 = s["bq1"][k], s["aq1"][k]
+    tick = tick_size(m)
+    f1 = _ret(fs, k, 60) if fs[k] else 0.0
+    f5 = _ret(fs, k, 300) if fs[k] else 0.0
+    x = [_ln(bq5, s["bq5"][k - 30]), _ln(aq5, s["aq5"][k - 30]),
+         bq5 / (bq5 + aq5) - 0.5 if bq5 + aq5 > 0 else 0.0,
+         bq1 / (bq1 + aq1) - 0.5 if bq1 + aq1 > 0 else 0.0,
+         _share(b30, s30), _share(b120, s120), _ln(b30 + s30, avg30),
+         _ret(s["mid"], k, 10), _ret(s["mid"], k, 60), _ret(s["mid"], k, 300),
+         (s["ask"][k] - s["bid"][k]) / tick, f1, f5, o1, o5]
+    x += [1.0 if lo <= t < hi else 0.0 for _, lo, hi in BANDS[:-1]]
+    x += [x[i] * x[j] for i, j, _ in PAIRS]
+    return x
+
+
 def samples(sym: dict[str, list[dict]], fut: list, step: int = STEP):
     """その日の全銘柄の特徴と答え。[(銘柄, 時刻, 特徴, {h: 値動き%}, スプレッド%)]。"""
     # ほかの銘柄の値動き：同じ時刻の、全銘柄の 1分・5分 の値動きの合計（自分の分はあとで引く）
@@ -142,25 +165,11 @@ def samples(sym: dict[str, list[dict]], fut: list, step: int = STEP):
                         ans[h] = (s["mid"][k + h] / m - 1) * 100
                 if len(ans) < len(HORIZONS):
                     continue                    # 前場・後場の終わり近く（先が足りない）
-                b30, s30 = cb[k + 1] - cb[k - 29], cs[k + 1] - cs[k - 29]
-                b120, s120 = cb[k + 1] - cb[k - 119], cs[k + 1] - cs[k - 119]
-                avg30 = (cb[k + 1] + cs[k + 1]) / (k + 1) * 30
-                bq5, aq5 = s["bq5"][k], s["aq5"][k]
-                bq1, aq1 = s["bq1"][k], s["aq1"][k]
-                tick = tick_size(m)
                 a = tot.get((si, k), [0.0, 0.0, 0])
                 mine1, mine5 = _ret(s["mid"], k, 60), _ret(s["mid"], k, 300)
                 o1 = (a[0] - mine1) / (a[2] - 1) if a[2] > 1 else 0.0
                 o5 = (a[1] - mine5) / (a[2] - 1) if a[2] > 1 else 0.0
-                f1 = _ret(fs, k, 60) if fs[k] else 0.0
-                f5 = _ret(fs, k, 300) if fs[k] else 0.0
-                x = [_ln(bq5, s["bq5"][k - 30]), _ln(aq5, s["aq5"][k - 30]),
-                     bq5 / (bq5 + aq5) - 0.5 if bq5 + aq5 > 0 else 0.0,
-                     bq1 / (bq1 + aq1) - 0.5 if bq1 + aq1 > 0 else 0.0,
-                     _share(b30, s30), _share(b120, s120), _ln(b30 + s30, avg30),
-                     _ret(s["mid"], k, 10), mine1, mine5, (s["ask"][k] - s["bid"][k]) / tick, f1, f5, o1, o5]
-                x += [1.0 if lo <= t < hi else 0.0 for _, lo, hi in BANDS[:-1]]
-                x += [x[i] * x[j] for i, j, _ in PAIRS]
+                x = features(s, cb, cs, k, t, fs, o1, o5)
                 out.append((code, t, x, ans, (s["ask"][k] - s["bid"][k]) / m * 100))
     return out
 
@@ -193,6 +202,43 @@ class Moments:
             for i in range(NF):
                 if x[i]:
                     v[i] += x[i] * y
+
+
+    def to_dict(self) -> dict:
+        return dict(n=self.n, sx=self.sx, xx=self.xx, sy={str(h): v for h, v in self.sy.items()},
+                    xy={str(h): v for h, v in self.xy.items()}, names=[n for _, n in NAMES])
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Moments":
+        mo = cls()
+        if d.get("names") != [n for _, n in NAMES]:
+            raise ValueError("特徴の並びが違います（組み合わせ予想をもう一度実行してください）")
+        mo.n, mo.sx, mo.xx = d["n"], list(d["sx"]), [list(r) for r in d["xx"]]
+        mo.sy = {h: d["sy"][str(h)] for h in HORIZONS}
+        mo.xy = {h: list(d["xy"][str(h)]) for h in HORIZONS}
+        return mo
+
+    def merge(self, other: "Moments") -> "Moments":
+        out = Moments()
+        out.n = self.n + other.n
+        out.sx = [a + b for a, b in zip(self.sx, other.sx)]
+        out.xx = [[a + b for a, b in zip(r1, r2)] for r1, r2 in zip(self.xx, other.xx)]
+        out.sy = {h: self.sy[h] + other.sy[h] for h in HORIZONS}
+        out.xy = {h: [a + b for a, b in zip(self.xy[h], other.xy[h])] for h in HORIZONS}
+        return out
+
+
+# 配信で予測に使うモデル（板だけ・全部使う）
+LIVE_MODELS = (("board", "板だけ", {"tape", "price", "other", "time", "mix"}), ("all", "全部使う", set()))
+
+
+def export(mo: Moments) -> dict:
+    """配信の予測で使う形にする。{key: {h: {coef: [[i, 係数]], const}}}。"""
+    out = {}
+    for key, _name, drop in LIVE_MODELS:
+        m = fit(mo, drop)
+        out[key] = {str(h): dict(coef=[[i, c] for i, c in m[h][4]], const=m[h][5]) for h in HORIZONS}
+    return out
 
 
 def _solve(a, b):
@@ -371,6 +417,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     half = len(sel) // 2
     train_days, test_days = sel[:half], sel[half:]
     mo = Moments()
+    mo_all = Moments()                     # 全部の日（配信の予測のモデルを作るため）
     model = None
     models: dict = {}
     test = {h: (array("d"), array("d"), array("d")) for h in HORIZONS}
@@ -398,6 +445,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         progress(f"{day}（{n}/{len(sel)}日）特徴を作っています（{len(sym)}銘柄）")
         for code, t, x, ans, spr in samples(sym, fut):
             crow.append((state(x), first, ans))
+            mo_all.add(x, ans)
             if first:
                 mo.add(x, ans)
                 n_train += 1
@@ -420,6 +468,11 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     for i, (g, name) in enumerate(NAMES):
         weights.append(dict(group=GROUP_NAME[g], name=name, **{f"w{h}": model[h][0][i] for h in HORIZONS}))
     n_test = len(test[60][0])
+    try:
+        from .predict import save_base
+        save_base(data_dir, mo_all, sel)
+    except Exception as e:                 # 予測のモデルを残せなくても、検証の結果は出す
+        progress(f"予測のモデルを保存できませんでした（{e}）")
     span = f"{sel[0]}〜{sel[-1]}"
     return dict(title=f"組み合わせ予想 {span}（{len(sel)}日・{len(used)}銘柄）",
                 summary=dict(n=n_train + n_test, train=n_train, test=n_test, days=len(sel), symbols=len(used)),

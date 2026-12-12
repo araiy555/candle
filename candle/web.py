@@ -562,7 +562,7 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                     res = lab.status(dd)
                 elif u.path == "/api/lab/results":
                     res = lab.results(dd, q.get("kind") if q.get("kind") in (
-                        "tdnet", "board", "sim", "boardsim", "boardread", "algoread", "combo") else "day")
+                        "tdnet", "board", "sim", "boardsim", "boardread", "algoread", "combo", "pretrain") else "day")
                 elif u.path == "/api/lab/result":
                     res = lab.result(dd, q.get("id", ""))
                 elif u.path == "/api/lab/forward" and db_path:
@@ -571,6 +571,14 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                     conn = sqlite3.connect(str(db_path), timeout=5)
                     try:
                         res = summary(conn)
+                    finally:
+                        conn.close()
+                elif u.path == "/api/lab/predict" and db_path:
+                    import sqlite3
+                    from .predict import summary as psummary
+                    conn = sqlite3.connect(str(db_path), timeout=5)
+                    try:
+                        res = psummary(conn, dd)
                     finally:
                         conn.close()
                 elif u.path == "/api/lab/bars" and q.get("symbol", "").isalnum() and db_path:
@@ -693,6 +701,10 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                     res = {"ok": ok, "message": message}
                 return self._send(json.dumps(res, ensure_ascii=False).encode("utf-8"),
                                   "application/json")
+            if self.path == "/api/lab/predict/adopt":
+                from .predict import adopt
+                res = adopt(data_dir or "data")
+                return self._send(json.dumps(res, ensure_ascii=False).encode("utf-8"), "application/json")
             if self.path == "/api/lab/run":
                 from . import lab
                 try:
