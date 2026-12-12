@@ -73,3 +73,13 @@ def test_sweep_trade_simulation():
     # 100株でも元手より高い銘柄は買えない
     big = [dict(sw[0], entry=20_000)]
     assert boardread.sweep_trades(big, ["2026-06-16"], 1_000_000)["exits"][1]["skip_price"] == 1
+
+
+def test_sweep_trade_open_only():
+    board, trades = make_day({2000: "sweep"})            # 9:33 ごろ（寄りのあと）
+    ev = [dict(e, day="2026-06-16", symbol="9984") for e in boardread.detect(board, trades)]
+    sw = [e for e in ev if e["kind"] == "sweep"][0]
+    late = dict(sw, symbol="6920", t=11 * 3600)            # 11:00 は寄りのあとではない
+    st = boardread.sweep_trades([sw, late], ["2026-06-16"], 10_000_000, 1_000_000, boardread.OPEN_ONLY)
+    assert st["exits"][1]["n"] == 1
+    assert boardread.sweep_trades([sw, late], ["2026-06-16"], 10_000_000, 1_000_000)["exits"][1]["n"] == 2

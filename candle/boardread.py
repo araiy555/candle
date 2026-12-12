@@ -186,7 +186,11 @@ def _exits(rows: list, k: int) -> list:
     return out
 
 
-def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per: float | None = None) -> dict:
+OPEN_ONLY = ((9 * 3600 + 5 * 60, 10 * 3600), (LUNCH[1], LUNCH[1] + 300))   # 寄りのあとだけ：9:05〜10:00 と 12:30〜12:35
+
+
+def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per: float | None = None,
+                 only: tuple | None = None) -> dict:
     """「連」で売買したらいくらになったか。元手 capital 円を全銘柄で使い回す（100株単位）。
 
     「連」が出たら、そのとき空いているお金（1回 per 円まで）で買えるだけ買う（100株単位）。
@@ -195,7 +199,8 @@ def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per:
     """
     per = min(capital, per or capital)
     half = set(days[:max(1, len(days) // 2)])
-    ev = sorted((e for e in events if e["kind"] == "sweep" and e.get("exits") and e.get("entry")),
+    ev = sorted((e for e in events if e["kind"] == "sweep" and e.get("exits") and e.get("entry")
+                 and (not only or any(lo <= e["t"] < hi for lo, hi in only))),
                 key=lambda e: (e["day"], e["t"], e["symbol"]))
     out = []
     for i, (name, _hold, _tp, _sl) in enumerate(EXITS):
@@ -343,7 +348,9 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     for k in s["kinds"]:
         k["verdict"] = verdict(k, s["base"])
     cap = max(100_000, float(p.get("capital") or YEN))
-    s["sweep_trade"] = sweep_trades(events, sel, cap, float(p.get("per") or 0) or None)
+    per = float(p.get("per") or 0) or None
+    s["sweep_trade"] = sweep_trades(events, sel, cap, per)
+    s["sweep_trade_open"] = sweep_trades(events, sel, cap, per, OPEN_ONLY)
     ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]
     for e in ex:
         e.pop("path", None)
