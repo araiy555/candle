@@ -71,7 +71,7 @@ def test_sweep_trade_simulation():
     z = boardread.sweep_trades(two, ["2026-06-16"], 1_000_000, 500_000)["exits"][1]
     assert z["n"] == 2 and z["max_used"] <= 1_000_000
     # 100株でも元手より高い銘柄は買えない
-    big = [dict(sw[0], entry=20_000)]
+    big = [dict(sw[0], entry=20_000, fills=None)]
     assert boardread.sweep_trades(big, ["2026-06-16"], 1_000_000)["exits"][1]["skip_price"] == 1
 
 
@@ -83,3 +83,14 @@ def test_sweep_trade_open_only():
     st = boardread.sweep_trades([sw, late], ["2026-06-16"], 10_000_000, 1_000_000, boardread.OPEN_ONLY)
     assert st["exits"][1]["n"] == 1
     assert boardread.sweep_trades([sw, late], ["2026-06-16"], 10_000_000, 1_000_000)["exits"][1]["n"] == 2
+
+
+def test_sweep_trade_delay():
+    board, trades = make_day({2000: "sweep"})
+    ev = [dict(e, day="2026-06-16", symbol="9984") for e in boardread.detect(board, trades)]
+    sw = [e for e in ev if e["kind"] == "sweep"][0]
+    assert set(sw["fills"]) == set(boardread.DELAYS)
+    assert sw["fills"][5]["entry"] >= sw["fills"][1]["entry"]        # 上がっている最中なので、遅れるほど高く買う
+    a = boardread.sweep_trades([sw], ["2026-06-16"], delay=1)["exits"][1]["total"]
+    b = boardread.sweep_trades([sw], ["2026-06-16"], delay=5)
+    assert b["delay"] == 5 and b["exits"][1]["n"] == 1 and b["exits"][1]["total"] <= a

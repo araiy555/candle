@@ -49,6 +49,7 @@ EXITS = (
     ("+0.3%で利確・-0.3%で損切（最大5分）", 300, 0.3, -0.3),
     ("+0.5%で利確・-0.3%で損切（最大10分）", 600, 0.5, -0.3),
 )
+DELAYS = (1, 3, 5)             # 連が出てから買えるまでの秒数（注文の遅れ）
 YEN = 1_000_000                # 元手（ふつうは100万円。画面で変えられる）
 BANDS = (("9:05〜10:00", 9 * 3600, 10 * 3600), ("10:00〜11:30", 10 * 3600, LUNCH[0]),
          ("12:30〜12:35（後場の寄り）", LUNCH[1], LUNCH[1] + 300), ("12:35〜15:20", LUNCH[1] + 300, CLOSE))
@@ -157,15 +158,16 @@ def detect(board: list, trades: list) -> list[dict]:
                     ev[f"trade{h}"] = (round((rows[k + h]["bid"] / r["ask"] - 1) * 100, 4)
                                        if ok(h) and rows[k + h]["bid"] > 0 else None)
                 if kind == "sweep":
-                    ev["exits"] = _exits(rows, k)
-                    ev["entry"] = rows[k + 1]["ask"] if k + 1 < n else None
+                    ev["fills"] = {d: dict(entry=rows[k + d]["ask"] if k + d < n else None, exits=_exits(rows, k, d))
+                                   for d in DELAYS}
+                    ev["exits"], ev["entry"] = ev["fills"][1]["exits"], ev["fills"][1]["entry"]
                 events.append(ev)
     return events
 
 
-def _exits(rows: list, k: int) -> list:
-    """形が出た1秒後に売り気配で買い、EXITS のそれぞれのやり方で買い気配で売る。[[損益%, 売った時刻(秒)] or None, …]"""
-    e = k + 1
+def _exits(rows: list, k: int, delay: int = 1) -> list:
+    """形が出た delay 秒後に売り気配で買い、EXITS のそれぞれのやり方で買い気配で売る。[[損益%, 売った時刻(秒)] or None, …]"""
+    e = k + delay
     if e >= len(rows) or rows[e]["ask"] <= 0 or rows[e]["t"] > END:
         return [None] * len(EXITS)
     px = rows[e]["ask"]
@@ -190,7 +192,7 @@ OPEN_ONLY = ((9 * 3600 + 5 * 60, 10 * 3600), (LUNCH[1], LUNCH[1] + 300))   # 寄
 
 
 def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per: float | None = None,
-                 only: tuple | None = None) -> dict:
+                 only: tuple | None = None, delay: int = 1) -> dict:
     """「連」で売買したらいくらになったか。元手 capital 円を全銘柄で使い回す（100株単位）。
 
     「連」が出たら、そのとき空いているお金（1回 per 円まで）で買えるだけ買う（100株単位）。
@@ -198,6 +200,8 @@ def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per:
     損益は毎日の終わりに元手へ足さず、毎日 capital 円から始める（日ごとに比べやすくする）。
     """
     per = min(capital, per or capital)
+    events = [dict(e, exits=e["fills"][delay]["exits"], entry=e["fills"][delay]["entry"])
+              if e.get("fills") and delay in e["fills"] else e for e in events]
     half = set(days[:max(1, len(days) // 2)])
     ev = sorted((e for e in events if e["kind"] == "sweep" and e.get("exits") and e.get("entry")
                  and (not only or any(lo <= e["t"] < hi for lo, hi in only))),
@@ -249,7 +253,7 @@ def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per:
             days={d: round(v) for d, v in per_day.items()},
             bands=[dict(name=b, n=len(v := [t for t in trades if lo <= t["t"] < hi]), total=round(sum(t["yen"] for t in v)),
                         wins=sum(1 for t in v if t["pct"] > 0)) for b, lo, hi in BANDS]))
-    return dict(capital=round(capital), per=round(per), exits=out)
+    return dict(capital=round(capital), per=round(per), delay=delay, exits=out)
 
 
 def baseline(board: list, trades: list, step: int = 10) -> list[dict]:
@@ -349,12 +353,14 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         k["verdict"] = verdict(k, s["base"])
     cap = max(100_000, float(p.get("capital") or YEN))
     per = float(p.get("per") or 0) or None
-    s["sweep_trade"] = sweep_trades(events, sel, cap, per)
-    s["sweep_trade_open"] = sweep_trades(events, sel, cap, per, OPEN_ONLY)
+    s["sweep_sets"] = {f"{d}_{w}": sweep_trades(events, sel, cap, per, OPEN_ONLY if w == "open" else None, d)
+                       for d in DELAYS for w in ("all", "open")}
+    s["sweep_trade"], s["sweep_trade_open"] = s["sweep_sets"]["1_all"], s["sweep_sets"]["1_open"]
     ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]
     for e in ex:
         e.pop("path", None)
         e.pop("exits", None)
+        e.pop("fills", None)
     span = sel[0] if len(sel) == 1 else f"{sel[0]}〜{sel[-1]}"
     return dict(title=f"板読み {span}（{len(sel)}日・{len(used)}銘柄）", summary=dict(n=len(events), days=len(sel), symbols=len(used)),
                 **s, events=ex)
