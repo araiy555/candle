@@ -39,8 +39,10 @@ def test_refill_split_period_pull_and_mm():
     assert k["refill"]["hit"] is True and "出し直された" in k["refill"]["text"]
     k, _ = kinds("split")
     assert k["split"]["sign"] == 1 and "買いの約定" in k["split"]["text"]
-    k, _ = kinds("period")
+    k, base = kinds("period")
     assert "700株の買い" in k["period"]["text"] and k["period"]["hit"] is True
+    assert k["period"]["at"] - 0.5 * 10 > k["period"]["t"]            # 予想は、見つけた時刻より後
+    assert base["period"][0] >= 1 and 0 <= base["period"][1] <= base["period"][0]
     k, _ = kinds("pull")
     assert k["pull"]["hit"] is True
     k, base = kinds("mm")

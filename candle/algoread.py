@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import bisect
+import math
 import statistics
 from collections import defaultdict
 
@@ -167,6 +168,8 @@ def detect(board: list, trades: list, base_out: dict | None = None) -> list[dict
                     mg = statistics.fmean(gaps)
                     if mg >= 2 and statistics.pstdev(gaps) <= 0.35 * mg:
                         nxt = ts[-1] + mg
+                        while nxt - 0.5 * mg <= r["t"]:
+                            nxt += mg                 # 予想は、いまより後の時刻だけ（過去を当てない）
                         found.append(("period", dict(q=q, side=side, at=nxt, gap=mg),
                                       f"{q:,.0f}株の{'買い' if side > 0 else '売り'}が {len(ts)}回、約{mg:.0f}秒おき → 次は {hms(nxt)} ごろ"))
                         break
@@ -202,11 +205,18 @@ def detect(board: list, trades: list, base_out: dict | None = None) -> list[dict
                     k2 = bisect.bisect_right(pt, end)
                     hit = None if end >= AUCTION or end > rows[-1]["t"] else \
                         any(p[2] == ctx["q"] and p[3] == ctx["side"] for p in prints[j:k2])
+                    if hit is not None and base_out is not None:
+                        # ふだん：同じ株数・同じ向きの約定が、直近10分のペースで偶然その幅に入る確率
+                        i10 = bisect.bisect_left(pt, r["t"] - 600)
+                        cnt = sum(1 for p in prints[i10:i1] if p[2] == ctx["q"] and p[3] == ctx["side"])
+                        bp = base_out.setdefault("period", [0, 0.0])
+                        bp[0] += 1
+                        bp[1] += 1 - math.exp(-cnt / 600 * ctx["gap"])
                 else:
                     hit = _outcome(kind, rows, k, ctx)
                 sign = ctx.get("side", 0) if kind in ("split", "period") else {"refill": -1, "hold": 1}.get(kind, 0)
                 events.append(dict(t=r["t"], time=hms(r["t"]), kind=kind, price=round(m, 2), text=text, hit=hit, sign=sign,
-                                   m60=_move(rows, k, 60), m300=_move(rows, k, 300)))
+                                   m60=_move(rows, k, 60), m300=_move(rows, k, 300), **({"at": ctx["at"]} if kind == "period" else {})))
     return events
 
 
