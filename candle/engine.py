@@ -994,7 +994,7 @@ class PaperEngine:
         st = self.settings
         if (msg.get("CurrentPrice") or 0) < st.min_price:
             return
-        trade = self.trade_enabled and st.run_trade == "on" and self.mode == "paper"
+        trade = self.trade_enabled and st.paper_strategy in (RUN_STRATEGY, "*") and self.mode == "paper"
         key = (RUN_STRATEGY, symbol, sig.time.isoformat())
         if key in self.seen or not trade:
             return
@@ -1093,6 +1093,14 @@ class PaperEngine:
         return 0.0 if trail_mode == "r_step" else self.settings.trail_value
 
     def _enter(self, strategy_id, symbol, sig_time, low, price, ts) -> None:
+        ps = self.settings.paper_strategy
+        if self.mode == "paper" and ps != "*" and strategy_id != ps:
+            k = (strategy_id, symbol, sig_time.isoformat())
+            self.targets.pop(k, None)
+            self.entry_meta.pop(k, None)
+            self._signal(self.mode, strategy_id, symbol, sig_time, price, low, "テスト売買の手法ではない",
+                         self.notes.pop(k, ""), self.vwap(symbol), self.drops.pop(k, None))
+            return
         entry = price * (1 + self.slippage)
         st = self.settings
         stop, target, trail_mode = self._plan(strategy_id, symbol, sig_time, entry, low)

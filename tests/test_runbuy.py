@@ -50,6 +50,7 @@ def test_tracker_finds_buy_run():
 
 
 def engine(cls=PaperEngine, **st):
+    st.setdefault("paper_strategy", "board_run")
     rm = RiskManager(RiskLimits())
     rm.feed_ok = True
     kw = dict(broker=object()) if cls is LiveEngine else {}
@@ -82,7 +83,7 @@ def test_paper_buys_after_wait_and_sells_after_hold():
 
 
 def test_run_off_hours_and_live_do_not_buy():
-    e = engine(run_trade="off")
+    e = engine(paper_strategy="dip_buy")                          # テスト売買の手法が押し目なら、連では買わない
     feed(push_to(e))
     assert not e.run_wait.get("7203") and e.open == []
     e = engine(run_hours="open")                                    # 10:00台は寄りのあとではない
@@ -103,4 +104,20 @@ def test_settings_validate_run():
         TradeSettings(run_hours="x").validate()
     with pytest.raises(ValueError):
         TradeSettings(run_wait_sec=-1).validate()
-    TradeSettings(run_trade="off", run_hours="open", run_wait_sec=0, run_hold_min=10).validate()
+    TradeSettings(paper_strategy="board_run", run_hours="open", run_wait_sec=0, run_hold_min=10).validate()
+
+
+def test_paper_trades_only_the_chosen_strategy():
+    e = engine(paper_strategy="dip_buy")
+    k = ("board_run", "7203", T0.isoformat())
+    e.notes[k] = "メモ"
+    e._enter("board_run", "7203", T0, 990, 1000, T0)
+    assert e.open == [] and k not in e.notes
+    (row,) = e.store.recent_signals("paper")
+    assert row["action"] == "テスト売買の手法ではない" and row["note"] == "メモ"
+    e = engine(paper_strategy="board_run")
+    e._enter("dip_buy", "7203", T0, 990, 1000, T0)
+    assert e.open == []
+    e._enter("board_run", "7203", T0, 990, 1000, T0)
+    assert [t.strategy_id for t in e.open] == ["board_run"]
+    assert TradeSettings().paper_strategy == "*"                   # （テストの中だけ。ふだんの初期値は押し目）

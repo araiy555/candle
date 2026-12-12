@@ -11,6 +11,7 @@ TRAIL_MODES = {"r_step": "リスク幅（R）ごとに引き上げ", "percent": 
 
 TWEEZER_NOTIFY = False          # True なら、管理画面のチェックに関係なく毛抜き底を通知する（テスト用）
 DEFAULT_TWEEZER_TRADE = "off"   # 初期値（テストでは on に切り替えて、売買の動きを確かめる）
+DEFAULT_PAPER_STRATEGY = "dip_buy"   # テスト売買の手法の初期値（"*" は全部の手法で売買する。仕組みのテスト用）
 OLD_NOTIFY = "tweezer_bottom,squeeze,fvg_hold,fvg_break,wall_break,liq_sweep,open_dip"
 
 
@@ -37,7 +38,8 @@ class TradeSettings:
     # 毛抜き底を、テスト・本番で売買するか（on / off）。通知は「通知するサイン」で選ぶ
     tweezer_trade: str = field(default_factory=lambda: DEFAULT_TWEEZER_TRADE)
     dip_trade: str = "on"            # 割安ゾーンの押し目を、テスト・本番で売買するか（on / off）
-    run_trade: str = "on"            # 連（買い連続型）を、テスト売買で売買するか（on / off）。本番では売買しない
+    # テスト売買で使う手法（1つだけ。混ざると結果が分かりにくいため）。ほかの手法は記録だけ。本番には関係しない
+    paper_strategy: str = field(default_factory=lambda: DEFAULT_PAPER_STRATEGY)   # dip_buy=割安ゾーンの押し目 / board_run=連（買い連続型）
     run_hours: str = "all"           # 連を買う時間帯: all=いつでも（9:05〜15:00） / open=寄りのあとだけ（9:05〜10:00と12:30〜12:35）
     run_wait_sec: float = 5          # 連が出てから買うまで待つ秒数
     run_hold_min: float = 5          # 連で買ってから売るまでの分数
@@ -80,7 +82,7 @@ class TradeSettings:
             raise ValueError("毛抜き底の売買の設定が不正です")
         if self.dip_trade not in ("on", "off"):
             raise ValueError("割安ゾーンの押し目の売買の設定が不正です")
-        if self.run_trade not in ("on", "off") or self.run_hours not in ("all", "open"):
+        if not self.paper_strategy or self.run_hours not in ("all", "open"):
             raise ValueError("連の売買の設定が不正です")
         if not (0 <= self.run_wait_sec <= 60 and 0.5 <= self.run_hold_min <= 60):
             raise ValueError("連の待つ秒数は0〜60秒、売るまでの分数は0.5〜60分にしてください")

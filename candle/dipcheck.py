@@ -320,7 +320,7 @@ def replay_engine(days: dict, settings, htf: bool = False, strategy: str = "twee
     import logging
     logging.getLogger("candle").setLevel(logging.WARNING)   # 1回ごとのサイン・売買の記録は画面に出さない（結果だけ出す）
     dip = strategy == "dip"
-    st = _replace(settings, tweezer_trade="off" if dip else "on", dip_trade="on" if dip else "off", run_trade="off")
+    st = _replace(settings, tweezer_trade="off" if dip else "on", dip_trade="on" if dip else "off", paper_strategy="dip_buy" if dip else "tweezer_bottom")
     rm = RiskManager(RiskLimits())
     rm.feed_ok = True
     eng = PaperEngine(Store(":memory:"), rm, enabled=set() if dip else {"tweezer_bottom"}, trade_enabled=True,

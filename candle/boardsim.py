@@ -301,7 +301,7 @@ def simulate(data_dir, settings, day: str, codes: list[str], fut: list, topix: l
     from .store import Store
 
     logging.getLogger("candle").setLevel(logging.WARNING)
-    st = _replace(settings, tweezer_trade="off", dip_trade="off", run_trade="off")
+    st = _replace(settings, tweezer_trade="off", dip_trade="off", paper_strategy="squeeze")
     rm = RiskManager(RiskLimits())
     rm.feed_ok = True
     eng = PaperEngine(Store(":memory:"), rm, enabled={FLOW_STRATEGY}, trade_enabled=True, settings=st,
