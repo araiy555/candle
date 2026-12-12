@@ -15,10 +15,10 @@ from datetime import datetime, time, timedelta
 from .bars import JST, SESSIONS, Bar, in_continuous
 from types import SimpleNamespace
 
-from . import discount, fvg, mtf, opening, sweep, vabreak
+from . import discount, fvg, mtf, opening, runbuy, sweep, vabreak
 from .flow import FlowDetector, FlowParams
 from .market import MarketMonitor
-from .patterns import (BOS_STRATEGY, DIP_STRATEGY, EXT_STRATEGY, FLOW_STRATEGY, VA_STRATEGY, FVG_STRATEGIES, OPEN_STRATEGY, STRATEGIES, STRATEGY_BY_ID, SWEEP_STRATEGY,
+from .patterns import (BOS_STRATEGY, DIP_STRATEGY, EXT_STRATEGY, FLOW_STRATEGY, VA_STRATEGY, FVG_STRATEGIES, OPEN_STRATEGY, RUN_STRATEGY, STRATEGIES, STRATEGY_BY_ID, SWEEP_STRATEGY,
                        WALL_STRATEGIES, Params, contiguous_tail, decline)
 from .wall import WallTracker
 from .risk import RiskManager
@@ -28,6 +28,7 @@ from .store import Store
 from .trade import Trade, summarize
 
 log = logging.getLogger(__name__)
+RUN_STOP = 0.02      # 連の安全のための損切り（買値の2%下）
 # 画面に表示する銘柄情報（すべて配信で受信した値。判定には使わない）
 QUOTE_FIELDS = ("CurrentPrice", "PreviousClose", "ChangePreviousClose", "ChangePreviousClosePer",
                 "VWAP", "OpeningPrice", "HighPrice", "LowPrice", "TradingVolume", "TradingValue")
@@ -88,6 +89,8 @@ class PaperEngine:
         self._frames: dict[str, tuple] = {}
         self.open_active: list[dict] = []                  # 目標・損切りのどちらに先に届くかを見ている検知
         self.dip_params = discount.DipParams()
+        self.runs = runbuy.RunTracker()      # 連（買い連続型）。テスト売買だけで売買する
+        self.run_wait: dict[str, list[tuple[datetime, datetime, float]]] = defaultdict(list)   # 銘柄 → [(買う時刻, 合図の時刻, 安値)]
         self.entry_meta: dict = {}           # 合図 → 判定の条件と数値（買った時のデータとして残す）
         self.company_fn = None               # 銘柄 → 会社のデータ（手元にある分だけ。ネットに行かない）
         self.dip_trace: dict | None = None   # シミュレーション用：銘柄 → [(足の開始, 通った条件の数, 買わない理由)]
@@ -941,6 +944,8 @@ class PaperEngine:
         """配信1件ごとに呼ばれる。板と約定の流れからスクイーズを判定する。"""
         self.quotes[symbol] = {k: msg.get(k) for k in QUOTE_FIELDS}
         self.last_msg[symbol] = msg
+        if not self.market.is_market_symbol(symbol):
+            self._check_run(symbol, msg, now)
         if self.flow is None or self.market.is_market_symbol(symbol):
             return
         sig = self.flow.update(symbol, msg, now)
@@ -981,6 +986,38 @@ class PaperEngine:
             self._signal(self.mode, FLOW_STRATEGY, symbol, sig.time, sig.price, sig.low,
                                   "通知のみ", sig.note, self.vwap(symbol))
 
+    def _check_run(self, symbol: str, msg: dict, now: datetime) -> None:
+        """連（買い連続型）を判定する。出たら、決めた秒数だけ待ってから買う（テスト売買だけ）。"""
+        sig = self.runs.update(symbol, msg, now)
+        if sig is None:
+            return
+        st = self.settings
+        if (msg.get("CurrentPrice") or 0) < st.min_price:
+            return
+        trade = self.trade_enabled and st.run_trade == "on" and self.mode == "paper"
+        key = (RUN_STRATEGY, symbol, sig.time.isoformat())
+        if key in self.seen or not trade:
+            return
+        self.seen.add(key)
+        log.info("サイン %s %s %s", STRATEGY_BY_ID[RUN_STRATEGY].name, symbol, sig.note)
+        if st.run_hours == "open" and not runbuy.in_open_hours(sig.time):
+            self._signal(self.mode, RUN_STRATEGY, symbol, sig.time, sig.price, sig.low, "寄りのあとの時間帯ではない",
+                         sig.note, self.vwap(symbol))
+            return
+        self.notes[key] = sig.note
+        self.entry_meta[key] = dict(conditions=sig.conditions, metrics=sig.metrics)
+        self.run_wait[symbol].append((sig.time + timedelta(seconds=st.run_wait_sec), sig.time, sig.low))
+
+    def _due_runs(self, symbol: str, ts: datetime) -> None:
+        """待つ秒数がたった連を、次の株価で買う列に移す。"""
+        waits = self.run_wait.get(symbol)
+        if not waits:
+            return
+        due = [w for w in waits if ts >= w[0]]
+        if due:
+            self.run_wait[symbol] = [w for w in waits if ts < w[0]]
+            self.pending[symbol].extend((RUN_STRATEGY, sig_time, low) for _due, sig_time, low in due)
+
     def on_price(self, symbol: str, price: float, ts: datetime) -> None:
         self.last_tick = datetime.now(JST)
         if self.market.on_price(symbol, price, ts.astimezone(JST)):
@@ -1004,6 +1041,7 @@ class PaperEngine:
             elif t.trail(price):
                 self.store.save_trade(t)
                 log.info("損切り引き上げ %s %s → %s", t.strategy_id, symbol, t.stop)
+        self._due_runs(symbol, ts)
         for strategy_id, sig_time, low in self.pending.pop(symbol, []):
             self._enter(strategy_id, symbol, sig_time, low, price, ts)
 
@@ -1016,6 +1054,7 @@ class PaperEngine:
         late = now.time() >= self.exit_after
         if late:
             self.pending.clear()
+            self.run_wait.clear()
         self._resolve_va(now)
         for t in list(self.open):
             price = self.prices.get(t.symbol)
@@ -1041,12 +1080,16 @@ class PaperEngine:
         target = self.targets.pop((strategy_id, symbol, sig_time.isoformat()), None)
         if strategy_id == DIP_STRATEGY:
             return low, target, "r_step"
+        if strategy_id == RUN_STRATEGY:
+            return entry * (1 - RUN_STOP), None, "none"     # 決めた分数で売る。損切りは大きく崩れたときの安全のためだけ
         return st.initial_stop(entry, low), target, st.trail_mode
 
     def _trail_value(self, strategy_id, trail_mode) -> float:
         """取引に残すトレーリングの値。R方式では「買値へ上げる利益（R）」（割安ゾーンの押し目だけ設定あり）。"""
         if strategy_id == DIP_STRATEGY:
             return self.dip_params.be_at
+        if strategy_id == RUN_STRATEGY:
+            return 0.0
         return 0.0 if trail_mode == "r_step" else self.settings.trail_value
 
     def _enter(self, strategy_id, symbol, sig_time, low, price, ts) -> None:
@@ -1138,6 +1181,8 @@ class PaperEngine:
             return "時間決済"
         if self.close_all or t.id in self.close_ids:
             return "手動決済"
+        if t.strategy_id == RUN_STRATEGY and (now - t.entry_time).total_seconds() >= self.settings.run_hold_min * 60:
+            return f"{self.settings.run_hold_min:g}分たった"
         limit = self.settings.max_hold_min
         if limit > 0 and (now - t.entry_time).total_seconds() >= limit * 60:
             return "保有時間切れ"
@@ -1158,7 +1203,7 @@ class PaperEngine:
         if self.market_state(ts)["halt"]:
             return 0, "地合い悪化で新規停止中"
         vwap, px = self.vwap(symbol), self.prices.get(symbol, entry)
-        use_vwap = strategy_id != DIP_STRATEGY or self.dip_params.use_vwap
+        use_vwap = strategy_id not in (DIP_STRATEGY, RUN_STRATEGY) or (strategy_id == DIP_STRATEGY and self.dip_params.use_vwap)
         if use_vwap and self.settings.vwap_rule == "above" and vwap and px < vwap:
             return 0, "VWAPより下"     # 下げている途中の一時的な止まりであることが多い（VWAPが分からなければ見送らない）
         unreal = sum(t.pnl(self.prices.get(t.symbol, t.entry_price)) for t in self.open)
