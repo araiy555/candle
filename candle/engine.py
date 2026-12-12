@@ -15,7 +15,7 @@ from datetime import datetime, time, timedelta
 from .bars import JST, SESSIONS, Bar, in_continuous
 from types import SimpleNamespace
 
-from . import discount, fvg, mtf, opening, runbuy, sweep, vabreak
+from . import discount, forward, fvg, mtf, opening, runbuy, sweep, vabreak
 from .flow import FlowDetector, FlowParams
 from .market import MarketMonitor
 from .patterns import (BOS_STRATEGY, DIP_STRATEGY, EXT_STRATEGY, FLOW_STRATEGY, VA_STRATEGY, FVG_STRATEGIES, OPEN_STRATEGY, RUN_STRATEGY, STRATEGIES, STRATEGY_BY_ID, SWEEP_STRATEGY,
@@ -90,6 +90,11 @@ class PaperEngine:
         self.open_active: list[dict] = []                  # 目標・損切りのどちらに先に届くかを見ている検知
         self.dip_params = discount.DipParams()
         self.runs = runbuy.RunTracker()      # 連（買い連続型）。テスト売買だけで売買する
+        try:
+            self.forward = forward.ForwardLog(store)   # これからのデータで確かめる（鈍）。記録だけ
+        except Exception as e:
+            log.warning("前向きの検証の記録を始められませんでした: %s", e)
+            self.forward = None
         self.run_wait: dict[str, list[tuple[datetime, datetime, float]]] = defaultdict(list)   # 銘柄 → [(買う時刻, 合図の時刻, 安値)]
         self.entry_meta: dict = {}           # 合図 → 判定の条件と数値（買った時のデータとして残す）
         self.company_fn = None               # 銘柄 → 会社のデータ（手元にある分だけ。ネットに行かない）
@@ -946,6 +951,12 @@ class PaperEngine:
         self.last_msg[symbol] = msg
         if not self.market.is_market_symbol(symbol):
             self._check_run(symbol, msg, now)
+            if self.forward is not None:
+                try:
+                    self.forward.update(symbol, msg, now)
+                except Exception as e:             # 記録に失敗しても売買は止めない
+                    log.warning("前向きの検証の記録に失敗 %s: %s", symbol, e)
+                    self.forward = None
         if self.flow is None or self.market.is_market_symbol(symbol):
             return
         sig = self.flow.update(symbol, msg, now)

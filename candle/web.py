@@ -564,6 +564,14 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                     res = lab.results(dd, q.get("kind") if q.get("kind") in ("tdnet", "board", "sim") else "day")
                 elif u.path == "/api/lab/result":
                     res = lab.result(dd, q.get("id", ""))
+                elif u.path == "/api/lab/forward" and db_path:
+                    import sqlite3
+                    from .forward import summary
+                    conn = sqlite3.connect(str(db_path), timeout=5)
+                    try:
+                        res = summary(conn)
+                    finally:
+                        conn.close()
                 elif u.path == "/api/lab/bars" and q.get("symbol", "").isalnum() and db_path:
                     res = lab.day_bars(db_path, q["symbol"][:10], q.get("day", "")[:10],
                                        5 if q.get("minutes") == "5" else 1, data_dir=dd)

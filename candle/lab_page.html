@@ -149,6 +149,9 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div><label>1日の銘柄数（売買代金の上位）</label><input type="number" id="alTop" value="10" min="1" max="50"></div>
 <div><label>銘柄（空なら上位。スペース区切り）</label><input type="text" id="alSymbols" placeholder="9984 6920"></div>
 <button class="main" id="runAl">予想を検証する</button><span id="alStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="alPast"></select></label></div></section>
+<section><h2>これからのデータで確かめる（鈍 買いの勢いが止まった） <button id="fwLoad">結果を見る</button></h2>
+<p class="mut" style="margin:0 0 6px">6月のデータで「ふだんより下がりやすい」と出た鈍（56%対49%）を、<b>条件を変えずに</b>、毎日の配信で記録しています（売買はしません。candle を動かしている間だけ記録します）。100件たまるまで判断しません。結果が悪くても条件は変えません。</p>
+<div id="fwBox"></div></section>
 <div id="alResult" hidden>
 <section><h2 id="alTitle"></h2><div class="scroll"><table id="alTable"></table></div><div class="mut" style="margin-top:6px">「当たり」＝予想どおりになった割合。「ふだん」＝形が無くても同じ判定をしたときに、そうなった割合（10秒おき）。差が大きいほど、その形を見た意味がある。「予想の向きに」＝予想した向き（分・周は約定の向き、継は下、支は上）に動いた平均。撤・往は動いた幅。</div></section>
 <section><h2>見つかった動き（新しい順。押すと、板のシミュレーションでその場面を見る） <select id="alKind"></select></h2><div class="scroll" style="max-height:420px"><table id="alEvents"></table></div></section>
@@ -417,6 +420,14 @@ $('alKind').innerHTML='<option value="">全部</option>'+r.kinds.map(k=>`<option
 function drawAlEvents(){if(!al)return;const f=$('alKind').value,ev=al.events.filter(e=>!f||e.kind===f).slice(0,300);
 $('alEvents').innerHTML='<tr><th class="l">日付</th><th class="l">時刻</th><th class="l">銘柄</th><th class="l">動き</th><th>値段</th><th>予想</th><th>1分後</th><th>5分後</th><th class="l">中身</th></tr>'+ev.map(e=>`<tr class="row" data-brgo="${esc(e.day)}|${esc(e.symbol)}|${e.t}"><td class="l">${esc(e.day.slice(5))}</td><td class="l">${esc(e.time)}</td><td class="l">${esc(e.symbol)}</td><td class="l"><b style="color:${KCOL['a_'+e.kind]}">${KCH['a_'+e.kind]} ${KNAME['a_'+e.kind]}</b></td><td>${Number(e.price).toLocaleString()}</td><td>${e.hit==null?'—':e.hit?'<b class="pos">当たり</b>':'<span class="neg">外れ</span>'}</td><td class="${cls(e.m60)}">${p2(e.m60)}</td><td class="${cls(e.m300)}">${p2(e.m300)}</td><td class="l" style="white-space:normal;min-width:320px">${esc(e.text)}</td></tr>`).join('')}
 $('alKind').onchange=drawAlEvents;
+$('fwLoad').onclick=async()=>{const b=$('fwBox');b.textContent='読み込み中…';let r;try{r=await (await fetch('/api/lab/forward')).json()}catch(e){b.textContent='読み込めませんでした（candle を最新にして起動し直してください）';return}
+const j=r.june,d=r.hit!=null&&r.base!=null?r.hit-r.base:null;
+b.innerHTML=`<div class="scroll"><table><tr><th class="l"></th><th>件数</th><th>当たり（5分後に下がった）</th><th>ふだん</th><th>差</th><th>下がった平均 1分</th><th>5分</th></tr>
+<tr><td class="l">6月（条件を決めたデータ）</td><td>${j.n}</td><td>${wr(j.hit)}</td><td>${wr(j.base)}</td><td>+${j.diff}ポイント</td><td>—</td><td>—</td></tr>
+<tr><td class="l"><b>これから（${esc(r.fixed_since)}〜）</b></td><td><b>${r.n}</b></td><td><b>${wr(r.hit)}</b></td><td>${wr(r.base)}</td><td class="${d==null?'':d>=0.05?'pos':d<=-0.05?'neg':''}">${d==null?'—':(d>=0?'+':'')+Math.round(d*100)+'ポイント'}</td><td class="${cls(r.m60)}">${p2(r.m60)}</td><td class="${cls(r.m300)}">${p2(r.m300)}</td></tr></table></div>
+<p><b>${esc(r.verdict)}</b>　<span class="mut">（見つかった ${r.all}件のうち、昼休み・引けをまたいだなどで結果なし ${r.no_result}件）</span></p>
+${r.days.length?'<div class="scroll"><table><tr><th class="l">日付</th><th>件数</th><th>当たり</th><th>ふだん</th></tr>'+r.days.slice().reverse().map(x=>`<tr><td class="l">${esc(x.day)}</td><td>${x.n}</td><td>${x.n?Math.round(x.hits/x.n*100)+'%':'—'}</td><td>${wr(x.base)}</td></tr>`).join('')+'</table></div>':'<p class="mut">まだ記録がありません。candle を動かした取引日から記録されます。</p>'}
+${r.events.length?'<details><summary>見つかった鈍（新しい順）</summary><div class="scroll" style="max-height:300px"><table><tr><th class="l">時刻</th><th class="l">銘柄</th><th>値段</th><th>結果</th><th>1分後</th><th>5分後</th><th class="l">中身</th></tr>'+r.events.map(e=>`<tr><td class="l">${esc(e.time.slice(5,19).replace('T',' '))}</td><td class="l">${esc(e.symbol)}</td><td>${Number(e.price).toLocaleString()}</td><td>${e.status==='done'?(e.hit?'<b class="pos">当たり</b>':'<span class="neg">外れ</span>'):e.status==='tracking'?'待ち':'結果なし'}</td><td class="${cls(e.m60)}">${p2(e.m60)}</td><td class="${cls(e.m300)}">${p2(e.m300)}</td><td class="l" style="white-space:normal;min-width:300px">${esc(e.text)}</td></tr>`).join('')+'</table></div></details>':''}`};
 document.addEventListener('click',e=>{const b=e.target.closest('[data-brgo]');if(!b)return;const [day,code,t]=b.dataset.brgo.split('|');bsGoto={day,code,t:+t};
 document.querySelector('.tabs button[data-tab="bsim"]').click();$('bsDay').value=day;$('bsSymbols').value=code;
 if(bs&&bs.day===day&&bs.data[code]){showBs(bs)}else $('bsLoad').click()});
