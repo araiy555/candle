@@ -1,0 +1,359 @@
+"""組み合わせ予想：板・歩み値・値段・日経先物・ほかの銘柄・時間を組み合わせて、10秒後・1分後・5分後の値動きを予想する
+（検証だけ。売買には使わない）。
+
+30秒おきに、その時点までのデータだけで数字（特徴）を作り、先の値動きと並べる。
+前半の日で学習（リッジ回帰。numpy を使わずに自分で計算）し、後半の日だけで当たり具合を測る。
+学習に使った日で測ると良く見えてしまうので、後半の日は学習に一切使わない。
+あわせて、「買い板の増減 × 約定の向き × 先物の向き」の組み合わせごとに、その後の値動きを前半・後半で並べる。
+"""
+from __future__ import annotations
+
+import bisect
+import math
+from array import array
+
+from .boardread import END, series, _mid
+from .boardsim import days as board_days, load_board, load_futures, load_trades, LUNCH
+from .trade import tick_size
+
+STEP = 30                                  # 何秒おきに見るか
+WARM = 300                                 # 前場・後場の始まりから何秒は見ない（5分前までのデータが要る）
+HORIZONS = (10, 60, 300)
+CLIP = {10: 0.5, 60: 1.0, 300: 2.0}        # 学習のときの値動き（%）の上限（極端な値に引っぱられないように）
+LAMBDA = 1.0                               # リッジの強さ（標準化した特徴に対して。×0.001 を対角に足す）
+BANDS = (("9:05〜10:00", 9 * 3600, 10 * 3600), ("10:00〜11:30", 10 * 3600, LUNCH[0]),
+         ("12:30〜13:00", LUNCH[1], 13 * 3600), ("13:00〜14:30", 13 * 3600, 14 * 3600 + 1800),
+         ("14:30〜15:20", 14 * 3600 + 1800, END + 1))
+
+BASE_NAMES = [
+    ("board", "買い板（5段目まで）の増減（30秒）"),
+    ("board", "売り板（5段目まで）の増減（30秒）"),
+    ("board", "板の偏り（5段目まで。買いが多いと＋）"),
+    ("board", "板の偏り（1段目）"),
+    ("tape", "約定の買い割合（30秒。買いが多いと＋）"),
+    ("tape", "約定の買い割合（2分）"),
+    ("tape", "出来高の多さ（30秒。ふだんとの比）"),
+    ("price", "値動き（10秒）"),
+    ("price", "値動き（1分）"),
+    ("price", "値動き（5分）"),
+    ("price", "スプレッド（ティック）"),
+    ("other", "日経先物の値動き（1分）"),
+    ("other", "日経先物の値動き（5分）"),
+    ("other", "ほかの銘柄の値動き（1分・平均）"),
+    ("other", "ほかの銘柄の値動き（5分・平均）"),
+] + [("time", f"時間帯 {b[0]}") for b in BANDS[:-1]]
+PAIRS = [(0, 4, "買い板の増減 × 約定の買い割合"), (1, 4, "売り板の増減 × 約定の買い割合"),
+         (4, 11, "約定の買い割合 × 先物の値動き"), (0, 11, "買い板の増減 × 先物の値動き"),
+         (8, 4, "値動き（1分） × 約定の買い割合"), (8, 11, "値動き（1分） × 先物の値動き")]
+NAMES = BASE_NAMES + [("mix", n) for _, _, n in PAIRS]
+GROUP_NAME = dict(board="① 板", tape="② 歩み値", price="③ 値段", other="④ 先物・ほかの銘柄", time="⑤ 時間", mix="組み合わせ")
+NF = len(NAMES)
+
+
+def _ln(a, b):
+    return math.log((a + 1) / (b + 1))
+
+
+def _share(b, s):
+    return (b - s) / (b + s) if b + s > 0 else 0.0
+
+
+def _ret(arr, k, h):
+    """arr[k-h] → arr[k] の値動き（%）。"""
+    if k - h < 0 or not arr[k - h] or not arr[k]:
+        return 0.0
+    return (arr[k] / arr[k - h] - 1) * 100
+
+
+def compact(board, trades) -> list[dict]:
+    """前場・後場ごとに、1秒ごとの値を配列にまとめる（メモリを減らすため）。"""
+    out = []
+    for rows in series(board, trades):
+        mids, last = array("d"), 0.0
+        for r in rows:
+            m = _mid(r)
+            last = m or last
+            mids.append(last)
+        out.append(dict(t0=rows[0]["t"], mid=mids, ask=array("d", (r["ask"] for r in rows)),
+                        bid=array("d", (r["bid"] for r in rows)),
+                        aq1=array("d", (r["aq1"] for r in rows)), bq1=array("d", (r["bq1"] for r in rows)),
+                        aq5=array("d", (r["aq5"] for r in rows)), bq5=array("d", (r["bq5"] for r in rows)),
+                        buy=array("d", (r["buy"] for r in rows)), sell=array("d", (r["sell"] for r in rows))))
+    return out
+
+
+def fut_series(fut: list, t0: int, n: int) -> array:
+    """先物 [秒, 値段] を、t0 から n 秒の1秒ごと（前の値を引き継ぐ）にする。無ければ 0。"""
+    ts = [int(x[0]) for x in fut]
+    out, i, cur = array("d"), bisect.bisect_right(ts, t0) - 1, 0.0
+    if i >= 0:
+        cur = fut[i][1]
+    for t in range(t0, t0 + n):
+        while i + 1 < len(fut) and ts[i + 1] <= t:
+            i += 1
+            cur = fut[i][1]
+        out.append(cur)
+    return out
+
+
+def samples(sym: dict[str, list[dict]], fut: list, step: int = STEP):
+    """その日の全銘柄の特徴と答え。[(銘柄, 時刻, 特徴, {h: 値動き%}, スプレッド%)]。"""
+    # ほかの銘柄の値動き：同じ時刻の、全銘柄の 1分・5分 の値動きの合計（自分の分はあとで引く）
+    tot: dict = {}
+    for sess in sym.values():
+        for si, s in enumerate(sess):
+            for k in range(WARM, len(s["mid"]), step):
+                a = tot.setdefault((si, k), [0.0, 0.0, 0])
+                if s["mid"][k] and s["mid"][k - 300]:
+                    a[0] += _ret(s["mid"], k, 60)
+                    a[1] += _ret(s["mid"], k, 300)
+                    a[2] += 1
+    out = []
+    for code, sess in sym.items():
+        for si, s in enumerate(sess):
+            n = len(s["mid"])
+            fs = fut_series(fut, s["t0"], n)
+            cb, cs = [0.0], [0.0]
+            for i in range(n):
+                cb.append(cb[-1] + s["buy"][i])
+                cs.append(cs[-1] + s["sell"][i])
+            for k in range(WARM, n, step):
+                t = s["t0"] + k
+                m = s["mid"][k]
+                if t > END or not m or not s["mid"][k - 300] or s["ask"][k] <= 0 or s["bid"][k] <= 0:
+                    continue
+                ans = {}
+                for h in HORIZONS:
+                    if k + h < n and s["mid"][k + h]:
+                        ans[h] = (s["mid"][k + h] / m - 1) * 100
+                if len(ans) < len(HORIZONS):
+                    continue                    # 前場・後場の終わり近く（先が足りない）
+                b30, s30 = cb[k + 1] - cb[k - 29], cs[k + 1] - cs[k - 29]
+                b120, s120 = cb[k + 1] - cb[k - 119], cs[k + 1] - cs[k - 119]
+                avg30 = (cb[k + 1] + cs[k + 1]) / (k + 1) * 30
+                bq5, aq5 = s["bq5"][k], s["aq5"][k]
+                bq1, aq1 = s["bq1"][k], s["aq1"][k]
+                tick = tick_size(m)
+                a = tot.get((si, k), [0.0, 0.0, 0])
+                mine1, mine5 = _ret(s["mid"], k, 60), _ret(s["mid"], k, 300)
+                o1 = (a[0] - mine1) / (a[2] - 1) if a[2] > 1 else 0.0
+                o5 = (a[1] - mine5) / (a[2] - 1) if a[2] > 1 else 0.0
+                f1 = _ret(fs, k, 60) if fs[k] else 0.0
+                f5 = _ret(fs, k, 300) if fs[k] else 0.0
+                x = [_ln(bq5, s["bq5"][k - 30]), _ln(aq5, s["aq5"][k - 30]),
+                     bq5 / (bq5 + aq5) - 0.5 if bq5 + aq5 > 0 else 0.0,
+                     bq1 / (bq1 + aq1) - 0.5 if bq1 + aq1 > 0 else 0.0,
+                     _share(b30, s30), _share(b120, s120), _ln(b30 + s30, avg30),
+                     _ret(s["mid"], k, 10), mine1, mine5, (s["ask"][k] - s["bid"][k]) / tick, f1, f5, o1, o5]
+                x += [1.0 if lo <= t < hi else 0.0 for _, lo, hi in BANDS[:-1]]
+                x += [x[i] * x[j] for i, j, _ in PAIRS]
+                out.append((code, t, x, ans, (s["ask"][k] - s["bid"][k]) / m * 100))
+    return out
+
+
+# --- 学習（リッジ回帰） -----------------------------------------------------------
+class Moments:
+    """特徴と答えの積み上げ（全部をメモリに置かずに学習するため）。"""
+
+    def __init__(self):
+        self.n = 0
+        self.sx = [0.0] * NF
+        self.xx = [[0.0] * NF for _ in range(NF)]
+        self.sy = {h: 0.0 for h in HORIZONS}
+        self.xy = {h: [0.0] * NF for h in HORIZONS}
+
+    def add(self, x, ans):
+        self.n += 1
+        for i in range(NF):
+            xi = x[i]
+            if not xi:
+                continue
+            self.sx[i] += xi
+            row = self.xx[i]
+            for j in range(i, NF):
+                row[j] += xi * x[j]
+        for h in HORIZONS:
+            y = max(-CLIP[h], min(CLIP[h], ans[h]))
+            self.sy[h] += y
+            v = self.xy[h]
+            for i in range(NF):
+                if x[i]:
+                    v[i] += x[i] * y
+
+
+def _solve(a, b):
+    """連立方程式 a w = b（ガウスの消去法）。"""
+    n = len(b)
+    m = [row[:] + [b[i]] for i, row in enumerate(a)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(m[r][c]))
+        m[c], m[p] = m[p], m[c]
+        if abs(m[c][c]) < 1e-12:
+            continue
+        for r in range(n):
+            if r != c and m[r][c]:
+                f = m[r][c] / m[c][c]
+                for j in range(c, n + 1):
+                    m[r][j] -= f * m[c][j]
+    return [m[i][n] / m[i][i] if abs(m[i][i]) >= 1e-12 else 0.0 for i in range(n)]
+
+
+def fit(mo: Moments) -> dict:
+    """標準化した特徴でリッジ回帰。{h: (重み(標準化), 平均, 標準偏差, 切片)}。"""
+    n = max(1, mo.n)
+    mu = [s / n for s in mo.sx]
+    cov = [[0.0] * NF for _ in range(NF)]
+    for i in range(NF):
+        for j in range(i, NF):
+            cov[i][j] = cov[j][i] = mo.xx[i][j] / n - mu[i] * mu[j]
+    sd = [math.sqrt(cov[i][i]) if cov[i][i] > 1e-12 else 0.0 for i in range(NF)]
+    corr = [[cov[i][j] / (sd[i] * sd[j]) if sd[i] and sd[j] else 0.0 for j in range(NF)] for i in range(NF)]
+    for i in range(NF):
+        corr[i][i] = 1.0 + LAMBDA * 1e-3          # 似た特徴どうしで重みが暴れないように、少しだけ縮める
+    out = {}
+    for h in HORIZONS:
+        ym = mo.sy[h] / n
+        c = [((mo.xy[h][i] / n - mu[i] * ym) / sd[i]) if sd[i] else 0.0 for i in range(NF)]
+        w = _solve(corr, c)
+        out[h] = (w, mu, sd, ym)
+    return out
+
+
+def predict(model, h, x) -> float:
+    w, mu, sd, ym = model[h]
+    return ym + sum(w[i] * (x[i] - mu[i]) / sd[i] for i in range(NF) if sd[i])
+
+
+# --- 組み合わせの表 ----------------------------------------------------------------
+def state(x) -> tuple[str, str, str]:
+    bd = "買い板が減った" if x[0] < -0.2 else "買い板が増えた" if x[0] > 0.2 else "買い板そのまま"
+    tp = "売りが多い" if x[4] < -0.3 else "買いが多い" if x[4] > 0.3 else "売り買い同じくらい"
+    ft = "先物↓" if x[11] < -0.03 else "先物↑" if x[11] > 0.03 else "先物→"
+    return bd, tp, ft
+
+
+def _hit_rate(pairs):
+    """[(予想の向き, 値動き)] → (当たり, 動かなかった割合, ふだん, 件数(動いた))。"""
+    moved = [(p, r) for p, r in pairs if r != 0]
+    if not moved:
+        return None, None, None, 0
+    hit = sum(1 for p, r in moved if (p > 0) == (r > 0)) / len(moved)
+    pu = sum(1 for p, _ in moved if p > 0) / len(moved)
+    u = sum(1 for _, r in moved if r > 0) / len(moved)
+    return hit, 1 - len(moved) / len(pairs), pu * u + (1 - pu) * (1 - u), len(moved)
+
+
+def evaluate(model, test: dict) -> list[dict]:
+    """後半の日で、予想の当たり具合を測る。test = {h: (予想, 値動き, スプレッド%)} の配列。"""
+    out = []
+    for h in HORIZONS:
+        pred, ret, spr = test[h]
+        n = len(pred)
+        if not n:
+            out.append(dict(h=h, n=0))
+            continue
+        order = sorted(range(n), key=lambda i: -abs(pred[i]))
+        row = dict(h=h, n=n)
+        for key, frac in (("all", 1.0), ("top", 0.1), ("top1", 0.01)):
+            idx = order[:max(1, int(n * frac))]
+            hit, still, base, moved = _hit_rate([(pred[i], ret[i]) for i in idx])
+            gain = sum(ret[i] * (1 if pred[i] > 0 else -1) for i in idx) / len(idx)
+            cost = sum(spr[i] for i in idx) / len(idx)
+            row[key] = dict(n=len(idx), hit=hit, still=still, base=base, gain=gain, cost=cost)
+        t = row["top"]
+        if t["hit"] is None:
+            row["verdict"] = "判断できない（動いた場面がない）"
+        else:
+            d = (t["hit"] - t["base"]) * 100
+            row["verdict"] = (f"予想に意味がある（自信の高い1割で当たり {t['hit'] * 100:.0f}%、ふだんより {d:+.0f}ポイント）" if d >= 5 else
+                              f"ふだんと変わらない（{d:+.0f}ポイント）" if d > -5 else f"予想と逆になりやすい（{d:+.0f}ポイント）")
+            row["trade"] = ("スプレッドより大きく動く（売買で取れる可能性あり）" if t["gain"] > t["cost"] else
+                            "動きがスプレッドより小さい（売買すると負ける）")
+        out.append(row)
+    return out
+
+
+def combos(rows: list) -> list[dict]:
+    """rows = [(状態, 前半か, {h: 値動き})] → 組み合わせごとの、1分後・5分後の上がった割合（前半・後半）。"""
+    agg: dict = {}
+    for st, first, ans in rows:
+        for key in (st, ("全部", "", "")):
+            a = agg.setdefault(key, {})
+            for h in (60, 300):
+                b = a.setdefault((first, h), [0, 0, 0, 0.0])   # 件数, 上がった, 下がった, 値動きの合計
+                r = ans[h]
+                b[0] += 1
+                b[1] += r > 0
+                b[2] += r < 0
+                b[3] += r
+    out = []
+    for key, a in agg.items():
+        row = dict(board=key[0], tape=key[1], fut=key[2])
+        for first, name in ((True, "a"), (False, "b")):
+            for h in (60, 300):
+                n, up, dn, s = a.get((first, h), [0, 0, 0, 0.0])
+                row[f"{name}{h}"] = dict(n=n, up=up / (up + dn) if up + dn else None, avg=s / n if n else None)
+        out.append(row)
+    out.sort(key=lambda r: (r["board"] != "全部", -(r["a60"]["n"] + r["b60"]["n"])))
+    return out
+
+
+def run(cfg, p: dict, progress=lambda m: None) -> dict:
+    from .s3lab import top_symbols
+
+    data_dir = cfg.data_dir
+    progress("板データのある日を確かめています")
+    have = board_days(data_dir)
+    d_from, d_to = p.get("from") or "0000", p.get("to") or "9999"
+    sel = [d for d in have if d_from <= d <= d_to][-max(2, min(20, int(p.get("ndays", 20) or 20))):]
+    if len(sel) < 2:
+        return dict(title="組み合わせ予想", error="2日以上の板データが要ります（前半で学習、後半で確かめるため）", summary=dict(n=0))
+    want = [c for c in p.get("symbols", []) if c.isalnum() and len(c) == 4]
+    top = max(2, min(50, int(p.get("top", 40) or 40)))
+    half = len(sel) // 2
+    train_days, test_days = sel[:half], sel[half:]
+    mo = Moments()
+    model = None
+    test = {h: (array("d"), array("d"), array("d")) for h in HORIZONS}
+    crow, used, n_train, no_fut = [], set(), 0, []
+    for n, day in enumerate(sel, 1):
+        first = day in train_days
+        if not first and model is None:
+            progress("前半の日で学習しています")
+            model = fit(mo)
+        codes = want or [c for c in top_symbols(data_dir, day) if len(c) == 4][:top]
+        progress(f"{day}（{n}/{len(sel)}日・{'学習' if first else '確かめ'}）の板・歩み値・先物を読んでいます（{len(codes)}銘柄）")
+        boards = load_board(data_dir, day, codes, progress)
+        trades = load_trades(data_dir, day, [c for c in codes if boards.get(c)], progress)
+        fut = load_futures(data_dir, day, progress)
+        if not fut:
+            no_fut.append(day)
+        sym = {}
+        for c in codes:
+            if boards.get(c) and trades.get(c):
+                sym[c] = compact(boards[c], trades[c])
+                used.add(c)
+        progress(f"{day}（{n}/{len(sel)}日）特徴を作っています（{len(sym)}銘柄）")
+        for code, t, x, ans, spr in samples(sym, fut):
+            crow.append((state(x), first, ans))
+            if first:
+                mo.add(x, ans)
+                n_train += 1
+            else:
+                for h in HORIZONS:
+                    pr, rt, sp = test[h]
+                    pr.append(predict(model, h, x))
+                    rt.append(ans[h])
+                    sp.append(spr)
+    if model is None:
+        model = fit(mo)
+    res = evaluate(model, test)
+    weights = []
+    for i, (g, name) in enumerate(NAMES):
+        weights.append(dict(group=GROUP_NAME[g], name=name, **{f"w{h}": model[h][0][i] for h in HORIZONS}))
+    n_test = len(test[60][0])
+    span = f"{sel[0]}〜{sel[-1]}"
+    return dict(title=f"組み合わせ予想 {span}（{len(sel)}日・{len(used)}銘柄）",
+                summary=dict(n=n_train + n_test, train=n_train, test=n_test, days=len(sel), symbols=len(used)),
+                train_days=train_days, test_days=test_days, no_fut=no_fut, horizons=res, weights=weights,
+                combos=combos(crow), step=STEP)

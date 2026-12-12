@@ -561,7 +561,8 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                 if u.path == "/api/lab/status":
                     res = lab.status(dd)
                 elif u.path == "/api/lab/results":
-                    res = lab.results(dd, q.get("kind") if q.get("kind") in ("tdnet", "board", "sim") else "day")
+                    res = lab.results(dd, q.get("kind") if q.get("kind") in (
+                        "tdnet", "board", "sim", "boardsim", "boardread", "algoread", "combo") else "day")
                 elif u.path == "/api/lab/result":
                     res = lab.result(dd, q.get("id", ""))
                 elif u.path == "/api/lab/forward" and db_path:
