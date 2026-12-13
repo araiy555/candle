@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 STOP_MODES = {"pattern_low": "パターンの安値", "percent": "買値から一定率（%）下", "yen": "買値から一定額（円）下"}
@@ -42,7 +42,7 @@ class TradeSettings:
     paper_strategy: str = field(default_factory=lambda: DEFAULT_PAPER_STRATEGY)   # dip_buy=割安ゾーンの押し目 / board_run=連（買い連続型）
     run_hours: str = "all"           # 連を買う時間帯: all=いつでも（9:05〜15:00） / open=寄りのあとだけ（9:05〜10:00と12:30〜12:35）
     #                                  / am=午後は買わない（9:05〜11:30と12:30〜12:35）
-    run_max_spread: float = 0        # 買うときのスプレッド（売り気配と買い気配の差、%）がこれ以上なら買わない。0＝見ない
+    run_max_spread: float = 0.0      # 買うときのスプレッド（売り気配と買い気配の差、%）がこれ以上なら買わない。0＝見ない
     run_wait_sec: float = 5          # 連が出てから買うまで待つ秒数
     run_hold_min: float = 5          # 連で買ってから売るまでの分数
     vwap_rule: str = "above"        # above=株価がVWAPより下のときは買わない / off=VWAPを見ない
@@ -135,9 +135,10 @@ class TradeSettings:
     @classmethod
     def from_dict(cls, data: dict) -> "TradeSettings":
         base = asdict(cls())
+        kinds = {f.name: f.type for f in fields(cls)}
         for k, v in data.items():
-            if k in base:
-                base[k] = type(base[k])(v)
+            if k in base:                       # 小数の欄（型が float）は、初期値が整数でも小数として読む
+                base[k] = float(v) if kinds.get(k) in ("float", float) else type(base[k])(v)
         if "notify_on" in data:
             # 保存した後に増えたサインは、オンの状態で加える（旧版の設定には notify_seen が無い）
             seen = str(data.get("notify_seen", OLD_NOTIFY)).split(",")

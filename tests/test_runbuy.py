@@ -137,3 +137,8 @@ def test_run_am_hours_and_spread_limit():
     feed(push_to(e))
     assert [t.strategy_id for t in e.open] == ["board_run"]
     TradeSettings(paper_strategy="board_run", run_hours="am", run_max_spread=0.1, run_hold_min=10).validate()
+
+
+def test_settings_from_form_accepts_decimal_spread():
+    s = TradeSettings.from_dict({"run_max_spread": "0.1", "run_hours": "am", "run_hold_min": "10"})
+    assert s.run_max_spread == 0.1 and s.run_hold_min == 10
