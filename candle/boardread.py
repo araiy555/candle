@@ -206,12 +206,24 @@ def _imb(r) -> float | None:
 
 
 def _feat(rows: list, k: int, buy: float, tot: float, fut_at) -> dict:
-    """連が出たとき・買うときに分かっていること（先のデータは使わない）。"""
+    """連が出たとき・買うときに分かっていること（先のデータは使わない）。
+    mid5・fut5 は買ったあとの5分の動き（負けた原因を調べるためだけに使う。条件には使わない）。"""
     e = min(k + POLISH_DELAY, len(rows) - 1)
-    f = {"imb": _imb(rows[k]), "imb_e": _imb(rows[e]), "share": buy / tot if tot else None, "fut1": None}
+    f = {"imb": _imb(rows[k]), "imb_e": _imb(rows[e]), "share": buy / tot if tot else None, "fut1": None,
+         "spr": None, "pre5": None, "mid5": None, "fut5": None}
+    me = _mid(rows[e])
+    if me:
+        f["spr"] = (rows[e]["ask"] - rows[e]["bid"]) / me * 100
+        if k >= 300 and _mid(rows[k - 300]):
+            f["pre5"] = (_mid(rows[k]) / _mid(rows[k - 300]) - 1) * 100
+        x = e + 300
+        if x < len(rows) and rows[x]["t"] < AUCTION and _mid(rows[x]):
+            f["mid5"] = (_mid(rows[x]) / me - 1) * 100
     if fut_at:
         a, b = fut_at(rows[e]["t"] - 60), fut_at(rows[e]["t"])
         f["fut1"] = (b / a - 1) * 100 if a and b else None
+        c = fut_at(rows[e]["t"] + 300)
+        f["fut5"] = (c / b - 1) * 100 if b and c and rows[e]["t"] + 300 < AUCTION else None
     return f
 
 
@@ -495,6 +507,88 @@ def polish(events: list[dict], days: list[str], capital: float = YEN, per: float
                 second_half=[days[len(days) // 2], days[-1]] if len(days) > 1 else None)
 
 
+def _fut_day(fut: list) -> float | None:
+    """その日の先物の動き（9:00 の最初の値段 → 15:25 より前の最後の値段、%）。"""
+    v = [x[1] for x in fut or [] if OPEN <= x[0] < AUCTION and x[1]]
+    return (v[-1] / v[0] - 1) * 100 if len(v) >= 2 else None
+
+
+def _cut(v, edges, labels):
+    if v is None:
+        return None
+    for e, lab in zip(edges, labels):
+        if v < e:
+            return lab
+    return labels[-1]
+
+
+# 負けた原因をさがす：連（5秒待って買い、5分たったら売る）を、いろいろな見方で前半の日・後半の日に分ける
+CAUSES = (
+    ("相場全体（その日の先物）", ["先物が -0.5%より下げた日", "先物が ±0.5%の日", "先物が +0.5%より上げた日"],
+     lambda e, fd: _cut(fd.get(e["day"]), [-0.5, 0.5], ["先物が -0.5%より下げた日", "先物が ±0.5%の日", "先物が +0.5%より上げた日"])),
+    ("相場全体（持っている5分の先物）", ["先物が下がった（-0.05%より下）", "先物がほぼ横ばい", "先物が上がった（+0.05%より上）"],
+     lambda e, fd: _cut(_f(e, "fut5"), [-0.05, 0.05], ["先物が下がった（-0.05%より下）", "先物がほぼ横ばい", "先物が上がった（+0.05%より上）"])),
+    ("時間帯", [b[0] for b in BANDS], lambda e, fd: next((b for b, lo, hi in BANDS if lo <= e["t"] < hi), None)),
+    ("買う前の5分で上がった幅", ["0.5%未満", "0.5〜1.5%", "1.5%以上"],
+     lambda e, fd: _cut(_f(e, "pre5"), [0.5, 1.5], ["0.5%未満", "0.5〜1.5%", "1.5%以上"])),
+    ("買うときのスプレッド（売り気配と買い気配の差）", ["0.05%未満", "0.05〜0.1%", "0.1%以上"],
+     lambda e, fd: _cut(_f(e, "spr"), [0.05, 0.1], ["0.05%未満", "0.05〜0.1%", "0.1%以上"])),
+    ("連の強さ（買いがふだんの何倍）", ["3〜4倍", "4〜6倍", "6倍以上"],
+     lambda e, fd: _cut(e.get("ratio"), [4, 6], ["3〜4倍", "4〜6倍", "6倍以上"])),
+    ("株の値段（100株の金額）", ["3,000円未満（30万円未満）", "3,000〜10,000円（30〜100万円）", "10,000円以上（100万円では買えない）"],
+     lambda e, fd: _cut(e["fills"][POLISH_DELAY]["entry"], [3000, 10000],
+                        ["3,000円未満（30万円未満）", "3,000〜10,000円（30〜100万円）", "10,000円以上（100万円では買えない）"])),
+)
+
+
+def _stat(evs: list) -> dict:
+    v = [e["_pct"] for e in evs]
+    return dict(n=len(v), win=round(sum(1 for x in v if x > 0) / len(v), 3) if v else None,
+                avg=round(statistics.fmean(v), 4) if v else None, sum=round(sum(v), 3))
+
+
+def causes(events: list[dict], days: list[str], fut_day: dict) -> dict:
+    """連の損益（1回ごとの%。お金のやりくりなし）を、前半の日と後半の日で、いろいろな見方に分けて比べる。"""
+    half = set(days[:max(1, len(days) // 2)])
+    evs = []
+    for e in events:
+        fl = (e.get("fills") or {}).get(POLISH_DELAY)
+        x = fl and fl.get("exits") and fl["exits"][1]
+        if e["kind"] == "sweep" and x and fl.get("entry"):
+            evs.append(dict(e, _pct=x[0], _h=1 if e["day"] in half else 2))
+    a, b = [e for e in evs if e["_h"] == 1], [e for e in evs if e["_h"] == 2]
+
+    def mean(v):
+        v = [x for x in v if x is not None]
+        return round(statistics.fmean(v), 4) if v else None
+
+    def parts(g):
+        h10 = [((e.get("alt") or {}).get("hold10") or [None])[0] for e in g]
+        return dict(**_stat(g), avg10=mean(h10), mid5=mean([_f(e, "mid5") for e in g]),
+                    spr=mean([_f(e, "spr") for e in g]), fut5=mean([_f(e, "fut5") for e in g]),
+                    own5=mean([_f(e, "mid5") - _f(e, "fut5") for e in g
+                               if _f(e, "mid5") is not None and _f(e, "fut5") is not None]))
+    factors = []
+    for name, labels, fn in CAUSES:
+        rows = []
+        for lab in labels:
+            rows.append(dict(label=lab, first=_stat([e for e in a if fn(e, fut_day) == lab]),
+                             second=_stat([e for e in b if fn(e, fut_day) == lab])))
+        factors.append(dict(name=name, rows=rows))
+    per_day = []
+    for d in days:
+        g = [e for e in evs if e["day"] == d]
+        per_day.append(dict(day=d, half=1 if d in half else 2, fut=round(fut_day[d], 3) if fut_day.get(d) is not None else None,
+                            **_stat(g)))
+    syms = defaultdict(lambda: [[], []])
+    for e in evs:
+        syms[e["symbol"]][e["_h"] - 1].append(e)
+    sym = sorted((dict(symbol=c, first=_stat(x), second=_stat(y)) for c, (x, y) in syms.items()),
+                 key=lambda r: r["second"]["sum"])
+    return dict(first=parts(a), second=parts(b), factors=factors, days=per_day,
+                worst=sym[:8], best=sorted(sym, key=lambda r: -r["second"]["sum"])[:5])
+
+
 def run(cfg, p: dict, progress=lambda m: None) -> dict:
     """検証ページの「板読み」：数日分・数銘柄で形を見つけて、その後の値動きをまとめる。"""
     from .s3lab import top_symbols
@@ -508,13 +602,14 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         return dict(title="板読み", error=f"その期間の板データはありません（ある日：{have[0]}〜{have[-1]}）", summary=dict(n=0))
     want = [c for c in p.get("symbols", []) if c.isalnum() and len(c) == 4]
     top = max(1, min(50, int(p.get("top", 10) or 10)))
-    events, base, used = [], [], set()
+    events, base, used, fut_day = [], [], set(), {}
     for n, day in enumerate(sel, 1):
         codes = want or [c for c in top_symbols(data_dir, day) if len(c) == 4][:top]
         progress(f"{day}（{n}/{len(sel)}日）の板と歩み値を読んでいます（{len(codes)}銘柄。初回は数分）")
         boards = load_board(data_dir, day, codes, progress)
         trades = load_trades(data_dir, day, [c for c in codes if boards.get(c)], progress)
         fut = load_futures(data_dir, day, progress)
+        fut_day[day] = _fut_day(fut)
         for c in codes:
             if not boards.get(c) or not trades.get(c):
                 continue
@@ -533,6 +628,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     s["sweep_trade"], s["sweep_trade_open"] = s["sweep_sets"]["1_all"], s["sweep_sets"]["1_open"]
     s["day_rules"] = day_rules(events, sel, cap, per)
     s["polish"] = polish(events, sel, cap, per)
+    s["causes"] = causes(events, sel, fut_day)
     ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]
     for e in ex:
         e.pop("path", None)

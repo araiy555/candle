@@ -155,3 +155,18 @@ def test_polish_alt_exit_replaces_the_sell():
     assert p["base"]["total"] < 0
     alt = next(r for r in p["rows"] if r["group"] == "売り方")
     assert alt["total"] > 0 and alt["n"] == p["base"]["n"]
+
+
+def test_causes_splits_halves_and_factors():
+    days = ["2026-06-01", "2026-06-02"]
+    ev = [_ev(d, 9 * 3600 + 600 + j * 200, f"{1000 + j}", 0.4 if d == days[0] else -0.4, 0.5) for d in days for j in range(10)]
+    for e in ev:
+        e["feat"].update(mid5=0.1, fut5=-0.1, spr=0.05, pre5=1.0)
+    c = boardread.causes(ev, days, {days[0]: 1.0, days[1]: -1.0})
+    assert c["first"]["n"] == 10 and c["second"]["n"] == 10
+    assert c["first"]["avg"] > 0 > c["second"]["avg"]
+    assert abs(c["second"]["own5"] - 0.2) < 1e-9
+    mkt = c["factors"][0]["rows"]
+    assert mkt[2]["first"]["n"] == 10 and mkt[0]["second"]["n"] == 10
+    assert [d["fut"] for d in c["days"]] == [1.0, -1.0]
+    assert c["worst"][0]["second"]["avg"] < 0
