@@ -111,3 +111,47 @@ def test_day_rules_stop_after_loss():
     assert boardread.sweep_trades([lose, later], days, 1_000_000, delay=5, min_ratio=999)["exits"][1]["n"] == 0
     rs = boardread.day_rules([lose, later], days, 1_000_000)
     assert rs[0]["n"] == 2 and rs[1]["n"] == 1 and rs[1]["minus_days"] == 1
+
+
+def test_sweep_records_conditions_and_other_exits():
+    board, trades = make_day({2000: "sweep"})
+    fut = [[s, 38000 + (s - OPEN) // 100] for s in range(OPEN - 5, OPEN + 3600)]   # 少しずつ上がる先物
+    sw = [e for e in boardread.detect(board, trades, fut) if e["kind"] == "sweep"][0]
+    assert sw["feat"]["imb_e"] == 0.5 and sw["feat"]["share"] > 0.7 and sw["feat"]["fut1"] > 0
+    assert set(sw["alt"]) == {k for _n, k in boardread.ALT_EXITS}
+    assert all(v is not None for v in sw["alt"].values())
+    assert boardread.detect(board, trades)[0].get("feat", {}).get("fut1") is None
+
+
+def _ev(day, t, sym, pct, imb, ratio=4.0, alt=None):
+    exits = [[pct, t + 60]] * len(boardread.EXITS)
+    return dict(kind="sweep", day=day, t=t, symbol=sym, ratio=ratio, feat=dict(imb=imb, imb_e=imb, share=0.8, fut1=None),
+                alt={k: [alt if alt is not None else pct, t + 60] for _n, k in boardread.ALT_EXITS},
+                fills={5: dict(entry=1000.0, exits=exits)})
+
+
+def test_polish_compares_halves_and_picks_combo_from_first_half_only():
+    days = ["2026-06-01", "2026-06-02", "2026-06-03", "2026-06-04"]
+    ev = []
+    for i, d in enumerate(days):
+        for j in range(30):                     # 買い板が厚いときは勝ち、薄いときは負ける（前半も後半も）
+            t = 9 * 3600 + 600 + j * 200
+            ev.append(_ev(d, t, f"{1000 + j}", 0.5, 0.7))
+            ev.append(_ev(d, t + 100, f"{2000 + j}", -0.5, 0.3))
+    p = boardread.polish(ev, days, 1_000_000)
+    rows = {r["name"]: r for r in p["rows"]}
+    thick = rows["買うとき、1段目の買い板が厚い（6割以上）"]
+    assert thick["n"] == 120 and thick["d_first"] > 0 and thick["d_second"] > 0
+    assert thick["verdict"] == "前半も後半も良くなった"
+    assert p["base"]["n_first"] == 120 and p["base"]["n_second"] == 120
+    assert p["combo"] and "買い板が厚い" in p["combo"]["name"] and p["combo"]["d_second"] > 0
+    assert p["combo"]["verdict"].startswith("後半でも良かった")
+
+
+def test_polish_alt_exit_replaces_the_sell():
+    days = ["2026-06-01", "2026-06-02"]
+    ev = [_ev(d, 9 * 3600 + 600 + j * 200, f"{1000 + j}", -0.5, 0.5, alt=0.3) for d in days for j in range(25)]
+    p = boardread.polish(ev, days, 1_000_000)
+    assert p["base"]["total"] < 0
+    alt = next(r for r in p["rows"] if r["group"] == "売り方")
+    assert alt["total"] > 0 and alt["n"] == p["base"]["n"]

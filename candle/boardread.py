@@ -19,7 +19,7 @@ import bisect
 import statistics
 from collections import defaultdict
 
-from .boardsim import CLOSE, LUNCH, OPEN, days as board_days, load_board, load_trades, tape
+from .boardsim import CLOSE, LUNCH, OPEN, days as board_days, load_board, load_futures, load_trades, tape
 from .trade import tick_size
 
 W = 30                         # 約定を見る長さ（秒）
@@ -90,9 +90,15 @@ def _mid(r):
     return (r["ask"] + r["bid"]) / 2 if r["ask"] > 0 and r["bid"] > 0 and r["ask"] >= r["bid"] else None
 
 
-def detect(board: list, trades: list) -> list[dict]:
-    """その日の板読みの形を見つける。[{t, kind, price, text, after:{30:%,…}, path:[…], trade60, trade300}]"""
+def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
+    """その日の板読みの形を見つける。[{t, kind, price, text, after:{30:%,…}, path:[…], trade60, trade300}]
+    fut（先物 [秒, 値段]）を渡すと、連の「買うときの先物の動き」も記録する（連を磨くため）。"""
     events: list[dict] = []
+    fts = [int(x[0]) for x in fut or []]
+
+    def fut_at(t):
+        i = bisect.bisect_right(fts, t) - 1
+        return fut[i][1] if i >= 0 else None
     cum_vol, elapsed = 0.0, 0
     for rows in series(board, trades):
         n = len(rows)
@@ -162,6 +168,8 @@ def detect(board: list, trades: list) -> list[dict]:
                     ev["fills"] = {d: dict(entry=rows[k + d]["ask"] if k + d < n else None, exits=_exits(rows, k, d))
                                    for d in DELAYS}
                     ev["exits"], ev["entry"] = ev["fills"][1]["exits"], ev["fills"][1]["entry"]
+                    ev["feat"] = _feat(rows, k, buy, tot, fut_at if fut else None)
+                    ev["alt"] = _alt_exits(rows, k, POLISH_DELAY)
                 events.append(ev)
     return events
 
@@ -186,6 +194,66 @@ def _exits(rows: list, k: int, delay: int = 1) -> list:
             if (tp is not None and pnl >= tp) or (sl is not None and pnl <= sl):
                 break
         out.append(res)
+    return out
+
+
+POLISH_DELAY = 5                # 連を磨くときの、買うまでの秒数（テスト売買と同じ）
+
+
+def _imb(r) -> float | None:
+    q = r["bq1"] + r["aq1"]
+    return r["bq1"] / q if q > 0 else None
+
+
+def _feat(rows: list, k: int, buy: float, tot: float, fut_at) -> dict:
+    """連が出たとき・買うときに分かっていること（先のデータは使わない）。"""
+    e = min(k + POLISH_DELAY, len(rows) - 1)
+    f = {"imb": _imb(rows[k]), "imb_e": _imb(rows[e]), "share": buy / tot if tot else None, "fut1": None}
+    if fut_at:
+        a, b = fut_at(rows[e]["t"] - 60), fut_at(rows[e]["t"])
+        f["fut1"] = (b / a - 1) * 100 if a and b else None
+    return f
+
+
+# 連を磨く：売り方の工夫（買ってから最大10分。それぞれ、その時点までのデータだけで売るかを決める）
+ALT_EXITS = (
+    ("10分たったら売る", "hold10"),
+    ("買いの勢いが止まったら売る（直近30秒で売りの約定が多くなった）", "flow"),
+    ("1段目の板が売りに傾いたら売る（買い板が3割未満）", "board"),
+    ("高値から0.3%下がったら売る", "trail"),
+)
+
+
+def _alt_exits(rows: list, k: int, delay: int) -> dict:
+    e = k + delay
+    if e >= len(rows) or rows[e]["ask"] <= 0 or rows[e]["t"] > END:
+        return {}
+    px = rows[e]["ask"]
+    out = {}
+    for _name, key in ALT_EXITS:
+        res, hi, b30, s30 = None, px, 0.0, 0.0
+        for i in range(e + 1, min(len(rows), e + 601)):
+            r = rows[i]
+            if r["t"] >= AUCTION:
+                break
+            b30 += r["buy"]
+            s30 += r["sell"]
+            if i - 30 > e:
+                b30 -= rows[i - 30]["buy"]
+                s30 -= rows[i - 30]["sell"]
+            if r["bid"] <= 0:
+                continue
+            res = [round((r["bid"] / px - 1) * 100, 4), r["t"]]
+            m = _mid(r)
+            hi = max(hi, m or hi)
+            held = i - e
+            if key == "flow" and held >= 30 and s30 > b30:
+                break
+            if key == "board" and held >= 10 and (_imb(r) or 1) < 0.3:
+                break
+            if key == "trail" and m and m <= hi * (1 - 0.003):
+                break
+        out[key] = res
     return out
 
 
@@ -256,6 +324,9 @@ def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per:
             best=round(max((t["yen"] for t in trades), default=0)), worst=round(min((t["yen"] for t in trades), default=0)),
             first=round(sum(t["yen"] for t in trades if t["day"] in half)),
             second=round(sum(t["yen"] for t in trades if t["day"] not in half)),
+            n_first=sum(1 for t in trades if t["day"] in half), n_second=sum(1 for t in trades if t["day"] not in half),
+            wins_first=sum(1 for t in trades if t["day"] in half and t["pct"] > 0),
+            wins_second=sum(1 for t in trades if t["day"] not in half and t["pct"] > 0),
             plus_days=sum(1 for d in days if per_day[d] > 0), minus_days=sum(1 for d in days if per_day[d] < 0),
             worst_day=round(min(per_day.values(), default=0)), drawdown=round(dd),
             days={d: round(v) for d, v in per_day.items()},
@@ -353,6 +424,77 @@ def day_rules(events: list[dict], days: list[str], capital: float = YEN, per: fl
     return out
 
 
+def _f(e, key):
+    return (e.get("feat") or {}).get(key)
+
+
+# 連を磨く：買う条件の絞り込み（どれも、買う時点までに分かっていることだけ）
+POLISH_FILTERS = (
+    ("板", "買うとき、1段目の買い板が厚い（6割以上）", lambda e: (_f(e, "imb_e") or 0) >= 0.6),
+    ("板", "買うとき、1段目の売り板が厚い（買い板4割未満）なら買わない", lambda e: (_f(e, "imb_e") or 0.5) >= 0.4),
+    ("強さ", "強い連だけ（買いがふだんの5倍以上）", lambda e: (e.get("ratio") or 0) >= 5),
+    ("強さ", "買いの割合が85%以上", lambda e: (_f(e, "share") or 0) >= 0.85),
+    ("時間", "寄りのあとだけ（9:05〜10:00 と 12:30〜12:35）", lambda e: any(lo <= e["t"] < hi for lo, hi in OPEN_ONLY)),
+    ("時間", "後場の寄り（12:30〜12:35）を除く（そこに頼っていないかの確認）",
+     lambda e: not (LUNCH[1] <= e["t"] < LUNCH[1] + 300)),
+    ("先物", "先物が1分で下がっていないときだけ", lambda e: _f(e, "fut1") is None or _f(e, "fut1") >= 0),
+    ("先物", "先物が1分で上がっているときだけ", lambda e: (_f(e, "fut1") or 0) > 0),
+)
+MIN_FIRST = 20          # 前半でこれより回数が少ない条件は、組み合わせに選ばない（たまたまを避ける）
+
+
+def _with_exit(events: list[dict], key: str | None) -> list[dict]:
+    """売り方を差し替えた連（5秒待ち）。key が None なら今のまま（5分たったら売る）。"""
+    if key is None:
+        return events
+    out = []
+    for e in events:
+        if e["kind"] == "sweep" and e.get("fills") and POLISH_DELAY in e["fills"]:
+            alt = (e.get("alt") or {}).get(key)
+            fl = dict(e["fills"])
+            fl[POLISH_DELAY] = dict(fl[POLISH_DELAY], exits=[alt] * len(EXITS))
+            e = dict(e, fills=fl)
+        out.append(e)
+    return out
+
+
+def polish(events: list[dict], days: list[str], capital: float = YEN, per: float | None = None) -> dict:
+    """連を磨く：条件・売り方を変えて、前半の日と後半の日の損益を「今のまま」と比べる（5秒待ち）。
+    組み合わせは、前半の日だけで一番良かった条件と売り方を選び、後半の日で確かめる。"""
+    sweeps = [e for e in events if e["kind"] == "sweep"]
+
+    def one(group, name, evs, key=None):
+        x = sweep_trades(_with_exit(evs, key), days, capital, per, delay=POLISH_DELAY)["exits"][1]
+        return dict(group=group, name=name, n=x["n"], wins=x["wins"], total=x["total"], first=x["first"],
+                    second=x["second"], n_first=x["n_first"], n_second=x["n_second"], wins_first=x["wins_first"],
+                    wins_second=x["wins_second"], plus_days=x["plus_days"], minus_days=x["minus_days"],
+                    drawdown=x["drawdown"])
+
+    base = one("今のまま", "今のまま（5秒待って買い、5分たったら売る）", sweeps)
+    rows = [one(g, n, [e for e in sweeps if fn(e)]) for g, n, fn in POLISH_FILTERS]
+    rows += [one("売り方", n, sweeps, key) for n, key in ALT_EXITS]
+    for r in rows:
+        r["d_first"], r["d_second"] = r["first"] - base["first"], r["second"] - base["second"]
+        r["verdict"] = ("変わらない" if r["d_first"] == 0 and r["d_second"] == 0 else
+                        "前半も後半も良くなった" if r["d_first"] > 0 and r["d_second"] > 0 else
+                        "前半だけ良くなった（後半は悪くなった）" if r["d_first"] > 0 else
+                        "後半だけ良くなった（前半は悪くなった）" if r["d_second"] > 0 else "前半も後半も悪くなった")
+    # 組み合わせ：前半の日だけで選ぶ（後半の結果は見ない）
+    filt = [(r, fn) for r, (_g, _n, fn) in zip(rows, POLISH_FILTERS) if r["n_first"] >= MIN_FIRST and r["d_first"] > 0]
+    exits = [(r, key) for r, (_n, key) in zip(rows[len(POLISH_FILTERS):], ALT_EXITS) if r["n_first"] >= MIN_FIRST and r["d_first"] > 0]
+    bf = max(filt, key=lambda x: x[0]["first"], default=None)
+    be = max(exits, key=lambda x: x[0]["first"], default=None)
+    combo = None
+    if bf or be:
+        evs = [e for e in sweeps if bf[1](e)] if bf else sweeps
+        name = "＋".join(x[0]["name"] for x in (bf, be) if x)
+        combo = one("組み合わせ", name, evs, be[1] if be else None)
+        combo["d_first"], combo["d_second"] = combo["first"] - base["first"], combo["second"] - base["second"]
+        combo["verdict"] = ("後半でも良かった（採用候補）" if combo["d_second"] > 0 else "後半では悪くなった（採用しない）")
+    return dict(base=base, rows=rows, combo=combo, half=[days[0], days[max(0, len(days) // 2 - 1)]],
+                second_half=[days[len(days) // 2], days[-1]] if len(days) > 1 else None)
+
+
 def run(cfg, p: dict, progress=lambda m: None) -> dict:
     """検証ページの「板読み」：数日分・数銘柄で形を見つけて、その後の値動きをまとめる。"""
     from .s3lab import top_symbols
@@ -372,11 +514,12 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         progress(f"{day}（{n}/{len(sel)}日）の板と歩み値を読んでいます（{len(codes)}銘柄。初回は数分）")
         boards = load_board(data_dir, day, codes, progress)
         trades = load_trades(data_dir, day, [c for c in codes if boards.get(c)], progress)
+        fut = load_futures(data_dir, day, progress)
         for c in codes:
             if not boards.get(c) or not trades.get(c):
                 continue
             used.add(c)
-            for e in detect(boards[c], trades[c]):
+            for e in detect(boards[c], trades[c], fut):
                 e.update(day=day, symbol=c)
                 events.append(e)
             base += baseline(boards[c], trades[c])
@@ -389,11 +532,14 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                        for d in DELAYS for w in ("all", "open")}
     s["sweep_trade"], s["sweep_trade_open"] = s["sweep_sets"]["1_all"], s["sweep_sets"]["1_open"]
     s["day_rules"] = day_rules(events, sel, cap, per)
+    s["polish"] = polish(events, sel, cap, per)
     ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]
     for e in ex:
         e.pop("path", None)
         e.pop("exits", None)
         e.pop("fills", None)
+        e.pop("alt", None)
+        e.pop("feat", None)
     span = sel[0] if len(sel) == 1 else f"{sel[0]}〜{sel[-1]}"
     return dict(title=f"板読み {span}（{len(sel)}日・{len(used)}銘柄）", summary=dict(n=len(events), days=len(sel), symbols=len(used)),
                 **s, events=ex)
