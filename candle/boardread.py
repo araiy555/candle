@@ -449,6 +449,7 @@ POLISH_FILTERS = (
     ("時間", "寄りのあとだけ（9:05〜10:00 と 12:30〜12:35）", lambda e: any(lo <= e["t"] < hi for lo, hi in OPEN_ONLY)),
     ("時間", "後場の寄り（12:30〜12:35）を除く（そこに頼っていないかの確認）",
      lambda e: not (LUNCH[1] <= e["t"] < LUNCH[1] + 300)),
+    ("時間", "午後（12:35〜15:20）は買わない", lambda e: not (LUNCH[1] + 300 <= e["t"])),
     ("先物", "先物が1分で下がっていないときだけ", lambda e: _f(e, "fut1") is None or _f(e, "fut1") >= 0),
     ("先物", "先物が1分で上がっているときだけ", lambda e: (_f(e, "fut1") or 0) > 0),
 )
