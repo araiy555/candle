@@ -602,7 +602,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     if not sel:
         return dict(title="板読み", error=f"その期間の板データはありません（ある日：{have[0]}〜{have[-1]}）", summary=dict(n=0))
     want = [c for c in p.get("symbols", []) if c.isalnum() and len(c) == 4]
-    top = max(1, min(50, int(p.get("top", 10) or 10)))
+    top = max(1, min(100, int(p.get("top", 10) or 10)))
     events, base, used, fut_day = [], [], set(), {}
     for n, day in enumerate(sel, 1):
         codes = want or [c for c in top_symbols(data_dir, day) if len(c) == 4][:top]

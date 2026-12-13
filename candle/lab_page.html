@@ -125,7 +125,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 「大量」＝その日のそれまでの30秒あたりの出来高の3倍以上（吸・補は2倍以上で、見えていた1段目の板の2倍以上が約定）。寄り付き5分と15:20以降は見ません。初回は板と歩み値の取得で1日あたり数分かかります（2回目からは速い）。</p>
 <div class="form"><div><label>期間（板データは2026年6月）</label><input type="date" id="brFrom" value="2026-06-01"> 〜 <input type="date" id="brTo" value="2026-06-30"></div>
 <div><label>日数（期間の新しい方から。最大20）</label><input type="number" id="brDays" value="20" min="1" max="20"></div>
-<div><label>1日の銘柄数（売買代金の上位）</label><input type="number" id="brTop" value="40" min="1" max="50"></div>
+<div><label>1日の銘柄数（売買代金の上位。最大100）</label><input type="number" id="brTop" value="40" min="1" max="100"></div>
 <div><label>銘柄（空なら上位。スペース区切り）</label><input type="text" id="brSymbols" placeholder="9984 6920"></div>
 <div><label>連の売買：元手（円）</label><input type="number" id="brCap" value="1000000" min="100000" step="100000"></div>
 <div><label>1回に使う上限（円。空なら元手まで）</label><input type="number" id="brPer" value="" min="0" step="100000"></div>
