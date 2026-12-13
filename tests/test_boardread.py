@@ -170,3 +170,29 @@ def test_causes_splits_halves_and_factors():
     assert mkt[2]["first"]["n"] == 10 and mkt[0]["second"]["n"] == 10
     assert [d["fut"] for d in c["days"]] == [1.0, -1.0]
     assert c["worst"][0]["second"]["avg"] < 0
+
+
+def test_run_reads_by_group_and_counts_everything(monkeypatch, tmp_path):
+    import candle.s3lab as s3lab
+    from types import SimpleNamespace
+    days = ["2026-06-15", "2026-06-16", "2026-06-17"]
+    board, trades = make_day({1400: "absorb", 2000: "sweep", 2600: "pull"})
+    codes = ["1001", "1002", "1003", "1004"]
+    calls = []
+    monkeypatch.setattr(boardread, "board_days", lambda d: days)
+    monkeypatch.setattr(s3lab, "top_symbols", lambda d, day, need=0: codes + ["9999"])
+    monkeypatch.setattr(boardread, "groups", lambda d, day: {"1001": "a", "1002": "b", "1003": "a", "1004": "b"})
+
+    def lb(d, day, cs, progress=None):
+        calls.append(sorted(cs))
+        return {c: board for c in cs}
+    monkeypatch.setattr(boardread, "load_board", lb)
+    monkeypatch.setattr(boardread, "load_trades", lambda d, day, cs, progress=None, keep=True: {c: trades for c in cs} if keep else {})
+    monkeypatch.setattr(boardread, "load_futures", lambda d, day, progress=None: [[OPEN, 100.0], [OPEN + 3000, 101.0]])
+    r = boardread.run(SimpleNamespace(data_dir=tmp_path), dict(ndays=3, top=5))
+    assert r["summary"]["symbols"] == 4 and r["summary"]["n"] == 3 * 4 * 3
+    assert sorted(calls[:2]) == [["1001", "1003"], ["1002", "1004"]]       # グループごとに1回
+    sw = next(k for k in r["kinds"] if k["key"] == "sweep")
+    assert sw["n"] == 12 and sw["path"][0] is not None
+    assert {e["day"] for e in r["events"] if e["kind"] != "sweep"} == set(days[-2:])   # 連以外は新しい2日分だけ持つ
+    assert r["causes"]["days"][0]["fut"] == 1.0 and r["polish"]["base"]["n"] >= 0

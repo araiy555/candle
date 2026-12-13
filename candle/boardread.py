@@ -19,7 +19,7 @@ import bisect
 import statistics
 from collections import defaultdict
 
-from .boardsim import CLOSE, LUNCH, OPEN, days as board_days, load_board, load_futures, load_trades, tape
+from .boardsim import CLOSE, LUNCH, OPEN, days as board_days, groups, load_board, load_futures, load_trades, tape
 from .trade import tick_size
 
 W = 30                         # 約定を見る長さ（秒）
@@ -364,35 +364,88 @@ def baseline(board: list, trades: list, step: int = 10) -> list[dict]:
     return out
 
 
+class Agg:
+    """形のあとの値動きを、1件ずつ足していく（全部をメモリに持たなくてよいように）。"""
+
+    def __init__(self):
+        self.n = 0
+        self.a = {h: [0.0, 0, 0, 0] for h in HORIZONS}       # 合計, 件数, 上がった, 下がった
+        self.t = {h: [0.0, 0] for h in (60, 300)}
+        self.p = [[0.0, 0] for _ in PATH]
+        self.syms: set = set()
+
+    def add(self, e: dict) -> None:
+        self.n += 1
+        for h in HORIZONS:
+            x = e["after"].get(h)
+            if x is not None:
+                s = self.a[h]
+                s[0] += x
+                s[1] += 1
+                s[2] += x > 0
+                s[3] += x < 0
+        for h in (60, 300):
+            x = e.get(f"trade{h}")
+            if x is not None:
+                self.t[h][0] += x
+                self.t[h][1] += 1
+        for i, x in enumerate(e.get("path") or ()):
+            if x is not None:
+                self.p[i][0] += x
+                self.p[i][1] += 1
+        if e.get("symbol"):
+            self.syms.add(e["symbol"])
+
+    def out(self) -> dict:
+        o: dict = dict(n=self.n)
+        for h, (sm, c, u, d) in self.a.items():
+            o[f"a{h}"], o[f"u{h}"], o[f"d{h}"] = (sm / c, u / c, d / c) if c else (None, None, None)
+        for h, (sm, c) in self.t.items():
+            o[f"t{h}"] = sm / c if c else None
+        return o
+
+    def path(self) -> list:
+        return [round(sm / c, 4) if c else None for sm, c in self.p]
+
+
 def _agg(evs: list[dict]) -> dict:
-    out: dict = dict(n=len(evs))
-    for h in HORIZONS:
-        v = [e["after"][h] for e in evs if e["after"].get(h) is not None]
-        out[f"a{h}"] = sum(v) / len(v) if v else None
-        out[f"u{h}"] = sum(1 for x in v if x > 0) / len(v) if v else None
-        out[f"d{h}"] = sum(1 for x in v if x < 0) / len(v) if v else None
-    for h in (60, 300):
-        v = [e[f"trade{h}"] for e in evs if e.get(f"trade{h}") is not None]
-        out[f"t{h}"] = sum(v) / len(v) if v else None
-    return out
+    a = Agg()
+    for e in evs:
+        a.add(e)
+    return a.out()
+
+
+class Summary:
+    """形ごと（全部・前半の日・後半の日）と「ふだん」を、1件ずつ足していく。"""
+
+    def __init__(self, days: list[str]):
+        self.half = set(days[:max(1, len(days) // 2)])
+        self.kind = {k: (Agg(), Agg(), Agg()) for k in KINDS}
+        self.base = Agg()
+
+    def add(self, e: dict) -> None:
+        a, f, s = self.kind[e["kind"]]
+        a.add(e)
+        (f if e["day"] in self.half else s).add(e)
+
+    def out(self) -> dict:
+        kinds = []
+        for key, (name, desc, sign) in KINDS.items():
+            a, f, s = self.kind[key]
+            o = a.out()
+            o.update(key=key, name=name, desc=desc, sign=sign, first=f.out(), second=s.out(), path=a.path(),
+                     symbols=len(a.syms))
+            kinds.append(o)
+        return dict(kinds=kinds, base=self.base.out(), path_x=list(PATH))
 
 
 def summarize(events: list[dict], base: list[dict], days: list[str]) -> dict:
-    half = set(days[:max(1, len(days) // 2)])
-    kinds = []
-    for key, (name, desc, sign) in KINDS.items():
-        evs = [e for e in events if e["kind"] == key]
-        a = _agg(evs)
-        a.update(key=key, name=name, desc=desc, sign=sign,
-                 first=_agg([e for e in evs if e["day"] in half]), second=_agg([e for e in evs if e["day"] not in half]))
-        path = []
-        for i in range(len(PATH)):
-            v = [e["path"][i] for e in evs if e["path"][i] is not None]
-            path.append(round(statistics.fmean(v), 4) if v else None)
-        a["path"] = path
-        a["symbols"] = len({e["symbol"] for e in evs})
-        kinds.append(a)
-    return dict(kinds=kinds, base=_agg(base), path_x=list(PATH))
+    sm = Summary(days)
+    for e in events:
+        sm.add(e)
+    for b in base:
+        sm.base.add(b)
+    return sm.out()
 
 
 def verdict(k: dict, base: dict) -> str:
@@ -602,24 +655,41 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     if not sel:
         return dict(title="板読み", error=f"その期間の板データはありません（ある日：{have[0]}〜{have[-1]}）", summary=dict(n=0))
     want = [c for c in p.get("symbols", []) if c.isalnum() and len(c) == 4]
-    top = max(1, min(100, int(p.get("top", 10) or 10)))
-    events, base, used, fut_day = [], [], set(), {}
+    top = max(1, min(5000, int(p.get("top", 10) or 10)))
+    events, used, fut_day = [], set(), {}
+    sm = Summary(sel)
+    show = set(sel[-2:])                      # 一覧に出すのは新しい2日分だけ（銘柄が多いとメモリが足りなくなるため）
     for n, day in enumerate(sel, 1):
-        codes = want or [c for c in top_symbols(data_dir, day) if len(c) == 4][:top]
-        progress(f"{day}（{n}/{len(sel)}日）の板と歩み値を読んでいます（{len(codes)}銘柄。初回は数分）")
-        boards = load_board(data_dir, day, codes, progress)
-        trades = load_trades(data_dir, day, [c for c in codes if boards.get(c)], progress)
+        codes = want or [c for c in top_symbols(data_dir, day, top) if len(c) == 4][:top]
+        gmap = groups(data_dir, day)
+        codes = sorted((c for c in codes if c in gmap), key=lambda c: (gmap[c], c))   # 板のある銘柄だけ。同じファイルの銘柄をまとめて読む
+        progress(f"{day}（{n}/{len(sel)}日）の歩み値を読んでいます（{len(codes)}銘柄。初回は数分）")
+        load_trades(data_dir, day, codes, progress, keep=False)
         fut = load_futures(data_dir, day, progress)
         fut_day[day] = _fut_day(fut)
+        parts: dict = defaultdict(list)                 # 板のファイル（グループ）ごとに読む（同じファイルを何度も取らない）
         for c in codes:
-            if not boards.get(c) or not trades.get(c):
-                continue
-            used.add(c)
-            for e in detect(boards[c], trades[c], fut):
-                e.update(day=day, symbol=c)
-                events.append(e)
-            base += baseline(boards[c], trades[c])
-    s = summarize(events, base, sel)
+            parts[gmap[c]].append(c)
+        done_n = 0
+        for part in parts.values():
+            done_n += len(part)
+            progress(f"{day}（{n}/{len(sel)}日）{done_n}/{len(codes)}銘柄を調べています")
+            boards = load_board(data_dir, day, part, progress)
+            trades = load_trades(data_dir, day, [c for c in part if boards.get(c)], progress)
+            for c in part:
+                if not boards.get(c) or not trades.get(c):
+                    continue
+                used.add(c)
+                for e in detect(boards[c], trades[c], fut):
+                    e.update(day=day, symbol=c)
+                    sm.add(e)
+                    e.pop("path", None)
+                    if e["kind"] == "sweep" or day in show:
+                        events.append(e)
+                for b in baseline(boards[c], trades[c]):
+                    sm.base.add(b)
+            boards = trades = None
+    s = sm.out()
     for k in s["kinds"]:
         k["verdict"] = verdict(k, s["base"])
     cap = max(100_000, float(p.get("capital") or YEN))
@@ -638,5 +708,5 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         e.pop("alt", None)
         e.pop("feat", None)
     span = sel[0] if len(sel) == 1 else f"{sel[0]}〜{sel[-1]}"
-    return dict(title=f"板読み {span}（{len(sel)}日・{len(used)}銘柄）", summary=dict(n=len(events), days=len(sel), symbols=len(used)),
+    return dict(title=f"板読み {span}（{len(sel)}日・{len(used)}銘柄）", summary=dict(n=sum(k["n"] for k in s["kinds"]), days=len(sel), symbols=len(used)),
                 **s, events=ex)

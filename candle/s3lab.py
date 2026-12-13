@@ -45,11 +45,18 @@ def _download(key: str, dest: Path) -> None:
     _run(["cp", f"{BUCKET}/{key}", str(dest)], timeout=900)
 
 
-def top_symbols(data_dir, day: str) -> list[str]:
-    """その日の売買代金の上位（多い順。ETFは除く）。1分足のファイルから計算して保存しておく。"""
+OLD_TOP = 500                  # 前の版は上位500銘柄までしか保存していなかった
+
+
+def top_symbols(data_dir, day: str, need: int = 0) -> list[str]:
+    """その日の売買代金の上位（多い順。ETFは除く。全銘柄）。1分足のファイルから計算して保存しておく。
+    前の版で上位500までしか保存していない日に、それより多く欲しいときは作り直す。"""
     p = s3_dir(data_dir) / "top" / f"{day}.txt"
     if p.exists():
-        return p.read_text(encoding="utf-8").split()
+        got = p.read_text(encoding="utf-8").split()
+        if not (need > len(got) == OLD_TOP):
+            return got
+        p.unlink()
     minute_day(data_dir, day, 0)
     return p.read_text(encoding="utf-8").split() if p.exists() else []
 
@@ -77,7 +84,7 @@ def minute_day(data_dir, day: str, top: int = 50) -> dict[str, list[Bar]]:
                     pass
         ranked = [c for c, _ in sorted(value.items(), key=lambda x: -x[1]) if not _is_etf(c)]
         top_path.parent.mkdir(parents=True, exist_ok=True)
-        top_path.write_text("\n".join(ranked[:500]), encoding="utf-8")
+        top_path.write_text("\n".join(ranked), encoding="utf-8")
         keep = set(ranked[:keep_n]) | {INDEX_PROXY, TOPIX_PROXY}
         cache.parent.mkdir(parents=True, exist_ok=True)
         with gzip.open(cache, "wt", encoding="utf-8", newline="") as f:

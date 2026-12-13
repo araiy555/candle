@@ -106,7 +106,7 @@ def load_board(data_dir, day: str, codes: list[str], progress=lambda m: None) ->
         if c in gmap:
             by_group[gmap[c]].append(c)
     for grp, cs in by_group.items():
-        progress(f"{day} の板を取得しています（{', '.join(cs)}。数十MB）")
+        progress(f"{day} の板を取得しています（{len(cs)}銘柄。数十MB）")
         tmp = d / f"{day}_{grp}.bin.gz"
         cf = d / f"{day}_{grp}.codes"
         _download(f"{PREFIX}{day}_{grp}.bin.gz", tmp)
@@ -116,7 +116,7 @@ def load_board(data_dir, day: str, codes: list[str], progress=lambda m: None) ->
             buf = gzip.decompress(tmp.read_bytes())
         finally:
             tmp.unlink(missing_ok=True)
-        progress(f"{day} の板を読み込んでいます（{', '.join(cs)}）")
+        progress(f"{day} の板を読み込んでいます（{len(cs)}銘柄）")
         got = parse_board(buf, cf.read_text(encoding="utf-8").split(), set(cs))
         for c in cs:
             rows = got.get(c, [])
@@ -130,14 +130,16 @@ def _sec(t: str) -> float:
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
-def load_trades(data_dir, day: str, codes: list[str], progress=lambda m: None) -> dict[str, list]:
-    """銘柄ごとの歩み値 [時刻(秒・0時から), 値段, 株数]。data/lab/sec2/{日付}_{銘柄}.trades.json に残す。"""
+def load_trades(data_dir, day: str, codes: list[str], progress=lambda m: None, keep: bool = True) -> dict[str, list]:
+    """銘柄ごとの歩み値 [時刻(秒・0時から), 値段, 株数]。data/lab/sec2/{日付}_{銘柄}.trades.json に残す。
+    keep=False なら、ファイルに残すだけで返さない（銘柄が多いとき、先にまとめて取っておく）。"""
     d = sim_dir(data_dir)
     out, need = {}, set()
     for c in codes:
         p = d / f"{day}_{c}.trades.json"
         if p.exists():
-            out[c] = json.loads(p.read_text(encoding="utf-8"))
+            if keep:
+                out[c] = json.loads(p.read_text(encoding="utf-8"))
         else:
             need.add(c)
     if not need:
@@ -146,7 +148,7 @@ def load_trades(data_dir, day: str, codes: list[str], progress=lambda m: None) -
     tmp = d / f"tick_{day}.csv.gz"
     _download(f"tick/tick_trades/dt={day}/equities_trades_{day.replace('-', '')}.csv.gz", tmp)
     got: dict[str, list] = defaultdict(list)
-    progress(f"{day} の歩み値から {', '.join(sorted(need))} を取り出しています")
+    progress(f"{day} の歩み値から {len(need)}銘柄を取り出しています")
     try:
         with gzip.open(tmp, "rt", encoding="utf-8", newline="") as f:
             for line in f:
@@ -161,9 +163,10 @@ def load_trades(data_dir, day: str, codes: list[str], progress=lambda m: None) -
     finally:
         tmp.unlink(missing_ok=True)
     for c in need:
-        rows = sorted(got.get(c, []), key=lambda x: x[0])
+        rows = sorted(got.pop(c, []), key=lambda x: x[0])
         (d / f"{day}_{c}.trades.json").write_text(json.dumps(rows, separators=(",", ":")), encoding="utf-8")
-        out[c] = rows
+        if keep:
+            out[c] = rows
     return out
 
 
