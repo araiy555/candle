@@ -52,9 +52,20 @@ class _State:
     asks: deque = field(default_factory=deque)       # (時刻, 売り気配)
 
 
+AM_HOURS = ((time(9, 5), time(11, 30)), (time(12, 30), time(12, 35)))     # 「午後は買わない」の時間帯
+
+
 def in_open_hours(now: datetime) -> bool:
     t = now.astimezone(JST).time()
     return any(a <= t < b for a, b in OPEN_HOURS)
+
+
+def in_hours(now: datetime, mode: str) -> bool:
+    """連を買ってよい時間か（all=いつでも / open=寄りのあとだけ / am=午後は買わない）。"""
+    if mode == "all":
+        return True
+    t = now.astimezone(JST).time()
+    return any(a <= t < b for a, b in (OPEN_HOURS if mode == "open" else AM_HOURS))
 
 
 class RunTracker:

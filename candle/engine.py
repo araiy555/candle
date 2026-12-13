@@ -16,7 +16,7 @@ from .bars import JST, SESSIONS, Bar, in_continuous
 from types import SimpleNamespace
 
 from . import discount, forward, fvg, mtf, opening, runbuy, sweep, vabreak
-from .flow import FlowDetector, FlowParams
+from .flow import FlowDetector, FlowParams, best_quotes
 from .market import MarketMonitor
 from .patterns import (BOS_STRATEGY, DIP_STRATEGY, EXT_STRATEGY, FLOW_STRATEGY, VA_STRATEGY, FVG_STRATEGIES, OPEN_STRATEGY, RUN_STRATEGY, STRATEGIES, STRATEGY_BY_ID, SWEEP_STRATEGY,
                        WALL_STRATEGIES, Params, contiguous_tail, decline)
@@ -1019,9 +1019,9 @@ class PaperEngine:
             return
         self.seen.add(key)
         log.info("サイン %s %s %s", STRATEGY_BY_ID[RUN_STRATEGY].name, symbol, sig.note)
-        if st.run_hours == "open" and not runbuy.in_open_hours(sig.time):
-            self._signal(self.mode, RUN_STRATEGY, symbol, sig.time, sig.price, sig.low, "寄りのあとの時間帯ではない",
-                         sig.note, self.vwap(symbol))
+        if not runbuy.in_hours(sig.time, st.run_hours):
+            why = "寄りのあとの時間帯ではない" if st.run_hours == "open" else "午後は買わない"
+            self._signal(self.mode, RUN_STRATEGY, symbol, sig.time, sig.price, sig.low, why, sig.note, self.vwap(symbol))
             return
         self.notes[key] = sig.note
         self.entry_meta[key] = dict(conditions=sig.conditions, metrics=sig.metrics)
@@ -1035,6 +1035,19 @@ class PaperEngine:
         due = [w for w in waits if ts >= w[0]]
         if due:
             self.run_wait[symbol] = [w for w in waits if ts < w[0]]
+            lim = self.settings.run_max_spread
+            if lim > 0:                                # 買うときのスプレッドが広ければ買わない
+                ask, _q, bid = best_quotes(self.last_msg.get(symbol) or {})
+                spr = (ask - bid) / ((ask + bid) / 2) * 100 if ask and bid and ask >= bid else None
+                if spr is None or spr >= lim:
+                    for _due, sig_time, low in due:
+                        key = (RUN_STRATEGY, symbol, sig_time.isoformat())
+                        note = self.notes.pop(key, "")
+                        self.entry_meta.pop(key, None)
+                        self._signal(self.mode, RUN_STRATEGY, symbol, sig_time, self.prices.get(symbol) or 0, low,
+                                     "スプレッドが広い" if spr is not None else "気配が分からない",
+                                     f"{note}　スプレッド {spr:.3f}%" if spr is not None else note, self.vwap(symbol))
+                    return
             self.pending[symbol].extend((RUN_STRATEGY, sig_time, low) for _due, sig_time, low in due)
 
     def _market_price(self, symbol: str, price: float, ts: datetime) -> bool:

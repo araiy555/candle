@@ -121,3 +121,19 @@ def test_paper_trades_only_the_chosen_strategy():
     e._enter("board_run", "7203", T0, 990, 1000, T0)
     assert [t.strategy_id for t in e.open] == ["board_run"]
     assert TradeSettings().paper_strategy == "*"                   # （テストの中だけ。ふだんの初期値は押し目）
+
+
+def test_run_am_hours_and_spread_limit():
+    e = engine(run_hours="am")                                      # 10:00台は「午後は買わない」なら買う
+    feed(push_to(e))
+    assert [t.strategy_id for t in e.open] == ["board_run"]
+    e = engine(run_hours="am")
+    feed(push_to(e), start=T0.replace(hour=13, minute=0))
+    assert e.open == [] and any(r["action"] == "午後は買わない" for r in e.store.recent_signals("paper"))
+    e = engine(run_max_spread=0.05)                                  # 買うときのスプレッドは約0.1%
+    feed(push_to(e))
+    assert e.open == [] and any(r["action"] == "スプレッドが広い" for r in e.store.recent_signals("paper"))
+    e = engine(run_max_spread=0.2)
+    feed(push_to(e))
+    assert [t.strategy_id for t in e.open] == ["board_run"]
+    TradeSettings(paper_strategy="board_run", run_hours="am", run_max_spread=0.1, run_hold_min=10).validate()
