@@ -20,6 +20,7 @@ import statistics
 from collections import defaultdict
 
 from .boardsim import CLOSE, LUNCH, OPEN, days as board_days, groups, load_board, load_futures, load_trades, tape
+from . import passive
 from .trade import tick_size
 
 W = 30                         # 約定を見る長さ（秒）
@@ -662,6 +663,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     top = max(1, min(5000, int(p.get("top", 10) or 10)))
     events, used, fut_day = [], set(), {}
     sm = Summary(sel)
+    book = passive.Book(sel)
     show = set(sel[-2:])                      # 一覧に出すのは新しい2日分だけ（銘柄が多いとメモリが足りなくなるため）
     for n, day in enumerate(sel, 1):
         codes = want or [c for c in top_symbols(data_dir, day, top) if len(c) == 4][:top]
@@ -684,7 +686,9 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 if not boards.get(c) or not trades.get(c):
                     continue
                 used.add(c)
-                for e in detect(boards[c], trades[c], fut):
+                found = detect(boards[c], trades[c], fut)
+                book.add(day, passive.simulate(boards[c], trades[c], found))
+                for e in found:
                     e.update(day=day, symbol=c)
                     sm.add(e)
                     e.pop("path", None)
@@ -704,6 +708,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     s["day_rules"] = day_rules(events, sel, cap, per)
     s["polish"] = polish(events, sel, cap, per)
     s["causes"] = causes(events, sel, fut_day)
+    s["passive"] = dict(rows=book.out(), half=[sel[0], sel[max(0, len(sel) // 2 - 1)]],
+                        second_half=[sel[len(sel) // 2], sel[-1]] if len(sel) > 1 else None)
     ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]
     for e in ex:
         e.pop("path", None)

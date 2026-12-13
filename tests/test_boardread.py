@@ -196,3 +196,32 @@ def test_run_reads_by_group_and_counts_everything(monkeypatch, tmp_path):
     assert sw["n"] == 12 and sw["path"][0] is not None
     assert {e["day"] for e in r["events"] if e["kind"] != "sweep"} == set(days[-2:])   # 連以外は新しい2日分だけ持つ
     assert r["causes"]["days"][0]["fut"] == 1.0 and r["polish"]["base"]["n"] >= 0
+
+
+def test_passive_buy_fills_only_after_queue_and_sells_at_ask():
+    from candle import passive
+    # 買い気配1000（1段目 500株）・売り気配1001。最初の60秒で 1000 に 2,000株の売りが約定 → 前の500株＋自分の株を超える
+    board = [[s, 1001.0, 1000.0, 300.0, 500.0, 0, 0, 0, 0] for s in range(OPEN - 5, OPEN + 1200)]
+    k0 = OPEN + 300
+    trades = [[k0 + 10.5, 1000.0, 600.0], [k0 + 20.5, 1000.0, 1500.0]]       # 合計2,100株（500+1,000株=1,500 を超えた）
+    trades += [[k0 + 40.5, 1001.0, 2000.0]]                                   # 1001 で 2,000株 → 売り（300+1,000株）も約定
+    sim = passive.simulate(board, trades, [])
+    r = sim["always"][0]
+    assert r["filled"] and r["how"] == "take" and abs(r["pct"] - 0.1) < 1e-9 and r["yen"] == 1000
+    assert all(not x["filled"] for x in sim["always"][1:])                   # その後は約定なし
+    b = passive.Book(["2026-06-16"])
+    b.add("2026-06-16", sim)
+    row = b.out()[0]
+    assert row["first"]["n"] == 1 and row["first"]["placed"] == len(sim["always"]) and row["first"]["yen"] == 1000
+
+
+def test_passive_stop_and_no_fill_when_queue_not_reached():
+    from candle import passive
+    k0 = OPEN + 300
+    board = [[s, 1001.0, 1000.0, 300.0, 500.0, 0, 0, 0, 0] for s in range(OPEN - 5, k0 + 30)]
+    board += [[s, 996.0, 995.0, 300.0, 500.0, 0, 0, 0, 0] for s in range(k0 + 30, OPEN + 1200)]
+    trades = [[k0 + 5.5, 1000.0, 400.0], [k0 + 25.5, 999.0, 100.0]]          # 999 で約定 → 1000 の買いは約定
+    r = passive.simulate(board, trades, [])["always"][0]
+    assert r["filled"] and r["how"] == "stop" and r["pct"] < -0.3
+    r2 = passive.simulate(board, [[k0 + 5.5, 1000.0, 400.0]], [])["always"][0]
+    assert not r2["filled"]                                                  # 前に500株並んでいるので約定しない
