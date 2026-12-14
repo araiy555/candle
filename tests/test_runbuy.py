@@ -157,11 +157,11 @@ def test_run_paper_follows_the_lab_rules_not_market_halt_or_caps():
     assert e._run_qty("9432", 150.0)[0] == 600       # 残り約9.6万円で買えるだけ
 
 
-def test_run_paper_has_no_stop_like_the_lab():
+def test_run_paper_stops_at_two_percent():
     e = engine()
     feed(push_to(e))
     (t,) = e.open
-    e.on_price("7203", t.entry_price * 0.9, t.entry_time + timedelta(minutes=1))   # 10%下がっても売らない
+    e.on_price("7203", t.entry_price * 0.985, t.entry_time + timedelta(minutes=1))   # -1.5%では売らない
     assert e.open
-    e.on_clock(t.entry_time + timedelta(minutes=e.settings.run_hold_min, seconds=1))
+    e.on_price("7203", t.entry_price * 0.979, t.entry_time + timedelta(minutes=2))   # -2%を割ったら売る
     assert not e.open

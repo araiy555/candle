@@ -28,7 +28,7 @@ from .store import Store
 from .trade import Trade, summarize
 
 log = logging.getLogger(__name__)
-RUN_STOP = 0.02      # 連の安全のための損切り（買値の2%下）
+RUN_STOP = 0.02      # 連の損切り（買値の2%下）。検証の「10分たったら売る＋-2%で損切り」と同じ
 # 画面に表示する銘柄情報（すべて配信で受信した値。判定には使わない）
 QUOTE_FIELDS = ("CurrentPrice", "PreviousClose", "ChangePreviousClose", "ChangePreviousClosePer",
                 "VWAP", "OpeningPrice", "HighPrice", "LowPrice", "TradingVolume", "TradingValue")
@@ -1070,7 +1070,7 @@ class PaperEngine:
             self.day = ts.date()
             self.risk.new_day()
         for t in [t for t in self.open if t.symbol == symbol]:
-            if price < t.stop and not (t.strategy_id == RUN_STRATEGY and t.mode == "paper"):   # 連のテストは検証と同じく損切りなし
+            if price < t.stop:
                 reason = "初期損切り" if t.stop == t.initial_stop else "トレーリング"
                 self._close(t, ts, price, reason)
             elif t.take_profit is not None and price >= t.take_profit and self._runs_on(t):
