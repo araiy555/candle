@@ -155,3 +155,13 @@ def test_run_paper_follows_the_lab_rules_not_market_halt_or_caps():
     assert e._run_qty("7203", 50.0) == (0, "同じ銘柄を保有中")
     assert e._run_qty("6861", 20_000.0) == (0, "100株でも高い")
     assert e._run_qty("9432", 150.0)[0] == 600       # 残り約9.6万円で買えるだけ
+
+
+def test_run_paper_has_no_stop_like_the_lab():
+    e = engine()
+    feed(push_to(e))
+    (t,) = e.open
+    e.on_price("7203", t.entry_price * 0.9, t.entry_time + timedelta(minutes=1))   # 10%下がっても売らない
+    assert e.open
+    e.on_clock(t.entry_time + timedelta(minutes=e.settings.run_hold_min, seconds=1))
+    assert not e.open

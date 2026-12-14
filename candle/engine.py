@@ -1070,7 +1070,7 @@ class PaperEngine:
             self.day = ts.date()
             self.risk.new_day()
         for t in [t for t in self.open if t.symbol == symbol]:
-            if price < t.stop:
+            if price < t.stop and not (t.strategy_id == RUN_STRATEGY and t.mode == "paper"):   # 連のテストは検証と同じく損切りなし
                 reason = "初期損切り" if t.stop == t.initial_stop else "トレーリング"
                 self._close(t, ts, price, reason)
             elif t.take_profit is not None and price >= t.take_profit and self._runs_on(t):
