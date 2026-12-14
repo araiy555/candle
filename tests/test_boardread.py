@@ -262,3 +262,13 @@ def test_profit_keeping_exits():
     assert a["lock02"][0] == 0.05                                # +0.25% → +0.1%以下に減ったところ
     assert a["be01"][0] == -0.1                                  # 買値以下に戻ったところ
     assert a["hold10"][0] == -0.1                                # 10分持つと負け
+
+
+def test_wide_stops_sell_only_on_big_drops():
+    t0 = 10 * 3600
+    path = [1000.0] * 6 + [996.0] * 5 + [989.0] * 5 + [985.0] * 700          # -0.4% → -1.1% → -1.5%
+    rows = [_row(t0 + i, b, b + 0.5) for i, b in enumerate(path)]
+    rows[5]["ask"] = 1000.0
+    a = boardread._alt_exits(rows, 0, 5)
+    assert a["stop05"][0] == -1.1 and a["stop10"][0] == -1.1      # -0.4%ではかからず、次の -1.1% で売る
+    assert a["stop20"][0] == -1.5 and a["stop20"][1] == a["hold10"][1]   # -2%に届かないので10分で売る

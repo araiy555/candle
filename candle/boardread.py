@@ -239,7 +239,12 @@ ALT_EXITS = (
     ("利益が+0.2%になったらすぐ売る（届かなければ10分）", "tp02"),
     ("一度+0.1%の利益が出たら、買値まで戻ったところで売る（最大10分）", "be01"),
     ("一度+0.2%の利益が出たら、利益が+0.1%まで減ったところで売る（最大10分）", "lock02"),
+    # 10分たったら売る＋広い損切り（細かい上下ではかからず、急に下げたときだけ売る）
+    ("10分たったら売る＋-0.5%で損切り", "stop05"),
+    ("10分たったら売る＋-1%で損切り", "stop10"),
+    ("10分たったら売る＋-2%で損切り", "stop20"),
 )
+STOPS = {"stop05": -0.5, "stop10": -1.0, "stop20": -2.0}
 
 
 def _alt_exits(rows: list, k: int, delay: int) -> dict:
@@ -278,6 +283,8 @@ def _alt_exits(rows: list, k: int, delay: int) -> dict:
             if key == "be01" and best >= 0.1 and g <= 0:
                 break
             if key == "lock02" and best >= 0.2 and g <= 0.1:
+                break
+            if key in STOPS and g <= STOPS[key]:
                 break
         out[key] = res
     return out
