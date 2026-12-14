@@ -167,8 +167,12 @@ def test_polish_has_the_current_setting_row_with_days_and_bands():
             wide = _ev(d, 10 * 3600 + 600 + j * 200, f"{3000 + j}", -0.5, 0.5, alt=0.3)   # スプレッド広い → 対象外
             am["feat"]["spr"], pm["feat"]["spr"], wide["feat"]["spr"] = 0.05, 0.05, 0.2
             ev += [am, pm, wide]
-    s = boardread.polish(ev, days, 1_000_000)["setting"]
-    assert s["n"] == 20 and s["total"] > 0 and s["first"] > 0 and s["second"] > 0
+    p = boardread.polish(ev, days, 1_000_000)
+    s = p["setting"]
+    assert s["n"] == 20 and s["total"] < 0                       # 今の設定（5分で売る）は -0.5%
+    ex = {x["name"]: x for x in p["setting_exits"]}
+    assert ex["10分たったら売る"]["n"] == 20 and ex["10分たったら売る"]["total"] > 0
+    assert len(p["setting_exits"]) == 1 + len(boardread.ALT_EXITS)
     assert set(s["days"]) == set(days)
     band = {b["name"]: b for b in s["bands"]}
     assert band["9:05〜10:00"]["n"] == 20 and sum(b["n"] for b in s["bands"]) == 20
@@ -242,3 +246,19 @@ def test_passive_stop_and_no_fill_when_queue_not_reached():
     assert r["filled"] and r["how"] == "stop" and r["pct"] < -0.3
     r2 = passive.simulate(board, [[k0 + 5.5, 1000.0, 400.0]], [])["always"][0]
     assert not r2["filled"]                                                  # 前に500株並んでいるので約定しない
+
+
+def _row(t, bid, ask):
+    return dict(t=t, bid=bid, ask=ask, buy=0.0, sell=0.0, aq1=100, bq1=100)
+
+
+def test_profit_keeping_exits():
+    t0 = 10 * 3600
+    path = [1000.0] * 5 + [1001.5] * 3 + [1002.5] * 3 + [1000.5] * 3 + [999.0] * 600   # 上がってから下がる
+    rows = [_row(t0 + i, b, b + 0.5) for i, b in enumerate(path)]
+    rows[5]["ask"] = 1000.0                                      # 1000円で買う
+    a = boardread._alt_exits(rows, 0, 5)
+    assert a["tp01"][0] == 0.15 and a["tp02"][0] == 0.25         # すぐ利確
+    assert a["lock02"][0] == 0.05                                # +0.25% → +0.1%以下に減ったところ
+    assert a["be01"][0] == -0.1                                  # 買値以下に戻ったところ
+    assert a["hold10"][0] == -0.1                                # 10分持つと負け

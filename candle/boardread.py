@@ -234,6 +234,11 @@ ALT_EXITS = (
     ("買いの勢いが止まったら売る（直近30秒で売りの約定が多くなった）", "flow"),
     ("1段目の板が売りに傾いたら売る（買い板が3割未満）", "board"),
     ("高値から0.3%下がったら売る", "trail"),
+    # 利益を逃さない売り方（損切りはなし。届かなければ10分で売る。利益は買い気配で売ったときの値）
+    ("利益が+0.1%になったらすぐ売る（届かなければ10分）", "tp01"),
+    ("利益が+0.2%になったらすぐ売る（届かなければ10分）", "tp02"),
+    ("一度+0.1%の利益が出たら、買値まで戻ったところで売る（最大10分）", "be01"),
+    ("一度+0.2%の利益が出たら、利益が+0.1%まで減ったところで売る（最大10分）", "lock02"),
 )
 
 
@@ -244,7 +249,7 @@ def _alt_exits(rows: list, k: int, delay: int) -> dict:
     px = rows[e]["ask"]
     out = {}
     for _name, key in ALT_EXITS:
-        res, hi, b30, s30 = None, px, 0.0, 0.0
+        res, hi, b30, s30, best = None, px, 0.0, 0.0, -1e9
         for i in range(e + 1, min(len(rows), e + 601)):
             r = rows[i]
             if r["t"] >= AUCTION:
@@ -265,6 +270,14 @@ def _alt_exits(rows: list, k: int, delay: int) -> dict:
             if key == "board" and held >= 10 and (_imb(r) or 1) < 0.3:
                 break
             if key == "trail" and m and m <= hi * (1 - 0.003):
+                break
+            g = res[0]                                   # 今売ったら（買い気配で）何%か
+            best = max(best, g)
+            if key == "tp01" and g >= 0.1 or key == "tp02" and g >= 0.2:
+                break
+            if key == "be01" and best >= 0.1 and g <= 0:
+                break
+            if key == "lock02" and best >= 0.2 and g <= 0.1:
                 break
         out[key] = res
     return out
@@ -563,14 +576,12 @@ def polish(events: list[dict], days: list[str], capital: float = YEN, per: float
         combo = one("組み合わせ", name, evs, be[1] if be else None)
         combo["d_first"], combo["d_second"] = combo["first"] - base["first"], combo["second"] - base["second"]
         combo["verdict"] = ("後半でも良かった（採用候補）" if combo["d_second"] > 0 else "後半では悪くなった（採用しない）")
-    # 今のテスト売買の設定とまったく同じ条件（午後は買わない＋スプレッド0.1%未満＋10分たったら売る）
+    # 今のテスト売買の条件（午後は買わない＋スプレッド0.1%未満）で、売り方だけを変えて比べる
     am_spr = next(fn for _g, n, fn in POLISH_FILTERS if n == SETTING_FILTER)
-    setting = one("今の設定", "今のテスト売買の設定（午後は買わない＋スプレッド0.1%未満＋10分たったら売る）",
-                  [e for e in sweeps if am_spr(e)], "hold10")
-    setting["d_first"], setting["d_second"] = setting["first"] - base["first"], setting["second"] - base["second"]
-    setting["verdict"] = ("前半も後半もプラス" if setting["first"] > 0 and setting["second"] > 0 else
-                          "後半はマイナス" if setting["second"] < 0 else "前半はマイナス")
-    return dict(base=base, rows=rows, combo=combo, setting=setting, half=[days[0], days[max(0, len(days) // 2 - 1)]],
+    mine = [e for e in sweeps if am_spr(e)]
+    setting = one("今の設定", "5分たったら売る（今の設定）", mine)
+    setting_exits = [setting] + [one("今の設定", n, mine, key) for n, key in ALT_EXITS]
+    return dict(base=base, rows=rows, combo=combo, setting=setting, setting_exits=setting_exits, half=[days[0], days[max(0, len(days) // 2 - 1)]],
                 second_half=[days[len(days) // 2], days[-1]] if len(days) > 1 else None)
 
 
