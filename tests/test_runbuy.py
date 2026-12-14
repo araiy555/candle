@@ -72,7 +72,7 @@ def test_paper_buys_after_wait_and_sells_after_hold():
     e._due_runs = lambda sym, ts: (waits.append((ts, list(e.run_wait.get(sym, [])))), orig(sym, ts))
     feed(push_to(e))
     (t,) = e.open
-    assert t.strategy_id == "board_run" and t.qty == 400 and t.take_profit is None
+    assert t.strategy_id == "board_run" and t.qty == 900 and t.take_profit is None   # 元手100万円で買えるだけ（検証と同じ）
     assert (t.entry_time - t.signal_time).total_seconds() >= 5           # 5秒待ってから買った
     assert any(w for _ts, w in waits)                                    # その間は待っていた
     assert abs(t.stop - t.entry_price * 0.98) < 1e-6 and t.trail_mode == "none"
@@ -142,3 +142,16 @@ def test_run_am_hours_and_spread_limit():
 def test_settings_from_form_accepts_decimal_spread():
     s = TradeSettings.from_dict({"run_max_spread": "0.1", "run_hours": "am", "run_hold_min": "10"})
     assert s.run_max_spread == 0.1 and s.run_hold_min == 10
+
+
+def test_run_paper_follows_the_lab_rules_not_market_halt_or_caps():
+    e = engine(daily_max_loss=1)
+    e.market_state = lambda ts: dict(halt=True, level="halt", label="新規買い停止")   # 地合いの停止は連には効かない
+    e.risk.realized_today = -10_000                                                   # 1日の最大損失も使わない
+    feed(push_to(e))
+    (t,) = e.open
+    assert t.qty == 900
+    assert e._run_qty("6758", 1000.0) == (0, "お金が空いていない")    # 元手100万円を連だけで使い回す（残り約9万円）
+    assert e._run_qty("7203", 50.0) == (0, "同じ銘柄を保有中")
+    assert e._run_qty("6861", 20_000.0) == (0, "100株でも高い")
+    assert e._run_qty("9432", 150.0)[0] == 600       # 残り約9.6万円で買えるだけ

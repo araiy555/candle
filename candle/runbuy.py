@@ -52,6 +52,7 @@ class _State:
     asks: deque = field(default_factory=deque)       # (時刻, 売り気配)
 
 
+CAPITAL = 1_000_000     # 連のテスト売買の元手（検証と同じ。連の売買だけで使い回す）
 AM_HOURS = ((time(9, 5), time(11, 30)), (time(12, 30), time(12, 35)))     # 「午後は買わない」の時間帯
 
 

@@ -1256,6 +1256,8 @@ class PaperEngine:
             return 0, "時間外"
         if ts.astimezone(JST).time() >= self.entry_until:
             return 0, "15時以降は買わない"
+        if strategy_id == RUN_STRATEGY and self.mode == "paper":
+            return self._run_qty(symbol, entry)   # 連のテスト売買は、検証と同じ決まりで買う
         self.apply_sizing()
         if self.market_state(ts)["halt"]:
             return 0, "地合い悪化で新規停止中"
@@ -1265,6 +1267,26 @@ class PaperEngine:
             return 0, "VWAPより下"     # 下げている途中の一時的な止まりであることが多い（VWAPが分からなければ見送らない）
         unreal = sum(t.pnl(self.prices.get(t.symbol, t.entry_price)) for t in self.open)
         return self.risk.check_entry(strategy_id, symbol, entry, stop, self.open, unreal)
+
+    def _run_qty(self, symbol: str, entry: float) -> tuple[int, str]:
+        """連のテスト売買の数量。検証（板読みの「連を磨く」）と同じ決まり：
+        元手 runbuy.CAPITAL を連の売買だけで使い回し、1回もそこまで。100株単位で買えるだけ買う。
+        地合いの新規買い停止・1日の最大損失・資金の設定は使わない（検証にはないため）。同じ銘柄は売るまで買わない。"""
+        if self.risk.halted:
+            return 0, "緊急停止中"
+        if not self.risk.feed_ok:
+            return 0, "API切断中"
+        runs = [t for t in self.open if t.strategy_id == RUN_STRATEGY]
+        if any(t.symbol == symbol for t in runs):
+            return 0, "同じ銘柄を保有中"
+        lot = entry * 100
+        if lot > runbuy.CAPITAL:
+            return 0, "100株でも高い"
+        free = runbuy.CAPITAL - sum(t.entry_price * t.qty for t in runs)
+        n = int(free // lot)
+        if n < 1:
+            return 0, "お金が空いていない"
+        return n * 100, "entry"
 
     def _close(self, t: Trade, ts: datetime, price: float, reason: str) -> None:
         t.close(ts, price * (1 - self.slippage), reason)
