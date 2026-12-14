@@ -511,6 +511,7 @@ POLISH_FILTERS = (
     ("先物", "先物が1分で下がっていないときだけ", lambda e: _f(e, "fut1") is None or _f(e, "fut1") >= 0),
     ("先物", "先物が1分で上がっているときだけ", lambda e: (_f(e, "fut1") or 0) > 0),
 )
+SETTING_FILTER = "午後（12:35〜15:20）は買わない＋スプレッド0.1%未満"
 MIN_FIRST = 20          # 前半でこれより回数が少ない条件は、組み合わせに選ばない（たまたまを避ける）
 
 
@@ -539,7 +540,7 @@ def polish(events: list[dict], days: list[str], capital: float = YEN, per: float
         return dict(group=group, name=name, n=x["n"], wins=x["wins"], total=x["total"], first=x["first"],
                     second=x["second"], n_first=x["n_first"], n_second=x["n_second"], wins_first=x["wins_first"],
                     wins_second=x["wins_second"], plus_days=x["plus_days"], minus_days=x["minus_days"],
-                    drawdown=x["drawdown"])
+                    drawdown=x["drawdown"], days=x["days"], bands=x["bands"])
 
     base = one("今のまま", "今のまま（5秒待って買い、5分たったら売る）", sweeps)
     rows = [one(g, n, [e for e in sweeps if fn(e)]) for g, n, fn in POLISH_FILTERS]
@@ -562,7 +563,14 @@ def polish(events: list[dict], days: list[str], capital: float = YEN, per: float
         combo = one("組み合わせ", name, evs, be[1] if be else None)
         combo["d_first"], combo["d_second"] = combo["first"] - base["first"], combo["second"] - base["second"]
         combo["verdict"] = ("後半でも良かった（採用候補）" if combo["d_second"] > 0 else "後半では悪くなった（採用しない）")
-    return dict(base=base, rows=rows, combo=combo, half=[days[0], days[max(0, len(days) // 2 - 1)]],
+    # 今のテスト売買の設定とまったく同じ条件（午後は買わない＋スプレッド0.1%未満＋10分たったら売る）
+    am_spr = next(fn for _g, n, fn in POLISH_FILTERS if n == SETTING_FILTER)
+    setting = one("今の設定", "今のテスト売買の設定（午後は買わない＋スプレッド0.1%未満＋10分たったら売る）",
+                  [e for e in sweeps if am_spr(e)], "hold10")
+    setting["d_first"], setting["d_second"] = setting["first"] - base["first"], setting["second"] - base["second"]
+    setting["verdict"] = ("前半も後半もプラス" if setting["first"] > 0 and setting["second"] > 0 else
+                          "後半はマイナス" if setting["second"] < 0 else "前半はマイナス")
+    return dict(base=base, rows=rows, combo=combo, setting=setting, half=[days[0], days[max(0, len(days) // 2 - 1)]],
                 second_half=[days[len(days) // 2], days[-1]] if len(days) > 1 else None)
 
 

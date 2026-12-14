@@ -157,6 +157,23 @@ def test_polish_alt_exit_replaces_the_sell():
     assert alt["total"] > 0 and alt["n"] == p["base"]["n"]
 
 
+def test_polish_has_the_current_setting_row_with_days_and_bands():
+    days = ["2026-06-01", "2026-06-02"]
+    ev = []
+    for d in days:
+        for j in range(10):
+            am = _ev(d, 9 * 3600 + 600 + j * 200, f"{1000 + j}", -0.5, 0.5, alt=0.3)      # 午前・狭い → 対象（10分で +0.3%）
+            pm = _ev(d, 13 * 3600 + j * 200, f"{2000 + j}", -0.5, 0.5, alt=0.3)           # 午後 → 対象外
+            wide = _ev(d, 10 * 3600 + 600 + j * 200, f"{3000 + j}", -0.5, 0.5, alt=0.3)   # スプレッド広い → 対象外
+            am["feat"]["spr"], pm["feat"]["spr"], wide["feat"]["spr"] = 0.05, 0.05, 0.2
+            ev += [am, pm, wide]
+    s = boardread.polish(ev, days, 1_000_000)["setting"]
+    assert s["n"] == 20 and s["total"] > 0 and s["first"] > 0 and s["second"] > 0
+    assert set(s["days"]) == set(days)
+    band = {b["name"]: b for b in s["bands"]}
+    assert band["9:05〜10:00"]["n"] == 20 and sum(b["n"] for b in s["bands"]) == 20
+
+
 def test_causes_splits_halves_and_factors():
     days = ["2026-06-01", "2026-06-02"]
     ev = [_ev(d, 9 * 3600 + 600 + j * 200, f"{1000 + j}", 0.4 if d == days[0] else -0.4, 0.5) for d in days for j in range(10)]
