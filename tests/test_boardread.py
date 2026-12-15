@@ -169,10 +169,14 @@ def test_polish_has_the_current_setting_row_with_days_and_bands():
             ev += [am, pm, wide]
     p = boardread.polish(ev, days, 1_000_000)
     s = p["setting"]
-    assert s["n"] == 20 and s["total"] < 0                       # 今の設定（5分で売る）は -0.5%
+    assert s["n"] == 20 and s["total"] > 0 and s["loss"] == 0      # 今の設定（10分＋-2%損切り）は +0.3%
     ex = {x["name"]: x for x in p["setting_exits"]}
-    assert ex["10分たったら売る"]["n"] == 20 and ex["10分たったら売る"]["total"] > 0
+    assert ex["5分たったら売る"]["n"] == 20 and ex["5分たったら売る"]["total"] < 0 and ex["5分たったら売る"]["gain"] == 0
     assert len(p["setting_exits"]) == 1 + len(boardread.ALT_EXITS)
+    f = {x["name"]: x for x in p["setting_filters"]}
+    assert "午後（12:35〜15:20）は買わない" not in f and len(f) == len(boardread.POLISH_FILTERS) - 3
+    thick = f["買うとき、1段目の買い板が厚い（6割以上）"]             # 買い板は0.5なので全部外れる
+    assert thick["n"] == 0 and thick["d_gain"] == -s["gain"]
     assert set(s["days"]) == set(days)
     band = {b["name"]: b for b in s["bands"]}
     assert band["9:05〜10:00"]["n"] == 20 and sum(b["n"] for b in s["bands"]) == 20

@@ -352,7 +352,8 @@ def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per:
         tot = sum(t["yen"] for t in trades)
         out.append(dict(
             name=name, n=n, wins=sum(1 for t in trades if t["pct"] > 0), skip_cash=skip_cash, skip_price=skip_price,
-            total=round(tot), ret=round(tot / capital * 100, 2), avg=round(tot / n) if n else None,
+            total=round(tot), ret=round(tot / capital * 100, 2),
+            gain=round(sum(t["yen"] for t in trades if t["yen"] > 0)), loss=round(sum(t["yen"] for t in trades if t["yen"] < 0)), avg=round(tot / n) if n else None,
             avg_cost=round(sum(t["cost"] for t in trades) / n) if n else None, max_used=round(max_used),
             best=round(max((t["yen"] for t in trades), default=0)), worst=round(min((t["yen"] for t in trades), default=0)),
             first=round(sum(t["yen"] for t in trades if t["day"] in half)),
@@ -532,6 +533,7 @@ POLISH_FILTERS = (
     ("先物", "先物が1分で上がっているときだけ", lambda e: (_f(e, "fut1") or 0) > 0),
 )
 SETTING_FILTER = "午後（12:35〜15:20）は買わない＋スプレッド0.1%未満"
+SETTING_EXIT = "stop20"        # 今のテスト売買の売り方：10分たったら売る＋-2%で損切り
 MIN_FIRST = 20          # 前半でこれより回数が少ない条件は、組み合わせに選ばない（たまたまを避ける）
 
 
@@ -560,7 +562,7 @@ def polish(events: list[dict], days: list[str], capital: float = YEN, per: float
         return dict(group=group, name=name, n=x["n"], wins=x["wins"], total=x["total"], first=x["first"],
                     second=x["second"], n_first=x["n_first"], n_second=x["n_second"], wins_first=x["wins_first"],
                     wins_second=x["wins_second"], plus_days=x["plus_days"], minus_days=x["minus_days"],
-                    drawdown=x["drawdown"], days=x["days"], bands=x["bands"])
+                    drawdown=x["drawdown"], days=x["days"], bands=x["bands"], gain=x["gain"], loss=x["loss"])
 
     base = one("今のまま", "今のまま（5秒待って買い、5分たったら売る）", sweeps)
     rows = [one(g, n, [e for e in sweeps if fn(e)]) for g, n, fn in POLISH_FILTERS]
@@ -586,9 +588,20 @@ def polish(events: list[dict], days: list[str], capital: float = YEN, per: float
     # 今のテスト売買の条件（午後は買わない＋スプレッド0.1%未満）で、売り方だけを変えて比べる
     am_spr = next(fn for _g, n, fn in POLISH_FILTERS if n == SETTING_FILTER)
     mine = [e for e in sweeps if am_spr(e)]
-    setting = one("今の設定", "5分たったら売る（今の設定）", mine)
-    setting_exits = [setting] + [one("今の設定", n, mine, key) for n, key in ALT_EXITS]
-    return dict(base=base, rows=rows, combo=combo, setting=setting, setting_exits=setting_exits, half=[days[0], days[max(0, len(days) // 2 - 1)]],
+    setting = one("今の設定", "10分たったら売る＋-2%で損切り（今の設定）", mine, SETTING_EXIT)
+    setting_exits = [setting, one("今の設定", "5分たったら売る", mine)] + \
+        [one("今の設定", n, mine, key) for n, key in ALT_EXITS if key != SETTING_EXIT]
+    # 今の設定（条件・売り方）のまま、買う条件をもう1つ足すと（利益を残して損だけ減らせるか）
+    skip = {SETTING_FILTER, "午後（12:35〜15:20）は買わない", "買うときのスプレッドが0.1%未満"}
+    setting_filters = []
+    for g, n, fn in POLISH_FILTERS:
+        if n in skip:
+            continue
+        r = one(g, n, [e for e in mine if fn(e)], SETTING_EXIT)
+        r["d_first"], r["d_second"] = r["first"] - setting["first"], r["second"] - setting["second"]
+        r["d_gain"], r["d_loss"] = r["gain"] - setting["gain"], r["loss"] - setting["loss"]
+        setting_filters.append(r)
+    return dict(base=base, rows=rows, combo=combo, setting=setting, setting_exits=setting_exits, setting_filters=setting_filters, half=[days[0], days[max(0, len(days) // 2 - 1)]],
                 second_half=[days[len(days) // 2], days[-1]] if len(days) > 1 else None)
 
 
