@@ -191,6 +191,13 @@ def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
                     fe = fut_at(rows[min(k + POLISH_DELAY, n - 1)]["t"]) if fut else None
                     ev["feat"]["futday"] = (fe / fut_open - 1) * 100 if fe and fut_open else None
                     ev["alt"] = _alt_exits(rows, k, POLISH_DELAY)
+                    ev["waits"] = {}                         # 待つ秒数を変えたとき（今の売り方だけ）
+                    for d in WAITS:
+                        x = k + d
+                        if x < n and rows[x]["ask"] > 0 and _mid(rows[x]):
+                            ev["waits"][d] = dict(entry=rows[x]["ask"],
+                                                  spr=(rows[x]["ask"] - rows[x]["bid"]) / _mid(rows[x]) * 100,
+                                                  exit=_alt_exits(rows, k, d, (SETTING_EXIT,)).get(SETTING_EXIT))
                 events.append(ev)
     return events
 
@@ -219,6 +226,7 @@ def _exits(rows: list, k: int, delay: int = 1) -> list:
 
 
 POLISH_DELAY = 5                # 連を磨くときの、買うまでの秒数（テスト売買と同じ）
+WAITS = (1, 10, 30)             # 待つ秒数を変えて比べる（今の5秒のほかに）
 
 
 def _imb(r) -> float | None:
@@ -231,8 +239,10 @@ def _feat(rows: list, k: int, buy: float, tot: float, fut_at, vwap: float | None
     mid5・fut5 は買ったあとの5分の動き（負けた原因を調べるためだけに使う。条件には使わない）。"""
     e = min(k + POLISH_DELAY, len(rows) - 1)
     f = {"imb": _imb(rows[k]), "imb_e": _imb(rows[e]), "share": buy / tot if tot else None, "fut1": None,
-         "spr": None, "pre5": None, "mid5": None, "fut5": None, "vw": None}
+         "spr": None, "pre5": None, "mid5": None, "fut5": None, "vw": None, "wait": None}
     me = _mid(rows[e])
+    if me and _mid(rows[k]):
+        f["wait"] = (me / _mid(rows[k]) - 1) * 100          # 待っている間（連が出てから買うまで）の値動き
     if me:
         f["spr"] = (rows[e]["ask"] - rows[e]["bid"]) / me * 100
         if vwap:
@@ -273,13 +283,15 @@ STOPS = {"stop05": -0.5, "stop10": -1.0, "stop20": -2.0, "h15s20": -2.0, "h20s20
 HOLDS = {"h15s20": 900, "h20s20": 1200}       # 持つ秒数（書いていないものは10分）
 
 
-def _alt_exits(rows: list, k: int, delay: int) -> dict:
+def _alt_exits(rows: list, k: int, delay: int, keys: tuple | None = None) -> dict:
     e = k + delay
     if e >= len(rows) or rows[e]["ask"] <= 0 or rows[e]["t"] > END:
         return {}
     px = rows[e]["ask"]
     out = {}
     for _name, key in ALT_EXITS:
+        if keys and key not in keys:
+            continue
         res, hi, b30, s30, best = None, px, 0.0, 0.0, -1e9
         for i in range(e + 1, min(len(rows), e + HOLDS.get(key, 600) + 1)):
             r = rows[i]
@@ -586,13 +598,22 @@ def _with_exit(events: list[dict], key: str | None) -> list[dict]:
     return out
 
 
+def _with_wait(e: dict, d: int) -> dict:
+    """待つ秒数を d 秒にした連（売り方は今の設定）。"""
+    w = e["waits"][d]
+    fl = dict(e.get("fills") or {})
+    fl[d] = dict(entry=w["entry"], exits=[w["exit"]] * len(EXITS))
+    return dict(e, fills=fl)
+
+
 def polish(events: list[dict], days: list[str], capital: float = YEN, per: float | None = None) -> dict:
     """連を磨く：条件・売り方を変えて、前半の日と後半の日の損益を「今のまま」と比べる（5秒待ち）。
     組み合わせは、前半の日だけで一番良かった条件と売り方を選び、後半の日で確かめる。"""
     sweeps = [e for e in events if e["kind"] == "sweep"]
 
-    def one(group, name, evs, key=None, no_retry=False):
-        x = sweep_trades(_with_exit(evs, key), days, capital, per, delay=POLISH_DELAY, no_retry=no_retry)["exits"][1]
+    def one(group, name, evs, key=None, no_retry=False, day_gain=None, delay=POLISH_DELAY):
+        x = sweep_trades(_with_exit(evs, key) if delay == POLISH_DELAY else evs, days, capital, per,
+                         delay=delay, no_retry=no_retry, day_gain=day_gain)["exits"][1]
         return dict(group=group, name=name, n=x["n"], wins=x["wins"], total=x["total"], first=x["first"],
                     second=x["second"], n_first=x["n_first"], n_second=x["n_second"], wins_first=x["wins_first"],
                     wins_second=x["wins_second"], plus_days=x["plus_days"], minus_days=x["minus_days"],
@@ -628,10 +649,19 @@ def polish(events: list[dict], days: list[str], capital: float = YEN, per: float
     # 今の設定（条件・売り方）のまま、買う条件をもう1つ足すと（利益を残して損だけ減らせるか）
     skip = {SETTING_FILTER, "午後（12:35〜15:20）は買わない", "買うときのスプレッドが0.1%未満"}
     setting_filters = []
-    extra = [(g, n, [e for e in mine if fn(e)], False) for g, n, fn in POLISH_FILTERS if n not in skip]
-    extra.append(("銘柄", "その日に負けた銘柄は、もう買わない（押し目と同じ決まり）", mine, True))
-    for g, n, evs, nr in extra:
-        r = one(g, n, evs, SETTING_EXIT, nr)
+    extra = [(g, n, [e for e in mine if fn(e)], {}) for g, n, fn in POLISH_FILTERS if n not in skip]
+    extra.append(("銘柄", "その日に負けた銘柄は、もう買わない（押し目と同じ決まり）", mine, dict(no_retry=True)))
+    extra.append(("待つ間", "5秒待つ間に値段が下がったら買わない", [e for e in mine if (_f(e, "wait") or 0) >= 0], {}))
+    extra.append(("上がりすぎ", "買う前の5分で1.5%以上上がった連は買わない",
+                  [e for e in mine if _f(e, "pre5") is None or _f(e, "pre5") < 1.5], {}))
+    for g in (10000, 20000):
+        extra.append(("1日の利益", f"その日の利益が+{g // 10000}万円になったら、その日はもう買わない", mine, dict(day_gain=g)))
+    for d in WAITS:          # 待つ秒数を変える（スプレッドは買うときの値で見る）
+        evs = [_with_wait(e, d) for e in sweeps
+               if not (LUNCH[1] + 300 <= e["t"]) and d in (e.get("waits") or {}) and e["waits"][d]["spr"] < 0.1]
+        extra.append(("待つ秒数", "すぐ買う（1秒）" if d == 1 else f"{d}秒待って買う（今は5秒）", evs, dict(delay=d)))
+    for g, n, evs, kw in extra:
+        r = one(g, n, evs, SETTING_EXIT, **kw)
         r["d_first"], r["d_second"] = r["first"] - setting["first"], r["second"] - setting["second"]
         r["d_gain"], r["d_loss"] = r["gain"] - setting["gain"], r["loss"] - setting["loss"]
         setting_filters.append(r)

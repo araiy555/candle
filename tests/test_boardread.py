@@ -181,7 +181,7 @@ def test_polish_has_the_current_setting_row_with_days_and_bands():
     assert ex["5分たったら売る"]["n"] == 20 and ex["5分たったら売る"]["total"] < 0 and ex["5分たったら売る"]["gain"] == 0
     assert len(p["setting_exits"]) == 1 + len(boardread.ALT_EXITS)
     f = {x["name"]: x for x in p["setting_filters"]}
-    assert "午後（12:35〜15:20）は買わない" not in f and len(f) == len(boardread.POLISH_FILTERS) - 3 + 1
+    assert "午後（12:35〜15:20）は買わない" not in f and len(f) == len(boardread.POLISH_FILTERS) - 3 + 1 + 4 + len(boardread.WAITS)
     thick = f["買うとき、1段目の買い板が厚い（6割以上）"]             # 買い板は0.5なので全部外れる
     assert thick["n"] == 0 and thick["d_gain"] == -s["gain"]
     assert set(s["days"]) == set(days)
@@ -305,3 +305,29 @@ def test_no_retry_skips_a_symbol_after_a_loss():
     assert boardread.sweep_trades(ev, days, 1_000_000, delay=5)["exits"][1]["n"] == 3
     x = boardread.sweep_trades(ev, days, 1_000_000, delay=5, no_retry=True)["exits"][1]
     assert x["n"] == 2 and x["wins"] == 1
+
+
+def test_new_setting_rows_wait_drop_overheat_day_gain_and_wait_seconds():
+    days = ["2026-06-01", "2026-06-02"]
+    ev = []
+    for d in days:
+        for j in range(10):
+            e = _ev(d, 9 * 3600 + 600 + j * 200, f"{1000 + j}", -0.5, 0.5, alt=0.3)
+            e["feat"].update(spr=0.05, wait=-0.1 if j < 4 else 0.1, pre5=2.0 if j < 3 else 0.5)
+            e["waits"] = {w: dict(entry=1000.0, spr=0.05 if w != 30 else 0.2, exit=[0.6, e["t"] + 60])
+                          for w in boardread.WAITS}
+            ev.append(e)
+    p = boardread.polish(ev, days, 1_000_000)
+    f = {x["name"]: x for x in p["setting_filters"]}
+    assert f["5秒待つ間に値段が下がったら買わない"]["n"] == 12
+    assert f["買う前の5分で1.5%以上上がった連は買わない"]["n"] == 14
+    assert f["その日の利益が+1万円になったら、その日はもう買わない"]["n"] < p["setting"]["n"]
+    fast = f["すぐ買う（1秒）"]
+    assert fast["n"] == 20 and fast["total"] > p["setting"]["total"]          # 1秒で買うと +0.6%
+    assert f["30秒待って買う（今は5秒）"]["n"] == 0                           # スプレッドが広いので買わない
+
+
+def test_alt_exits_can_compute_only_some_keys():
+    rows = [_row(10 * 3600 + i, 1000.0, 1000.5) for i in range(700)]
+    a = boardread._alt_exits(rows, 0, 5, ("stop20",))
+    assert set(a) == {"stop20"}
