@@ -121,6 +121,8 @@ def test_sweep_records_conditions_and_other_exits():
     assert set(sw["alt"]) == {k for _n, k in boardread.ALT_EXITS}
     assert all(v is not None for v in sw["alt"].values())
     assert boardread.detect(board, trades)[0].get("feat", {}).get("fut1") is None
+    assert sw["feat"]["futday"] > 0                                     # 先物は始値より上
+    assert isinstance(sw["feat"]["newhi"], bool)
     e = sw["t"] + boardread.POLISH_DELAY                                # VWAP = 買う時点までの売買代金÷出来高
     tp = [(t, px, q) for t, px, q, _s in boardread.tape(board, trades) if int(t) <= e]
     vwap = sum(px * q for _t, px, q in tp) / sum(q for _t, _px, q in tp)
@@ -179,7 +181,7 @@ def test_polish_has_the_current_setting_row_with_days_and_bands():
     assert ex["5分たったら売る"]["n"] == 20 and ex["5分たったら売る"]["total"] < 0 and ex["5分たったら売る"]["gain"] == 0
     assert len(p["setting_exits"]) == 1 + len(boardread.ALT_EXITS)
     f = {x["name"]: x for x in p["setting_filters"]}
-    assert "午後（12:35〜15:20）は買わない" not in f and len(f) == len(boardread.POLISH_FILTERS) - 3
+    assert "午後（12:35〜15:20）は買わない" not in f and len(f) == len(boardread.POLISH_FILTERS) - 3 + 1
     thick = f["買うとき、1段目の買い板が厚い（6割以上）"]             # 買い板は0.5なので全部外れる
     assert thick["n"] == 0 and thick["d_gain"] == -s["gain"]
     assert set(s["days"]) == set(days)
@@ -281,3 +283,25 @@ def test_wide_stops_sell_only_on_big_drops():
     a = boardread._alt_exits(rows, 0, 5)
     assert a["stop05"][0] == -1.1 and a["stop10"][0] == -1.1      # -0.4%ではかからず、次の -1.1% で売る
     assert a["stop20"][0] == -1.5 and a["stop20"][1] == a["hold10"][1]   # -2%に届かないので10分で売る
+
+
+def test_longer_holds_keep_the_two_percent_stop():
+    t0 = 10 * 3600
+    path = [1000.0] * 6 + [1001.0] * 700 + [1003.0] * 300 + [975.0] * 400
+    rows = [_row(t0 + i, b, b + 0.5) for i, b in enumerate(path)]
+    rows[5]["ask"] = 1000.0
+    a = boardread._alt_exits(rows, 0, 5)
+    assert a["stop20"][0] == 0.1 and a["stop20"][1] == t0 + 5 + 600      # 10分で売る
+    assert a["h15s20"][0] == 0.3 and a["h15s20"][1] == t0 + 5 + 900      # 15分で売る
+    assert a["h20s20"][0] == -2.5                                         # 20分の前に -2% を割って売る
+
+
+def test_no_retry_skips_a_symbol_after_a_loss():
+    days = ["2026-06-01"]
+    lose = _ev(days[0], 9 * 3600 + 600, "7012", -0.5, 0.5)
+    again = _ev(days[0], 9 * 3600 + 1200, "7012", 0.5, 0.5)            # 負けたあとの同じ銘柄
+    other = _ev(days[0], 9 * 3600 + 1300, "6701", 0.5, 0.5)
+    ev = [lose, again, other]
+    assert boardread.sweep_trades(ev, days, 1_000_000, delay=5)["exits"][1]["n"] == 3
+    x = boardread.sweep_trades(ev, days, 1_000_000, delay=5, no_retry=True)["exits"][1]
+    assert x["n"] == 2 and x["wins"] == 1

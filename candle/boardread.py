@@ -104,6 +104,8 @@ def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
         return fut[i][1] if i >= 0 else None
     cum_vol, elapsed = 0.0, 0
     day_pv, day_q = 0.0, 0.0                                  # 前場の分（後場のVWAPに引き継ぐ）
+    day_hi = 0.0                                              # その日の高値（仲値。後場に引き継ぐ）
+    fut_open = next((x[1] for x in fut or [] if x[0] >= OPEN and x[1]), None)   # 先物のその日の始値
     for rows in series(board, trades):
         n = len(rows)
         cb, cs, ca, cpv, cq = [0.0], [0.0], [0.0], [day_pv], [day_q]
@@ -114,6 +116,10 @@ def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
             cpv.append(cpv[-1] + r.get("pv", 0.0))
             cq.append(cq[-1] + r.get("vol", 0.0))
         day_pv, day_q = cpv[-1], cq[-1]
+        hi = []                                               # hi[x] = x 秒目までのその日の高値
+        for r in rows:
+            day_hi = max(day_hi, _mid(r) or 0.0)
+            hi.append(day_hi)
 
         def vwap_at(x):
             x = min(x, n - 1)
@@ -180,6 +186,10 @@ def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
                                    for d in DELAYS}
                     ev["exits"], ev["entry"] = ev["fills"][1]["exits"], ev["fills"][1]["entry"]
                     ev["feat"] = _feat(rows, k, buy, tot, fut_at if fut else None, vwap_at(k + POLISH_DELAY))
+                    ev["feat"]["newhi"] = bool(j > 0 and hi[j - 1] > 0 and
+                                               (_mid(rows[min(k + POLISH_DELAY, n - 1)]) or 0) > hi[j - 1])
+                    fe = fut_at(rows[min(k + POLISH_DELAY, n - 1)]["t"]) if fut else None
+                    ev["feat"]["futday"] = (fe / fut_open - 1) * 100 if fe and fut_open else None
                     ev["alt"] = _alt_exits(rows, k, POLISH_DELAY)
                 events.append(ev)
     return events
@@ -255,8 +265,12 @@ ALT_EXITS = (
     ("10分たったら売る＋-0.5%で損切り", "stop05"),
     ("10分たったら売る＋-1%で損切り", "stop10"),
     ("10分たったら売る＋-2%で損切り", "stop20"),
+    # もっと長く持つと（-2%の損切りは今の設定と同じ）
+    ("15分たったら売る＋-2%で損切り", "h15s20"),
+    ("20分たったら売る＋-2%で損切り", "h20s20"),
 )
-STOPS = {"stop05": -0.5, "stop10": -1.0, "stop20": -2.0}
+STOPS = {"stop05": -0.5, "stop10": -1.0, "stop20": -2.0, "h15s20": -2.0, "h20s20": -2.0}
+HOLDS = {"h15s20": 900, "h20s20": 1200}       # 持つ秒数（書いていないものは10分）
 
 
 def _alt_exits(rows: list, k: int, delay: int) -> dict:
@@ -267,7 +281,7 @@ def _alt_exits(rows: list, k: int, delay: int) -> dict:
     out = {}
     for _name, key in ALT_EXITS:
         res, hi, b30, s30, best = None, px, 0.0, 0.0, -1e9
-        for i in range(e + 1, min(len(rows), e + 601)):
+        for i in range(e + 1, min(len(rows), e + HOLDS.get(key, 600) + 1)):
             r = rows[i]
             if r["t"] >= AUCTION:
                 break
@@ -307,7 +321,7 @@ OPEN_ONLY = ((9 * 3600 + 5 * 60, 10 * 3600), (LUNCH[1], LUNCH[1] + 300))   # 寄
 
 def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per: float | None = None,
                  only: tuple | None = None, delay: int = 1, day_loss: float | None = None,
-                 day_gain: float | None = None, min_ratio: float | None = None) -> dict:
+                 day_gain: float | None = None, min_ratio: float | None = None, no_retry: bool = False) -> dict:
     """「連」で売買したらいくらになったか。元手 capital 円を全銘柄で使い回す（100株単位）。
 
     「連」が出たら、そのとき空いているお金（1回 per 円まで）で買えるだけ買う（100株単位）。
@@ -328,6 +342,7 @@ def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per:
         for day in days:
             open_: list = []                                  # [売る時刻, 使ったお金, 銘柄]
             done: list = []                                   # その日の [売った時刻, 損益]
+            lost: list = []                                   # その日の [売った時刻, 損益, 銘柄]
             for e in (x for x in ev if x["day"] == day):
                 x = e["exits"][i]
                 if x is None:
@@ -338,6 +353,8 @@ def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per:
                 open_ = [o for o in open_ if o[0] >= e["t"]]   # 売ったものはお金が戻る
                 if any(o[2] == e["symbol"] for o in open_):
                     continue
+                if no_retry and any(sym == e["symbol"] and t_ <= e["t"] and y < 0 for t_, y, sym in lost):
+                    continue                                  # その日に負けた銘柄は、もう買わない
                 lot = e["entry"] * 100
                 if lot > per:
                     skip_price += 1
@@ -352,6 +369,7 @@ def sweep_trades(events: list[dict], days: list[str], capital: float = YEN, per:
                 max_used = max(max_used, sum(o[1] for o in open_))
                 trades.append(dict(day=day, t=e["t"], pct=x[0], yen=cost * x[0] / 100, cost=cost))
                 done.append((x[1], cost * x[0] / 100))
+                lost.append((x[1], cost * x[0] / 100, e["symbol"]))
         per_day = {d: 0.0 for d in days}
         for t in trades:
             per_day[t["day"]] += t["yen"]
@@ -543,6 +561,8 @@ POLISH_FILTERS = (
      lambda e: not (LUNCH[1] + 300 <= e["t"]) and _f(e, "spr") is not None and _f(e, "spr") < 0.1),
     ("VWAP", "VWAPより上のときだけ買う（買うときの値段がVWAP以上）", lambda e: _f(e, "vw") is not None and _f(e, "vw") >= 0),
     ("VWAP", "VWAPより下のときだけ買う（確認用。上と比べる）", lambda e: _f(e, "vw") is not None and _f(e, "vw") < 0),
+    ("高値", "その日の高値を更新した連だけ（買うときの値段が、連の前までのその日の高値より上）", lambda e: bool(_f(e, "newhi"))),
+    ("先物", "先物がその日の始値より上のときだけ", lambda e: _f(e, "futday") is not None and _f(e, "futday") > 0),
     ("先物", "先物が1分で下がっていないときだけ", lambda e: _f(e, "fut1") is None or _f(e, "fut1") >= 0),
     ("先物", "先物が1分で上がっているときだけ", lambda e: (_f(e, "fut1") or 0) > 0),
 )
@@ -571,8 +591,8 @@ def polish(events: list[dict], days: list[str], capital: float = YEN, per: float
     組み合わせは、前半の日だけで一番良かった条件と売り方を選び、後半の日で確かめる。"""
     sweeps = [e for e in events if e["kind"] == "sweep"]
 
-    def one(group, name, evs, key=None):
-        x = sweep_trades(_with_exit(evs, key), days, capital, per, delay=POLISH_DELAY)["exits"][1]
+    def one(group, name, evs, key=None, no_retry=False):
+        x = sweep_trades(_with_exit(evs, key), days, capital, per, delay=POLISH_DELAY, no_retry=no_retry)["exits"][1]
         return dict(group=group, name=name, n=x["n"], wins=x["wins"], total=x["total"], first=x["first"],
                     second=x["second"], n_first=x["n_first"], n_second=x["n_second"], wins_first=x["wins_first"],
                     wins_second=x["wins_second"], plus_days=x["plus_days"], minus_days=x["minus_days"],
@@ -608,10 +628,10 @@ def polish(events: list[dict], days: list[str], capital: float = YEN, per: float
     # 今の設定（条件・売り方）のまま、買う条件をもう1つ足すと（利益を残して損だけ減らせるか）
     skip = {SETTING_FILTER, "午後（12:35〜15:20）は買わない", "買うときのスプレッドが0.1%未満"}
     setting_filters = []
-    for g, n, fn in POLISH_FILTERS:
-        if n in skip:
-            continue
-        r = one(g, n, [e for e in mine if fn(e)], SETTING_EXIT)
+    extra = [(g, n, [e for e in mine if fn(e)], False) for g, n, fn in POLISH_FILTERS if n not in skip]
+    extra.append(("銘柄", "その日に負けた銘柄は、もう買わない（押し目と同じ決まり）", mine, True))
+    for g, n, evs, nr in extra:
+        r = one(g, n, evs, SETTING_EXIT, nr)
         r["d_first"], r["d_second"] = r["first"] - setting["first"], r["second"] - setting["second"]
         r["d_gain"], r["d_loss"] = r["gain"] - setting["gain"], r["loss"] - setting["loss"]
         setting_filters.append(r)
