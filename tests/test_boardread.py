@@ -121,6 +121,11 @@ def test_sweep_records_conditions_and_other_exits():
     assert set(sw["alt"]) == {k for _n, k in boardread.ALT_EXITS}
     assert all(v is not None for v in sw["alt"].values())
     assert boardread.detect(board, trades)[0].get("feat", {}).get("fut1") is None
+    e = sw["t"] + boardread.POLISH_DELAY                                # VWAP = 買う時点までの売買代金÷出来高
+    tp = [(t, px, q) for t, px, q, _s in boardread.tape(board, trades) if int(t) <= e]
+    vwap = sum(px * q for _t, px, q in tp) / sum(q for _t, _px, q in tp)
+    row = [r for rows in boardread.series(board, trades) for r in rows if r["t"] == e][0]
+    assert abs(sw["feat"]["vw"] - ((row["ask"] + row["bid"]) / 2 / vwap - 1) * 100) < 1e-9
 
 
 def _ev(day, t, sym, pct, imb, ratio=4.0, alt=None):

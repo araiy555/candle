@@ -63,8 +63,10 @@ def hms(t: float) -> str:
 
 def series(board: list, trades: list) -> list[dict]:
     """取引時間の1秒ごとの値（前場・後場それぞれ）。板は前の値を引き継ぐ。約定は買い／売りに分ける。"""
-    buy, sell = defaultdict(float), defaultdict(float)
-    for t, _px, q, side in tape(board, trades):
+    buy, sell, pv, vol = defaultdict(float), defaultdict(float), defaultdict(float), defaultdict(float)
+    for t, px, q, side in tape(board, trades):
+        pv[int(t)] += px * q          # VWAP（その日の売買代金÷出来高）を出すため
+        vol[int(t)] += q
         if side > 0:
             buy[int(t)] += q
         elif side < 0:
@@ -82,7 +84,7 @@ def series(board: list, trades: list) -> list[dict]:
             ask, bid = (cur[1], cur[2]) if cur else (0.0, 0.0)
             rows.append(dict(t=t, ask=ask, bid=bid, aq1=cur[3] if cur else 0.0, bq1=cur[4] if cur else 0.0,
                              aq5=cur[5] if cur else 0.0, bq5=cur[6] if cur else 0.0, buy=buy.get(t, 0.0),
-                             sell=sell.get(t, 0.0)))
+                             sell=sell.get(t, 0.0), pv=pv.get(t, 0.0), vol=vol.get(t, 0.0)))
         out.append(rows)
     return out
 
@@ -101,13 +103,21 @@ def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
         i = bisect.bisect_right(fts, t) - 1
         return fut[i][1] if i >= 0 else None
     cum_vol, elapsed = 0.0, 0
+    day_pv, day_q = 0.0, 0.0                                  # 前場の分（後場のVWAPに引き継ぐ）
     for rows in series(board, trades):
         n = len(rows)
-        cb, cs, ca = [0.0], [0.0], [0.0]
+        cb, cs, ca, cpv, cq = [0.0], [0.0], [0.0], [day_pv], [day_q]
         for r in rows:
             cb.append(cb[-1] + r["buy"])
             cs.append(cs[-1] + r["sell"])
             ca.append(ca[-1] + r["aq5"])
+            cpv.append(cpv[-1] + r.get("pv", 0.0))
+            cq.append(cq[-1] + r.get("vol", 0.0))
+        day_pv, day_q = cpv[-1], cq[-1]
+
+        def vwap_at(x):
+            x = min(x, n - 1)
+            return cpv[x + 1] / cq[x + 1] if cq[x + 1] > 0 else None
         last: dict = {}
         for k in range(n):
             r = rows[k]
@@ -169,7 +179,7 @@ def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
                     ev["fills"] = {d: dict(entry=rows[k + d]["ask"] if k + d < n else None, exits=_exits(rows, k, d))
                                    for d in DELAYS}
                     ev["exits"], ev["entry"] = ev["fills"][1]["exits"], ev["fills"][1]["entry"]
-                    ev["feat"] = _feat(rows, k, buy, tot, fut_at if fut else None)
+                    ev["feat"] = _feat(rows, k, buy, tot, fut_at if fut else None, vwap_at(k + POLISH_DELAY))
                     ev["alt"] = _alt_exits(rows, k, POLISH_DELAY)
                 events.append(ev)
     return events
@@ -206,15 +216,17 @@ def _imb(r) -> float | None:
     return r["bq1"] / q if q > 0 else None
 
 
-def _feat(rows: list, k: int, buy: float, tot: float, fut_at) -> dict:
+def _feat(rows: list, k: int, buy: float, tot: float, fut_at, vwap: float | None = None) -> dict:
     """連が出たとき・買うときに分かっていること（先のデータは使わない）。
     mid5・fut5 は買ったあとの5分の動き（負けた原因を調べるためだけに使う。条件には使わない）。"""
     e = min(k + POLISH_DELAY, len(rows) - 1)
     f = {"imb": _imb(rows[k]), "imb_e": _imb(rows[e]), "share": buy / tot if tot else None, "fut1": None,
-         "spr": None, "pre5": None, "mid5": None, "fut5": None}
+         "spr": None, "pre5": None, "mid5": None, "fut5": None, "vw": None}
     me = _mid(rows[e])
     if me:
         f["spr"] = (rows[e]["ask"] - rows[e]["bid"]) / me * 100
+        if vwap:
+            f["vw"] = (me / vwap - 1) * 100                  # 買うときの値段がVWAPから何%上か（マイナスは下）
         if k >= 300 and _mid(rows[k - 300]):
             f["pre5"] = (_mid(rows[k]) / _mid(rows[k - 300]) - 1) * 100
         x = e + 300
@@ -529,6 +541,8 @@ POLISH_FILTERS = (
     ("スプレッド", "買うときのスプレッドが0.05%未満", lambda e: _f(e, "spr") is not None and _f(e, "spr") < 0.05),
     ("時間＋スプレッド", "午後（12:35〜15:20）は買わない＋スプレッド0.1%未満",
      lambda e: not (LUNCH[1] + 300 <= e["t"]) and _f(e, "spr") is not None and _f(e, "spr") < 0.1),
+    ("VWAP", "VWAPより上のときだけ買う（買うときの値段がVWAP以上）", lambda e: _f(e, "vw") is not None and _f(e, "vw") >= 0),
+    ("VWAP", "VWAPより下のときだけ買う（確認用。上と比べる）", lambda e: _f(e, "vw") is not None and _f(e, "vw") < 0),
     ("先物", "先物が1分で下がっていないときだけ", lambda e: _f(e, "fut1") is None or _f(e, "fut1") >= 0),
     ("先物", "先物が1分で上がっているときだけ", lambda e: (_f(e, "fut1") or 0) > 0),
 )
@@ -631,6 +645,8 @@ CAUSES = (
      lambda e, fd: _cut(_f(e, "pre5"), [0.5, 1.5], ["0.5%未満", "0.5〜1.5%", "1.5%以上"])),
     ("買うときのスプレッド（売り気配と買い気配の差）", ["0.05%未満", "0.05〜0.1%", "0.1%以上"],
      lambda e, fd: _cut(_f(e, "spr"), [0.05, 0.1], ["0.05%未満", "0.05〜0.1%", "0.1%以上"])),
+    ("買うときの値段とVWAP", ["VWAPより下", "VWAPの上 0〜0.5%", "VWAPの上 0.5%以上"],
+     lambda e, fd: _cut(_f(e, "vw"), [0, 0.5], ["VWAPより下", "VWAPの上 0〜0.5%", "VWAPの上 0.5%以上"])),
     ("連の強さ（買いがふだんの何倍）", ["3〜4倍", "4〜6倍", "6倍以上"],
      lambda e, fd: _cut(e.get("ratio"), [4, 6], ["3〜4倍", "4〜6倍", "6倍以上"])),
     ("株の値段（100株の金額）", ["3,000円未満（30万円未満）", "3,000〜10,000円（30〜100万円）", "10,000円以上（100万円では買えない）"],
