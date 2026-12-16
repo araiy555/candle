@@ -207,6 +207,8 @@ def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
                     fe = fut_at(rows[min(k + POLISH_DELAY, n - 1)]["t"]) if fut else None
                     ev["feat"]["futday"] = (fe / fut_open - 1) * 100 if fe and fut_open else None
                     ev["alt"] = _alt_exits(rows, k, POLISH_DELAY)
+                if kind in ("stack", "askpull"):            # 積・引も、テスト売買と同じ買い方・売り方で（5秒待って買い、10分＋-2%）
+                    ev["alt"] = _alt_exits(rows, k, POLISH_DELAY, (SETTING_EXIT,))
                     ev["waits"] = {}                         # 待つ秒数を変えたとき（今の売り方だけ）
                     for d in WAITS:
                         x = k + d
@@ -727,6 +729,59 @@ def _stat(evs: list) -> dict:
                 avg=round(statistics.fmean(v), 4) if v else None, sum=round(sum(v), 3))
 
 
+MIX_WIN = 60          # 「一緒に出た」とみなす秒数（同じ銘柄で、その形が出る前の60秒以内）
+
+
+def _near(ev: dict, kinds: dict, kind: str) -> bool:
+    """同じ日・同じ銘柄で、ev の前 MIX_WIN 秒以内（ev と同時も含む）に kind が出ていたか。"""
+    return any(0 <= ev["t"] - t <= MIX_WIN for t in kinds.get((ev["day"], ev["symbol"], kind), ()))
+
+
+def mix(events: list[dict], days: list[str]) -> dict:
+    """積・引・連を、単独と組み合わせで比べる（どれも、その形が出た時点までに分かっていることだけ）。
+    1回ごとの%（お金のやりくりなし）。値動きは仲値、損益はスプレッド込み（売り気配で買って買い気配で売る）。"""
+    half = set(days[:max(1, len(days) // 2)])
+    seen: dict = defaultdict(list)
+    for e in events:
+        if e["kind"] in ("sweep", "stack", "askpull"):
+            seen[(e["day"], e["symbol"], e["kind"])].append(e["t"])
+    by = lambda kd: [e for e in events if e["kind"] == kd]
+    stk, apl, swp = by("stack"), by("askpull"), by("sweep")
+    rows = [
+        ("積", "積（全部）", stk),
+        ("積", "積だけ（前60秒に引がない）", [e for e in stk if not _near(e, seen, "askpull")]),
+        ("引", "引（全部）", apl),
+        ("引", "引だけ（前60秒に積がない）", [e for e in apl if not _near(e, seen, "stack")]),
+        ("積＋引", "積と引が60秒以内に両方出た（後に出たほうの時点で数える）",
+         [e for e in stk if _near(e, seen, "askpull")] + [e for e in apl if _near(e, seen, "stack")]),
+        ("連", "連（全部）", swp),
+        ("連", "連だけ（前60秒に積も引もない）", [e for e in swp if not _near(e, seen, "stack") and not _near(e, seen, "askpull")]),
+        ("連＋積か引", "連の前60秒に、積か引のどちらかが出ていた", [e for e in swp if _near(e, seen, "stack") or _near(e, seen, "askpull")]),
+        ("連＋積", "連の前60秒に積が出ていた", [e for e in swp if _near(e, seen, "stack")]),
+        ("連＋引", "連の前60秒に引が出ていた", [e for e in swp if _near(e, seen, "askpull")]),
+        ("連＋積＋引", "連の前60秒に、積と引の両方が出ていた", [e for e in swp if _near(e, seen, "stack") and _near(e, seen, "askpull")]),
+    ]
+
+    def stat(g):
+        def mean(v):
+            v = [x for x in v if x is not None]
+            return round(statistics.fmean(v), 4) if v else None
+        a5 = [(e.get("after") or {}).get(300) for e in g]
+        a5 = [x for x in a5 if x is not None]
+        s20 = [x[0] for x in (((e.get("alt") or {}).get(SETTING_EXIT)) for e in g) if x]
+        return dict(n=len(g), a60=mean([(e.get("after") or {}).get(60) for e in g]), a300=mean(a5),
+                    up5=round(sum(1 for x in a5 if x > 0) / len(a5), 3) if a5 else None,
+                    t300=mean([e.get("trade300") for e in g]),
+                    s20=mean(s20), s20_n=len(s20), s20_win=round(sum(1 for x in s20 if x > 0) / len(s20), 3) if s20 else None,
+                    s20_gain=round(sum(x for x in s20 if x > 0), 3), s20_loss=round(sum(x for x in s20 if x < 0), 3))
+    out = []
+    for group, name, g in rows:
+        out.append(dict(group=group, name=name, all=stat(g), first=stat([e for e in g if e["day"] in half]),
+                        second=stat([e for e in g if e["day"] not in half])))
+    return dict(rows=out, half=[days[0], days[max(0, len(days) // 2 - 1)]],
+                second_half=[days[len(days) // 2], days[-1]] if len(days) > 1 else None)
+
+
 def causes(events: list[dict], days: list[str], fut_day: dict) -> dict:
     """連の損益（1回ごとの%。お金のやりくりなし）を、前半の日と後半の日で、いろいろな見方に分けて比べる。"""
     half = set(days[:max(1, len(days) // 2)])
@@ -782,7 +837,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         return dict(title="板読み", error=f"その期間の板データはありません（ある日：{have[0]}〜{have[-1]}）", summary=dict(n=0))
     want = [c for c in p.get("symbols", []) if c.isalnum() and len(c) == 4]
     top = max(1, min(5000, int(p.get("top", 10) or 10)))
-    events, used, fut_day = [], set(), {}
+    events, used, fut_day, sig = [], set(), {}, []
     sm = Summary(sel)
     book = passive.Book(sel)
     show = set(sel[-2:])                      # 一覧に出すのは新しい2日分だけ（銘柄が多いとメモリが足りなくなるため）
@@ -815,6 +870,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                     e.pop("path", None)
                     if e["kind"] == "sweep" or day in show:
                         events.append(e)
+                    elif e["kind"] in ("stack", "askpull"):
+                        sig.append(e)
                 for b in baseline(boards[c], trades[c]):
                     sm.base.add(b)
             boards = trades = None
@@ -829,6 +886,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     s["day_rules"] = day_rules(events, sel, cap, per)
     s["polish"] = polish(events, sel, cap, per)
     s["causes"] = causes(events, sel, fut_day)
+    s["mix"] = mix(events + sig, sel)
     s["passive"] = dict(rows=book.out(), half=[sel[0], sel[max(0, len(sel) // 2 - 1)]],
                         second_half=[sel[len(sel) // 2], sel[-1]] if len(sel) > 1 else None)
     ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]

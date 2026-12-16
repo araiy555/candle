@@ -346,3 +346,32 @@ def test_finds_ask_pull_and_bid_stacking():
     assert 2000 <= kinds["askpull"]["t"] - OPEN <= 2031 and "売り板" in kinds["askpull"]["text"]
     assert 2600 <= kinds["stack"]["t"] - OPEN <= 2631 and "続けて増えた" in kinds["stack"]["text"]
     assert set(boardread.KINDS) >= {"stack", "askpull"}
+
+
+def test_ask_pull_and_stack_record_the_test_trading_exit():
+    board, trades = make_day({2000: "askpull", 2600: "stack"})
+    ev = boardread.detect(board, trades)
+    for e in ev:
+        if e["kind"] in ("stack", "askpull"):
+            assert set(e["alt"]) == {boardread.SETTING_EXIT}
+
+
+def test_mix_compares_alone_and_together():
+    days = ["2026-06-01", "2026-06-02"]
+
+    def ev(day, t, sym, kind, pct):
+        return dict(day=day, t=t, symbol=sym, kind=kind, after={60: pct, 300: pct}, trade300=pct - 0.05,
+                    alt={boardread.SETTING_EXIT: [pct, t + 600]})
+    evs = []
+    for d in days:
+        evs += [ev(d, 36000, "A", "stack", 0.1), ev(d, 36030, "A", "askpull", 0.3), ev(d, 36050, "A", "sweep", 0.5),
+                ev(d, 40000, "B", "stack", -0.1), ev(d, 41000, "C", "askpull", -0.2), ev(d, 42000, "D", "sweep", 0.2),
+                ev(d, 42100, "B", "sweep", 0.4)]          # B の連は積から2100秒あと → 一緒ではない
+    rows = {r["name"]: r for r in boardread.mix(evs, days)["rows"]}
+    assert rows["積（全部）"]["all"]["n"] == 4 and rows["積だけ（前60秒に引がない）"]["all"]["n"] == 4
+    assert rows["引だけ（前60秒に積がない）"]["all"]["n"] == 2
+    both = rows["積と引が60秒以内に両方出た（後に出たほうの時点で数える）"]
+    assert both["all"]["n"] == 2 and both["first"]["a300"] == 0.3
+    assert rows["連の前60秒に、積と引の両方が出ていた"]["all"]["n"] == 2
+    assert rows["連だけ（前60秒に積も引もない）"]["all"]["n"] == 4
+    assert rows["連（全部）"]["second"]["n"] == 3 and rows["連（全部）"]["all"]["s20_win"] == 1.0
