@@ -420,3 +420,8 @@ def test_detect_feeds_impact_and_marks_sweeps():
     sw = [e for e in ev if e["kind"] == "sweep"]
     assert sw and "imp" in sw[0]["feat"]
     assert any(a[3] is not None for a in got) or all(e["feat"]["imp"] is None for e in sw)
+
+
+def test_filter_skips_only_high_impact_sweeps():
+    fn = next(f for _g, n, f in boardread.POLISH_FILTERS if n.startswith("インパクトが大きい連（ふだんの2倍以上動いた）は買わない"))
+    assert fn({"feat": {"imp": 1.5}}) and fn({"feat": {"imp": None}}) and not fn({"feat": {"imp": 2.0}})

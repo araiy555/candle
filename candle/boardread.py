@@ -624,6 +624,8 @@ POLISH_FILTERS = (
     ("引", "連の前60秒に「引」（売り板が消えた）が出ていた連だけ", lambda e: bool(_f(e, "askpull60"))),
     ("インパクト", "インパクトが大きい連だけ（同じ買いの量で、その日のふだんの2倍以上動いた）",
      lambda e: _f(e, "imp") is not None and _f(e, "imp") >= 2),
+    ("インパクト", "インパクトが大きい連（ふだんの2倍以上動いた）は買わない（それ以外は今までどおり買う）",
+     lambda e: _f(e, "imp") is None or _f(e, "imp") < 2),
     ("インパクト", "インパクトが小さい連だけ（ふだんの1倍未満しか動かなかった）",
      lambda e: _f(e, "imp") is not None and _f(e, "imp") < 1),
     ("先物", "先物が1分で下がっていないときだけ", lambda e: _f(e, "fut1") is None or _f(e, "fut1") >= 0),
