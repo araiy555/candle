@@ -19,6 +19,12 @@ def make_day(events):
         elif ev == "pull" and k >= [a for a, v in events.items() if v == "pull"][0] + 20:
             bq5 = 1000                           # 約定なしで買い板が消える
             trades.append([s + 0.5, bid + (1 if k % 2 else 0), 100])
+        elif ev == "askpull" and k >= [a for a, v in events.items() if v == "askpull"][0] + 20:
+            aq5 = 1000                           # 約定なしで売り板が消える
+            trades.append([s + 0.5, bid + (1 if k % 2 else 0), 100])
+        elif ev == "stack":
+            bq5 = 5000 + 400 * (k - [a for a, v in events.items() if v == "stack"][0])   # 買い板が積み上がる
+            trades.append([s + 0.5, bid + (1 if k % 2 else 0), 100])
         else:
             trades.append([s + 0.5, bid + (1 if k % 2 else 0), 100])
         if ev != "absorb" and k > 1500 and k < 1560:
@@ -331,3 +337,12 @@ def test_alt_exits_can_compute_only_some_keys():
     rows = [_row(10 * 3600 + i, 1000.0, 1000.5) for i in range(700)]
     a = boardread._alt_exits(rows, 0, 5, ("stop20",))
     assert set(a) == {"stop20"}
+
+
+def test_finds_ask_pull_and_bid_stacking():
+    board, trades = make_day({2000: "askpull", 2600: "stack"})
+    ev = boardread.detect(board, trades)
+    kinds = {e["kind"]: e for e in ev}
+    assert 2000 <= kinds["askpull"]["t"] - OPEN <= 2031 and "売り板" in kinds["askpull"]["text"]
+    assert 2600 <= kinds["stack"]["t"] - OPEN <= 2631 and "続けて増えた" in kinds["stack"]["text"]
+    assert set(boardread.KINDS) >= {"stack", "askpull"}
