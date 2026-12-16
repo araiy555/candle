@@ -382,3 +382,9 @@ def test_sweeps_record_other_wait_seconds():
     sw = [e for e in boardread.detect(board, trades) if e["kind"] == "sweep"]
     assert sw and set(sw[0]["waits"]) == set(boardread.WAITS)
     assert all(w["entry"] > 0 and w["exit"] for w in sw[0]["waits"].values())
+
+
+def test_sweep_knows_if_an_ask_pull_came_just_before():
+    board, trades = make_day({1900: "askpull", 1960: "sweep", 2600: "sweep"})
+    sw = sorted((e for e in boardread.detect(board, trades) if e["kind"] == "sweep"), key=lambda e: e["t"])
+    assert sw[0]["feat"]["askpull60"] is True and sw[-1]["feat"]["askpull60"] is False

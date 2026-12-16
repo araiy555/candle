@@ -217,6 +217,11 @@ def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
                 if kind in ("stack", "askpull"):            # 積・引も、テスト売買と同じ買い方・売り方で（5秒待って買い、10分＋-2%）
                     ev["alt"] = _alt_exits(rows, k, POLISH_DELAY, (SETTING_EXIT,))
                 events.append(ev)
+    # 連の前60秒（同じ秒も含む）に、同じ銘柄で「引」（売り板が消えた）が出ていたか（買う時点で分かっている）
+    pulls = [e["t"] for e in events if e["kind"] == "askpull"]
+    for e in events:
+        if e["kind"] == "sweep" and e.get("feat") is not None:
+            e["feat"]["askpull60"] = any(0 <= e["t"] - t <= MIX_WIN for t in pulls)
     return events
 
 
@@ -593,6 +598,7 @@ POLISH_FILTERS = (
     ("VWAP", "VWAPより下のときだけ買う（確認用。上と比べる）", lambda e: _f(e, "vw") is not None and _f(e, "vw") < 0),
     ("高値", "その日の高値を更新した連だけ（買うときの値段が、連の前までのその日の高値より上）", lambda e: bool(_f(e, "newhi"))),
     ("先物", "先物がその日の始値より上のときだけ", lambda e: _f(e, "futday") is not None and _f(e, "futday") > 0),
+    ("引", "連の前60秒に「引」（売り板が消えた）が出ていた連だけ", lambda e: bool(_f(e, "askpull60"))),
     ("先物", "先物が1分で下がっていないときだけ", lambda e: _f(e, "fut1") is None or _f(e, "fut1") >= 0),
     ("先物", "先物が1分で上がっているときだけ", lambda e: (_f(e, "fut1") or 0) > 0),
 )
