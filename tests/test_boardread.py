@@ -375,3 +375,10 @@ def test_mix_compares_alone_and_together():
     assert rows["連の前60秒に、積と引の両方が出ていた"]["all"]["n"] == 2
     assert rows["連だけ（前60秒に積も引もない）"]["all"]["n"] == 4
     assert rows["連（全部）"]["second"]["n"] == 3 and rows["連（全部）"]["all"]["s20_win"] == 1.0
+
+
+def test_sweeps_record_other_wait_seconds():
+    board, trades = make_day({2000: "sweep"})
+    sw = [e for e in boardread.detect(board, trades) if e["kind"] == "sweep"]
+    assert sw and set(sw[0]["waits"]) == set(boardread.WAITS)
+    assert all(w["entry"] > 0 and w["exit"] for w in sw[0]["waits"].values())

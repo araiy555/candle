@@ -207,8 +207,6 @@ def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
                     fe = fut_at(rows[min(k + POLISH_DELAY, n - 1)]["t"]) if fut else None
                     ev["feat"]["futday"] = (fe / fut_open - 1) * 100 if fe and fut_open else None
                     ev["alt"] = _alt_exits(rows, k, POLISH_DELAY)
-                if kind in ("stack", "askpull"):            # 積・引も、テスト売買と同じ買い方・売り方で（5秒待って買い、10分＋-2%）
-                    ev["alt"] = _alt_exits(rows, k, POLISH_DELAY, (SETTING_EXIT,))
                     ev["waits"] = {}                         # 待つ秒数を変えたとき（今の売り方だけ）
                     for d in WAITS:
                         x = k + d
@@ -216,6 +214,8 @@ def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
                             ev["waits"][d] = dict(entry=rows[x]["ask"],
                                                   spr=(rows[x]["ask"] - rows[x]["bid"]) / _mid(rows[x]) * 100,
                                                   exit=_alt_exits(rows, k, d, (SETTING_EXIT,)).get(SETTING_EXIT))
+                if kind in ("stack", "askpull"):            # 積・引も、テスト売買と同じ買い方・売り方で（5秒待って買い、10分＋-2%）
+                    ev["alt"] = _alt_exits(rows, k, POLISH_DELAY, (SETTING_EXIT,))
                 events.append(ev)
     return events
 
