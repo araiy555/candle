@@ -191,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("s3ls", help="S3の中のフォルダとファイルを並べる（読み取りだけ）")
     p.add_argument("prefix", nargs="?", default="")
     p.add_argument("--depth", type=int, default=2)
+    sub.add_parser("boardup", help="保存した板（data/boardsave/）を今すぐS3に送る")
+    sub.add_parser("boardcheck", help="S3に書き込めるかを小さなファイルで確かめる")
     p = sub.add_parser("s3probe", help="S3の板データなどの場所と中身の形を調べる（読み取りだけ）")
     p.add_argument("prefix", nargs="*")
     p = sub.add_parser("s3bin", help="S3の板データ（.bin.gz）の並び方を調べる（読み取りだけ）")
@@ -473,6 +475,12 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "s3bincheck":
         from .s3data import bincheck
         return bincheck(args.day, args.group)
+    elif args.cmd == "boardup":
+        from .boardsave import upload_now
+        return upload_now(cfg.data_dir)
+    elif args.cmd == "boardcheck":
+        from .boardsave import check_write
+        return check_write()
     elif args.cmd == "s3probe":
         from .s3data import probe
         return probe(args.prefix or None)

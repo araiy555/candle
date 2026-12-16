@@ -40,8 +40,10 @@ class Pipeline:
     def __init__(self, store: Store, minutes: int = 5, raw_dir: Path | None = None,
                  on_bar: Callable[[Bar], None] | None = None,
                  on_price: Callable[[str, float, datetime], None] | None = None,
-                 on_board: Callable[[str, dict, datetime], None] | None = None):
+                 on_board: Callable[[str, dict, datetime], None] | None = None,
+                 board_saver=None):
         self.store = store
+        self.board_saver = board_saver
         self.builder = BarBuilder(minutes)
         self.raw_dir = raw_dir
         self.on_bar = on_bar
@@ -56,6 +58,11 @@ class Pipeline:
         slim = {k: msg.get(k) for k in RAW_FIELDS}
         if self.raw_dir is not None:
             self._record(slim, recv or datetime.now(JST))
+        if self.board_saver is not None and slim["Symbol"]:
+            try:
+                self.board_saver.on_msg(str(slim["Symbol"]), msg, recv or datetime.now(JST))
+            except Exception:
+                log.exception("板の保存でエラーが発生しました")
         if self.on_board and slim["Symbol"]:
             self.on_board(str(slim["Symbol"]), msg, recv or datetime.now(JST))
         ts = _parse_time(slim["CurrentPriceTime"])
@@ -80,6 +87,8 @@ class Pipeline:
         if self._raw_file:
             self._raw_file.close()
             self._raw_file = None
+        if self.board_saver is not None:
+            self.board_saver.close()
         return bars
 
     def _emit(self, bars: list[Bar]) -> None:
@@ -258,14 +267,23 @@ async def run_collector(cfg: Config, stop: asyncio.Event | None = None,
         sink = app
     else:
         sink = _EngineSink(cfg, engine_factory(store) if engine_factory else None)
+    saver = None
+    if cfg.board_save:
+        from .boardsave import BoardSaver
+        saver = BoardSaver(cfg.data_dir / "boardsave")
     pipe = Pipeline(store, cfg.bar_minutes, cfg.data_dir / "raw" if cfg.record_raw else None,
-                    on_bar=sink.on_bar, on_price=sink.on_price, on_board=sink.on_board)
+                    on_bar=sink.on_bar, on_price=sink.on_price, on_board=sink.on_board, board_saver=saver)
     feed = sink.set_feed
 
     async def flusher():
         while not stop.is_set():
             await asyncio.sleep(1)
             pipe.flush()
+            if saver is not None:
+                try:
+                    saver.on_clock(datetime.now(JST))
+                except Exception:
+                    log.exception("板の保存でエラーが発生しました")
             try:
                 sink.on_clock(datetime.now(JST))
             except Exception:

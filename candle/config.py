@@ -19,6 +19,7 @@ class Config:
     exclude: list[str] = field(default_factory=list)
     data_dir: Path = Path("data")
     record_raw: bool = True
+    board_save: bool = True          # 受信した板（10段目まで）を1秒ごとに保存し、引け後にS3へ送る
     bar_minutes: int = 5
     risk: RiskLimits = field(default_factory=RiskLimits)
     slippage: float = 0.0005
@@ -77,6 +78,7 @@ def load_config(path: str | Path | None = None) -> Config:
         exclude=[str(s) for s in uni.get("exclude", [])],
         data_dir=Path(data.get("dir", "data")),
         record_raw=bool(data.get("record_raw", True)),
+        board_save=bool(data.get("board_save", True)),
         bar_minutes=int(bars.get("minutes", 5)),
         risk=RiskLimits(**raw.get("risk", {})),
         slippage=float(raw.get("trading", {}).get("slippage", 0.0005)),
