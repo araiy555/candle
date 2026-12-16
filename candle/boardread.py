@@ -16,6 +16,7 @@ S3 の板データ（2026年6月・1秒ごと）と歩み値から、次の形�
 from __future__ import annotations
 
 import bisect
+import math
 import statistics
 from collections import defaultdict
 
@@ -95,10 +96,12 @@ def _mid(r):
     return (r["ask"] + r["bid"]) / 2 if r["ask"] > 0 and r["bid"] > 0 and r["ask"] >= r["bid"] else None
 
 
-def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
+def detect(board: list, trades: list, fut: list | None = None, impact=None) -> list[dict]:
     """その日の板読みの形を見つける。[{t, kind, price, text, after:{30:%,…}, path:[…], trade60, trade300}]
-    fut（先物 [秒, 値段]）を渡すと、連の「買うときの先物の動き」も記録する（連を磨くため）。"""
+    fut（先物 [秒, 値段]）を渡すと、連の「買うときの先物の動き」も記録する（連を磨くため）。
+    impact（関数）を渡すと、10秒おきに価格インパクトの材料を渡す（impact(t, x, dm, ratio, after60, after300, trade300)）。"""
     events: list[dict] = []
+    sxy, sxx, nimp = 0.0, 0.0, 0                              # その日のそれまでの価格インパクト（傾き）の材料
     fts = [int(x[0]) for x in fut or []]
 
     def fut_at(t):
@@ -145,6 +148,22 @@ def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
             buy, sell = cb[k + 1] - cb[j + 1], cs[k + 1] - cs[j + 1]
             tot = buy + sell
             tick = tick_size(m)
+            # 価格インパクト：30秒の（買い−売り）を「ふだんの30秒の出来高」で割った量 x に対して、仲値が何%動いたか
+            x_imp = (buy - sell) / avg
+            dm_imp = (m / m0 - 1) * 100
+            lam = sxy / sxx if nimp >= IMP_MIN_N and sxx > 0 else None   # その日のそれまでの傾き（今の分は入れない）
+            ratio = (dm_imp / x_imp) / lam if lam and lam > 0 and abs(x_imp) >= IMP_MIN_X else None
+            if k % IMP_STEP == 0:
+                if impact is not None:
+                    ok_ = lambda h: k + h < n and rows[k + h]["t"] < AUCTION and _mid(rows[k + h])
+                    a60 = (_mid(rows[k + 60]) / m - 1) * 100 if ok_(60) else None
+                    a300 = (_mid(rows[k + 300]) / m - 1) * 100 if ok_(300) else None
+                    t300 = ((rows[k + 300]["bid"] / r["ask"] - 1) * 100
+                            if ok_(300) and rows[k + 300]["bid"] > 0 and r["ask"] > 0 else None)
+                    impact(r["t"], x_imp, dm_imp, ratio, a60, a300, t300)
+                sxy += dm_imp * x_imp
+                sxx += x_imp * x_imp
+                nimp += 1
             found = []
             # 売り吸収：見えていた買い板（1段目）の2倍以上の売りが約定したのに、買い気配が1ティックより下がらない
             if (sell >= ABSORB * avg and sell >= 0.55 * tot and r0["bq1"] > 0 and sell >= ABSORB * r0["bq1"]
@@ -206,6 +225,7 @@ def detect(board: list, trades: list, fut: list | None = None) -> list[dict]:
                                                (_mid(rows[min(k + POLISH_DELAY, n - 1)]) or 0) > hi[j - 1])
                     fe = fut_at(rows[min(k + POLISH_DELAY, n - 1)]["t"]) if fut else None
                     ev["feat"]["futday"] = (fe / fut_open - 1) * 100 if fe and fut_open else None
+                    ev["feat"]["imp"] = ratio        # この連のインパクト（同じ量で、その日のふだんの何倍動いたか）
                     ev["alt"] = _alt_exits(rows, k, POLISH_DELAY)
                     ev["waits"] = {}                         # 待つ秒数を変えたとき（今の売り方だけ）
                     for d in WAITS:
@@ -249,6 +269,9 @@ def _exits(rows: list, k: int, delay: int = 1) -> list:
 
 
 POLISH_DELAY = 5                # 連を磨くときの、買うまでの秒数（テスト売買と同じ）
+IMP_STEP = 10                   # 価格インパクトを見る間隔（秒）
+IMP_MIN_N = 30                  # その日の傾きを使うのに要る回数（それより前は「ふだんの何倍」を出さない）
+IMP_MIN_X = 0.5                 # 「ふだんの何倍」を出すのは、買いと売りの差がふだんの30秒の出来高の半分以上のときだけ
 WAITS = (1, 10, 30)             # 待つ秒数を変えて比べる（今の5秒のほかに）
 
 
@@ -599,6 +622,10 @@ POLISH_FILTERS = (
     ("高値", "その日の高値を更新した連だけ（買うときの値段が、連の前までのその日の高値より上）", lambda e: bool(_f(e, "newhi"))),
     ("先物", "先物がその日の始値より上のときだけ", lambda e: _f(e, "futday") is not None and _f(e, "futday") > 0),
     ("引", "連の前60秒に「引」（売り板が消えた）が出ていた連だけ", lambda e: bool(_f(e, "askpull60"))),
+    ("インパクト", "インパクトが大きい連だけ（同じ買いの量で、その日のふだんの2倍以上動いた）",
+     lambda e: _f(e, "imp") is not None and _f(e, "imp") >= 2),
+    ("インパクト", "インパクトが小さい連だけ（ふだんの1倍未満しか動かなかった）",
+     lambda e: _f(e, "imp") is not None and _f(e, "imp") < 1),
     ("先物", "先物が1分で下がっていないときだけ", lambda e: _f(e, "fut1") is None or _f(e, "fut1") >= 0),
     ("先物", "先物が1分で上がっているときだけ", lambda e: (_f(e, "fut1") or 0) > 0),
 )
@@ -726,6 +753,8 @@ CAUSES = (
     ("株の値段（100株の金額）", ["3,000円未満（30万円未満）", "3,000〜10,000円（30〜100万円）", "10,000円以上（100万円では買えない）"],
      lambda e, fd: _cut(e["fills"][POLISH_DELAY]["entry"], [3000, 10000],
                         ["3,000円未満（30万円未満）", "3,000〜10,000円（30〜100万円）", "10,000円以上（100万円では買えない）"])),
+    ("連のインパクト（同じ買いの量で、その日のふだんの何倍動いたか）", ["1倍未満", "1〜2倍", "2〜4倍", "4倍以上"],
+     lambda e, fd: _cut(_f(e, "imp"), [1, 2, 4], ["1倍未満", "1〜2倍", "2〜4倍", "4倍以上"])),
 )
 
 
@@ -788,6 +817,91 @@ def mix(events: list[dict], days: list[str]) -> dict:
                 second_half=[days[len(days) // 2], days[-1]] if len(days) > 1 else None)
 
 
+IMP_RATIO = (("逆に動いた（買いが多いのに下がった・売りが多いのに上がった）", None, 0.0),
+             ("ふだんの0.5倍未満（動きにくい）", 0.0, 0.5), ("ふだんの0.5〜1.5倍", 0.5, 1.5),
+             ("ふだんの1.5〜3倍（動きやすい）", 1.5, 3.0), ("ふだんの3倍以上（とても動きやすい・板が薄い）", 3.0, None))
+
+
+class Impact:
+    """価格インパクトを、1件ずつ足していく（全部をメモリに持たない）。
+    傾き（インパクト）＝ Σ(仲値の動き × 量) ÷ Σ(量²)。量 x は 30秒の（買い−売り）÷ ふだんの30秒の出来高。
+    つまり「ふだんの30秒の出来高と同じ株数だけ、買いが売りより多かったら、仲値が何%動くか」。"""
+
+    def __init__(self):
+        self.sym = defaultdict(lambda: [0.0, 0.0, 0])          # (銘柄, 日) → [Σxy, Σxx, 回数]
+        self.band = defaultdict(lambda: [0.0, 0.0, 0])         # (時間帯, 日)
+        self.after = defaultdict(lambda: [0, 0.0, 0, 0.0, 0, 0.0, 0])   # (倍率の区分, 向き, 日) → 回数, 1分, 1分上, 5分, 5分上, 買って売る5分, その回数
+
+    def adder(self, day: str, symbol: str):
+        def add(t, x, dm, ratio, a60, a300, t300):
+            for key, store in (((symbol, day), self.sym),
+                               ((next((b for b, lo, hi in BANDS if lo <= t < hi), None), day), self.band)):
+                if key[0] is None:
+                    continue
+                v = store[key]
+                v[0] += dm * x
+                v[1] += x * x
+                v[2] += 1
+            if ratio is None:
+                return
+            lab = next(name for name, lo, hi in IMP_RATIO if (lo is None or ratio >= lo) and (hi is None or ratio < hi))
+            side = 1 if x > 0 else -1
+            v = self.after[(lab, "買い" if side > 0 else "売り", day)]
+            v[0] += 1
+            if a60 is not None:
+                v[1] += side * a60                               # 買いが多いときは上がれば、売りが多いときは下がれば「続いた」
+                v[2] += side * a60 > 0
+            if a300 is not None:
+                v[3] += side * a300
+                v[4] += side * a300 > 0
+            if side > 0 and t300 is not None:
+                v[5] += t300
+                v[6] += 1
+        return add
+
+    def out(self, days: list[str]) -> dict:
+        half = set(days[:max(1, len(days) // 2)])
+
+        def lam(store, key, which):
+            a = [store[(key, d)] for d in days if (d in half) == (which == 1) and (key, d) in store]
+            sxy, sxx, n = sum(x[0] for x in a), sum(x[1] for x in a), sum(x[2] for x in a)
+            return (round(sxy / sxx, 4) if sxx > 0 else None), n
+
+        syms = sorted({k[0] for k in self.sym})
+        srows = []
+        for c in syms:
+            (l1, n1), (l2, n2) = lam(self.sym, c, 1), lam(self.sym, c, 2)
+            srows.append(dict(symbol=c, first=l1, n_first=n1, second=l2, n_second=n2))
+        pairs = [(r["first"], r["second"]) for r in srows if r["first"] is not None and r["second"] is not None]
+        corr = None
+        if len(pairs) >= 3:
+            ma, mb = statistics.fmean(p[0] for p in pairs), statistics.fmean(p[1] for p in pairs)
+            va = sum((p[0] - ma) ** 2 for p in pairs)
+            vb = sum((p[1] - mb) ** 2 for p in pairs)
+            corr = round(sum((p[0] - ma) * (p[1] - mb) for p in pairs) / math.sqrt(va * vb), 3) if va > 0 and vb > 0 else None
+        srows.sort(key=lambda r: -((r["first"] or 0) + (r["second"] or 0)))
+        brows = []
+        for b, _lo, _hi in BANDS:
+            (l1, n1), (l2, n2) = lam(self.band, b, 1), lam(self.band, b, 2)
+            brows.append(dict(band=b, first=l1, n_first=n1, second=l2, n_second=n2))
+        arows = []
+        for lab, _lo, _hi in IMP_RATIO:
+            for side in ("買い", "売り"):
+                row = dict(label=lab, side=side)
+                for which, name in ((1, "first"), (2, "second")):
+                    a = [self.after[(lab, side, d)] for d in days if (d in half) == (which == 1) and (lab, side, d) in self.after]
+                    n = sum(x[0] for x in a)
+                    tn = sum(x[6] for x in a)
+                    row[name] = dict(n=n, a60=round(sum(x[1] for x in a) / n, 4) if n else None,
+                                     up60=round(sum(x[2] for x in a) / n, 3) if n else None,
+                                     a300=round(sum(x[3] for x in a) / n, 4) if n else None,
+                                     up300=round(sum(x[4] for x in a) / n, 3) if n else None,
+                                     t300=round(sum(x[5] for x in a) / tn, 4) if tn else None)
+                arows.append(row)
+        return dict(symbols=srows, corr=corr, bands=brows, after=arows, half=[days[0], days[max(0, len(days) // 2 - 1)]],
+                    second_half=[days[len(days) // 2], days[-1]] if len(days) > 1 else None)
+
+
 def causes(events: list[dict], days: list[str], fut_day: dict) -> dict:
     """連の損益（1回ごとの%。お金のやりくりなし）を、前半の日と後半の日で、いろいろな見方に分けて比べる。"""
     half = set(days[:max(1, len(days) // 2)])
@@ -844,6 +958,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     want = [c for c in p.get("symbols", []) if c.isalnum() and len(c) == 4]
     top = max(1, min(5000, int(p.get("top", 10) or 10)))
     events, used, fut_day, sig = [], set(), {}, []
+    imp = Impact()
     sm = Summary(sel)
     book = passive.Book(sel)
     show = set(sel[-2:])                      # 一覧に出すのは新しい2日分だけ（銘柄が多いとメモリが足りなくなるため）
@@ -868,7 +983,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 if not boards.get(c) or not trades.get(c):
                     continue
                 used.add(c)
-                found = detect(boards[c], trades[c], fut)
+                found = detect(boards[c], trades[c], fut, imp.adder(day, c))
                 book.add(day, passive.simulate(boards[c], trades[c], found))
                 for e in found:
                     e.update(day=day, symbol=c)
@@ -893,6 +1008,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     s["polish"] = polish(events, sel, cap, per)
     s["causes"] = causes(events, sel, fut_day)
     s["mix"] = mix(events + sig, sel)
+    s["impact"] = imp.out(sel)
     s["passive"] = dict(rows=book.out(), half=[sel[0], sel[max(0, len(sel) // 2 - 1)]],
                         second_half=[sel[len(sel) // 2], sel[-1]] if len(sel) > 1 else None)
     ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]

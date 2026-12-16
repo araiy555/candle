@@ -388,3 +388,35 @@ def test_sweep_knows_if_an_ask_pull_came_just_before():
     board, trades = make_day({1900: "askpull", 1960: "sweep", 2600: "sweep"})
     sw = sorted((e for e in boardread.detect(board, trades) if e["kind"] == "sweep"), key=lambda e: e["t"])
     assert sw[0]["feat"]["askpull60"] is True and sw[-1]["feat"]["askpull60"] is False
+
+
+def test_impact_measures_price_move_per_flow_by_symbol_band_and_after():
+    days = ["2026-06-01", "2026-06-02"]
+    imp = boardread.Impact()
+    for d in days:
+        a = imp.adder(d, "A")                      # A：ふだんの量で 0.2% 動く（板が薄い）
+        b = imp.adder(d, "B")                      # B：ふだんの量で 0.05% 動く
+        for i in range(40):
+            t = 9 * 3600 + 600 + i * 10
+            a(t, 1.0, 0.2, 3.5, 0.1, 0.2, 0.1)      # 動きやすいとき、そのあと続いた
+            b(t, -1.0, -0.05, 0.2, -0.02, 0.05, None)   # 売りが多く、動きにくい。5分後は戻った
+    o = imp.out(days)
+    s = {r["symbol"]: r for r in o["symbols"]}
+    assert s["A"]["first"] == 0.2 and s["B"]["second"] == 0.05 and o["symbols"][0]["symbol"] == "A"
+    band = {r["band"]: r for r in o["bands"]}
+    assert band["9:05〜10:00"]["n_first"] == 80
+    aft = {(r["label"], r["side"]): r for r in o["after"]}
+    hi = aft[("ふだんの3倍以上（とても動きやすい・板が薄い）", "買い")]
+    assert hi["first"]["n"] == 40 and hi["first"]["a300"] == 0.2 and hi["first"]["up60"] == 1.0 and hi["first"]["t300"] == 0.1
+    lo = aft[("ふだんの0.5倍未満（動きにくい）", "売り")]
+    assert lo["second"]["a60"] == 0.02 and lo["second"]["a300"] == -0.05 and lo["second"]["t300"] is None
+
+
+def test_detect_feeds_impact_and_marks_sweeps():
+    board, trades = make_day({1200: "sweep", 2000: "sweep"})
+    got = []
+    ev = boardread.detect(board, trades, None, lambda *a: got.append(a))
+    assert got and all(a[0] % 1 == 0 for a in got)
+    sw = [e for e in ev if e["kind"] == "sweep"]
+    assert sw and "imp" in sw[0]["feat"]
+    assert any(a[3] is not None for a in got) or all(e["feat"]["imp"] is None for e in sw)
