@@ -324,7 +324,7 @@ def flex_seconds(stream, code: str, progress=lambda m: None) -> dict:
     """FLEXの1ファイル（ほどいたもの）から、1銘柄の板を1秒ごと（その秒の最後の状態）にまとめる。"""
     from datetime import datetime, timedelta, timezone
     jst = timezone(timedelta(hours=9))
-    pad = code.rjust(12).encode()
+    pad = code.encode()          # 銘柄コード欄は「空白＋コード＋予備コード（空白）」。まず含むかだけ見て、正しくは見出しで確かめる
     state, secs = {}, {}
     trades, last_price, volume, last_no = 0, None, None, -1
     n_msg = n_old = n_pkt = 0

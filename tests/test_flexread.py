@@ -62,7 +62,7 @@ def test_flex_seconds_builds_board_per_second():
         return b"1" + b"0" + f"{price * 10000:014d}".encode() + b"+" + b"090001123456" + b"1" + b"0" + f"{qty:014d}".encode() + b"+"
 
     def msg(no, code, tags):
-        head = f"{'':>6}{'00100000001':11}1001010111{code:>12}".encode()
+        head = f"{'':>6}{'00100000001':11}1001010111{' ' + code:12}".encode()   # 空白＋コード＋予備（空白）
         return b"\x11" + head + b"\x12" + b"\x13".join([f"NO{no:08d}".encode()] + tags) + b"\x11"
     q1 = b"Q1  " + side(5991, 300) + side(5990, 1200)
     q2 = b"Q2  " + side(5992, 100) + side(5989, 50)
