@@ -97,33 +97,39 @@ def _delta(old: dict, new: dict, sell: bool):
 
 
 def scan(stream, code: str, want: set, progress=lambda m: None) -> list:
-    """FLEXの1ファイルから、1銘柄の「欲しい秒」（want）の電文ごとの増減を取り出す。
-    [時刻(秒・小数), 約定数量, 約定の向き(+1買い/-1売り/0), 売り追加, 売り取消, 買い追加, 買い取消,
-     売り気配が上がった(1食べた/2消えた/0), 新しい売り気配への追加, 売り気配, 買い気配]"""
-    pad = code.encode()
-    state: dict = {}
-    vol = None
-    last_no = -1
-    out = []
+    """1銘柄だけ読むとき（scan_multi の1銘柄版）。"""
+    return scan_multi(stream, {code: want}, progress).get(code, [])
+
+
+def scan_multi(stream, wants: dict, progress=lambda m: None) -> dict:
+    """FLEXの1ファイルを1回だけ読んで、複数の銘柄の「欲しい秒」の電文ごとの増減を取り出す。銘柄→行のリスト。
+    行＝[時刻(秒・小数), 約定数量, 約定の向き(+1買い/-1売り/0), 売り追加, 売り取消, 買い追加, 買い取消,
+         売り気配が上がった(1食べた/2消えた/0), 新しい売り気配への追加, 売り気配, 買い気配]"""
+    pads = [c.encode() for c in wants]
+    st = {c: dict(state={}, vol=None, no=-1) for c in wants}
+    out = {c: [] for c in wants}
     n_pkt = 0
     for sec, ns, _ip, _port, body in packets(stream):
         n_pkt += 1
         if n_pkt % 1000000 == 0:
             progress(f"    {n_pkt:,}パケット")
-        if pad not in body:
+        if not any(p in body for p in pads):
             continue
         for m in messages(body):
-            if m["code"] != code or m["type"] != "100":
+            c = m["code"]
+            if c not in st or m["type"] != "100":
                 continue
+            g = st[c]
+            state = g["state"]
             no = m["tags"].get("NO")
             if isinstance(no, int):
-                if no <= last_no:
+                if no <= g["no"]:
                     continue
-                last_no = no
+                g["no"] = no
             tg = m["tags"]
             lt = datetime.fromtimestamp(sec, JST)
             tsec = lt.hour * 3600 + lt.minute * 60 + lt.second
-            keep = tsec in want
+            keep = tsec in wants[c]
             if keep:
                 old_s, old_b = _book(state, "sell"), _book(state, "buy")
             for k, v in tg.items():
@@ -133,9 +139,9 @@ def scan(stream, code: str, want: set, progress=lambda m: None) -> list:
             if "VL" in tg:
                 v = qty_n(tg["VL"]["unit"], tg["VL"]["value"])
                 if v is not None:
-                    if vol is not None and v > vol:
-                        tq = v - vol
-                    vol = v
+                    if g["vol"] is not None and v > g["vol"]:
+                        tq = v - g["vol"]
+                    g["vol"] = v
             if not keep:
                 continue
             new_s, new_b = _book(state, "sell"), _book(state, "buy")
@@ -156,8 +162,7 @@ def scan(stream, code: str, want: set, progress=lambda m: None) -> list:
             if ask0 and ask1 > ask0:
                 up = 1 if side > 0 else 2
             add_best = max(0, sper.get(ask1, 0)) if ask1 else 0
-            out.append([tsec + ns / 1e9, tq, side, sa, sd - s_exec,
-                        ba, bd - b_exec, up, add_best, ask1, bid1])
+            out[c].append([tsec + ns / 1e9, tq, side, sa, sd - s_exec, ba, bd - b_exec, up, add_best, ask1, bid1])
     return out
 
 
@@ -230,30 +235,7 @@ def _features(rows: list, lo: float, hi: float) -> dict:
     return f
 
 
-def day_result(data_dir, day: str, code: str, progress=lambda m: None) -> dict | None:
-    """1日分：連と通常時の、3つの窓の数字。data/lab/flex/{日付}_{銘柄}.json に残す（2回目からは速い）。"""
-    from .boardsim import groups
-    cache = flex_dir(data_dir) / f"{day}_{code}.json"
-    if cache.exists():
-        d = json.loads(cache.read_text(encoding="utf-8"))
-        if d.get("v") == VERSION:
-            return d
-    ren, base, trades = _times(code, day, data_dir)
-    if not ren and not base:
-        return None
-    want = set()
-    for e in ren + base:
-        for _, _, a, b in WINDOWS:
-            want.update(range(e["t"] + a - 1, e["t"] + b + 1))
-    grp = groups(data_dir, day).get(code)
-    ymd = day.replace("-", "")
-    key = f"{FLEX_PREFIX}{ymd[:4]}/{ymd[4:6]}/{ymd[6:]}/{ymd}_1_{grp}.pcap.gz"
-    progress(f"  {day}：連 {len(ren)}回・通常時 {len(base)}回。FLEXを読んでいます（数分）")
-    proc, f = _open_s3(key)
-    try:
-        rows = scan(f, code, want, progress)
-    finally:
-        proc.kill()
+def _result(day: str, code: str, ren: list, base: list, rows: list, trades: list) -> dict:
     rows.sort(key=lambda r: r[0])
     out = []
     for e in ren + base:
@@ -268,74 +250,148 @@ def day_result(data_dir, day: str, code: str, progress=lambda m: None) -> dict |
         lo, hi = e["t"] - 29, e["t"] + 1
         i, j = bisect.bisect_left(tts, lo), bisect.bisect_left(tts, hi)
         chk.append([sum(x[2] for x in trades[i:j]), e["w"]["during"]["trade_qty"]])
-    d = dict(v=VERSION, day=day, code=code, events=out, check=chk)
-    cache.write_text(json.dumps(d, separators=(",", ":")), encoding="utf-8")
-    return d
+    return dict(v=VERSION, day=day, code=code, events=out, check=chk)
 
 
-def _mean(vals):
+def day_results(data_dir, day: str, codes: list[str], progress=lambda m: None) -> list[dict]:
+    """1日分：連が出た銘柄だけ、FLEXのファイル（グループ）ごとに1回ずつ読んで、3つの窓の数字を出す。
+    銘柄ごとに data/lab/flex/{日付}_{銘柄}.json に残す（2回目からは速い）。連のない銘柄は「なし」と残す。"""
+    from .boardsim import groups, load_board, load_trades
+    d = flex_dir(data_dir)
+    out, need = [], []
+    for c in codes:
+        f = d / f"{day}_{c}.json"
+        if f.exists():
+            x = json.loads(f.read_text(encoding="utf-8"))
+            if x.get("v") == VERSION:
+                if x.get("events"):
+                    out.append(x)
+                continue
+        need.append(c)
+    if not need:
+        return out
+    gmap = groups(data_dir, day)
+    need = [c for c in need if c in gmap]
+    load_trades(data_dir, day, need, progress, keep=False)
+    load_board(data_dir, day, need, progress)
+    todo: dict = {}
+    for c in need:
+        ren, base, trades = _times(c, day, data_dir)
+        if not ren:
+            (d / f"{day}_{c}.json").write_text(json.dumps(dict(v=VERSION, day=day, code=c, events=[])), encoding="utf-8")
+            continue
+        todo[c] = (ren, base, trades)
+    by_grp: dict = {}
+    for c in todo:
+        by_grp.setdefault(gmap[c], []).append(c)
+    ymd = day.replace("-", "")
+    for gi, (grp, cs) in enumerate(sorted(by_grp.items()), 1):
+        wants = {}
+        for c in cs:
+            ren, base, _ = todo[c]
+            w = set()
+            for e in ren + base:
+                for _, _, a, b in WINDOWS:
+                    w.update(range(e["t"] + a - 1, e["t"] + b + 1))
+            wants[c] = w
+        n_ren = sum(len(todo[c][0]) for c in cs)
+        progress(f"  {day}：ファイル {gi}/{len(by_grp)}（{'・'.join(cs)}・連 {n_ren}回）を読んでいます（数分）")
+        key = f"{FLEX_PREFIX}{ymd[:4]}/{ymd[4:6]}/{ymd[6:]}/{ymd}_1_{grp}.pcap.gz"
+        proc, f = _open_s3(key)
+        try:
+            rows = scan_multi(f, wants, progress)
+        finally:
+            proc.kill()
+        for c in cs:
+            ren, base, trades = todo[c]
+            r = _result(day, c, ren, base, rows.get(c, []), trades)
+            (d / f"{day}_{c}.json").write_text(json.dumps(r, separators=(",", ":")), encoding="utf-8")
+            out.append(r)
+    return out
+
+
+def _median(vals):
     v = [x for x in vals if x is not None]
-    return sum(v) / len(v) if v else None
+    return statistics.median(v) if v else None
+
+
+def _ratios(r: dict) -> list[dict]:
+    """銘柄・日ごとに、通常時の平均を1とした倍率にする（大きい銘柄と小さい銘柄を同じ物差しで比べるため）。"""
+    base = [e for e in r["events"] if e["group"] == "base"]
+    norm = {}
+    for key, _ in METRICS:
+        v = [e["w"][w].get(key) for e in base for w, _, _, _ in WINDOWS]
+        v = [x for x in v if x is not None]
+        norm[key] = sum(v) / len(v) if v else None
+    out = []
+    for e in r["events"]:
+        if e["group"] == "base":
+            continue
+        w = {}
+        for wn, _, _, _ in WINDOWS:
+            w[wn] = {k: (e["w"][wn][k] / norm[k] if e["w"][wn].get(k) is not None and norm[k] else None)
+                     for k, _ in METRICS}
+        out.append(dict(group=e["group"], day=r["day"], code=r["code"], w=w))
+    return out
 
 
 def summarize(results: list[dict]) -> dict:
-    days = sorted(r["day"] for r in results)
+    days = sorted({r["day"] for r in results})
     half = days[len(days) // 2] if len(days) > 1 else None
-    evs = [dict(e, day=r["day"]) for r in results for e in r["events"]]
-    n = {g: sum(1 for e in evs if e["group"] == g) for g, _ in GROUPS}
+    evs = [x for r in results for x in _ratios(r)]
+    n = {g: sum(1 for e in evs if e["group"] == g) for g in ("up", "flat")}
     tables = []
     for wname, wlabel, _, _ in WINDOWS:
         rows = []
         for key, label in METRICS:
-            cells = {g: _mean([e["w"][wname].get(key) for e in evs if e["group"] == g]) for g, _ in GROUPS}
+            cells = {g: _median([e["w"][wname].get(key) for e in evs if e["group"] == g]) for g in ("up", "flat")}
             halves = []
             for part in ((lambda d: d < half), (lambda d: d >= half)) if half else ():
-                u = _mean([e["w"][wname].get(key) for e in evs if e["group"] == "up" and part(e["day"])])
-                fl = _mean([e["w"][wname].get(key) for e in evs if e["group"] == "flat" and part(e["day"])])
+                u = _median([e["w"][wname].get(key) for e in evs if e["group"] == "up" and part(e["day"])])
+                fl = _median([e["w"][wname].get(key) for e in evs if e["group"] == "flat" and part(e["day"])])
                 halves.append(None if u is None or fl is None else u - fl)
             same = (len(halves) == 2 and None not in halves and halves[0] * halves[1] > 0)
             rows.append(dict(key=key, label=label, **cells, halves=halves, same=same))
         tables.append(dict(name=wname, label=wlabel, rows=rows))
     chk = [c for r in results for c in r.get("check", [])]
     ok = sum(1 for a, b in chk if abs(a - b) <= max(100, a * 0.02))
-    return dict(days=days, n=n, tables=tables, check=(ok, len(chk)))
+    return dict(days=days, n=n, symbols=len({r["code"] for r in results}), tables=tables, check=(ok, len(chk)))
 
 
 def _fmt(v):
-    if v is None:
-        return "—"
-    return f"{v:,.0f}" if abs(v) >= 100 else f"{v:,.1f}"
+    return "—" if v is None else f"{v:.2f}"
 
 
-def run(data_dir, code: str = "9984", ndays: int = 20) -> int:
+def run(data_dir, top: int = 40, ndays: int = 20) -> int:
     from .boardsim import days as board_days
+    from .s3lab import top_symbols
     sel = board_days(data_dir)[-max(1, ndays):]
-    print(f"▼ 連の1秒の中身（{code}・{sel[0]}〜{sel[-1]}・{len(sel)}日）研究専用。1日数分かかります（2回目からは速い）")
+    print(f"▼ 連の1秒の中身（売買代金の上位{top}銘柄・{sel[0]}〜{sel[-1]}・{len(sel)}日）研究専用")
+    print("  連が出た銘柄のファイルだけ読みます。1日あたり数分〜数十分（途中で止めても、読み終わった分は残ります）")
     results = []
     for n, day in enumerate(sel, 1):
         print(f"[{n}/{len(sel)}] {day}")
         try:
-            r = day_result(data_dir, day, code, print)
+            codes = [c for c in top_symbols(data_dir, day, top) if len(c) == 4][:top]
+            results += day_results(data_dir, day, codes, print)
         except Exception as e:
             print(f"  {day} は読めませんでした：{e}")
-            continue
-        if r:
-            results.append(r)
     if not results:
         print("結果がありません")
         return 1
     s = summarize(results)
     ok, tot = s["check"]
     print(f"\n確認：連の最中の約定数量が、FLEXと歩み値で合った回数 {ok}/{tot}")
-    print(f"回数：伸びた {s['n']['up']}回／伸びなかった {s['n']['flat']}回／通常時 {s['n']['base']}回（すべて平均）")
-    print("「前半・後半」は、伸びた−伸びなかった の差が前半の日と後半の日で同じ向きか（○同じ・×違う）\n")
+    print(f"連：伸びた {s['n']['up']}回／伸びなかった {s['n']['flat']}回（{s['symbols']}銘柄）")
+    print("数字は「その銘柄・その日の通常時を 1.00 とした倍率」の中央値（2.00 なら通常時の2倍）")
+    print("「前半の差 / 後半の差」は 伸びた−伸びなかった。前半の日と後半の日で同じ向きなら ○\n")
     for t in s["tables"]:
         print(f"■ {t['label']}")
-        print(f"  {'':44s}{'伸びた':>10s}{'伸びなかった':>10s}{'通常時':>10s}   前半の差 / 後半の差")
+        print(f"  {'':40s}{'伸びた':>8s}{'伸びなかった':>8s}   前半の差 / 後半の差")
         for r in t["rows"]:
             h = r["halves"]
-            hs = " / ".join(_fmt(x) for x in h) if h else "—"
-            print(f"  {r['label']:44s}{_fmt(r['up']):>10s}{_fmt(r['flat']):>12s}{_fmt(r['base']):>10s}   {hs} {'○' if r['same'] else '×'}")
+            hs = " / ".join("—" if x is None else f"{x:+.2f}" for x in h) if h else "—"
+            print(f"  {r['label']:40s}{_fmt(r['up']):>8s}{_fmt(r['flat']):>10s}     {hs} {'○' if r['same'] else '×'}")
         print()
     print("※ 注文の追加・取消・約定は、値段ごとの板の増減からの推定です。見つかった違いは「確かめる候補」で、売買の条件には使いません。")
     print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
