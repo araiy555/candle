@@ -87,12 +87,15 @@ def _open_s3(key: str):
     return proc, gzip.GzipFile(fileobj=proc.stdout)
 
 
-def peek(key: str = "flex/2026/06/16/20260616_1_001.pcap.gz", count: int = 3000, show_n: int = 40) -> int:
+def peek(key: str = "flex/2026/06/16/20260616_1_001.pcap.gz", count: int = 3000, show_n: int = 40,
+         code: str | None = None) -> int:
     """FLEX元データの先頭を読んで、電文がどう並んでいるかを表示する（読み取りだけ・途中で止める）。"""
     from datetime import datetime, timedelta, timezone
     jst = timezone(timedelta(hours=9))
     proc, f = _open_s3(key)
     lens, dests, heads = Counter(), Counter(), Counter()
+    types, codes, tagc = Counter(), Counter(), Counter()
+    shown_msg = 0
     first = last = None
     n = 0
     try:
@@ -105,13 +108,24 @@ def peek(key: str = "flex/2026/06/16/20260616_1_001.pcap.gz", count: int = 3000,
             lens[len(body) // 50 * 50] += 1
             dests[f"{ip}:{port}"] += 1
             heads[show(body[:12], 12)] += 1
-            if n <= show_n:
+            for m in messages(body):
+                types[m["type"]] += 1
+                codes[m["code"]] += 1
+                for k in m["tags"]:
+                    tagc[k] += 1
+                for k in m["unknown"]:
+                    tagc["?" + k] += 1
+                if code and m["code"] == code and shown_msg < show_n:
+                    shown_msg += 1
+                    print(f"{t} 種別{m['type']} 場{m['session']} {m['code']} {_brief(m['tags'])}")
+            if not code and n <= show_n:
                 print(f"{n:4d} {t} {ip}:{port} {len(body)}バイト")
                 print(f"     {show(body, 200)}")
-                for st in find_user_data(body)[:2]:
-                    tags, _ = parse_tags(body, st)
-                    print(f"     ヘッダ（NOの前の40バイト）: {show(body[max(0, st - 40):st], 40)}")
-                    print(f"     タグ: {tags}"[:600])
+                for m in list(messages(body))[:3]:
+                    print(f"     電文: 通番{m['seq']} 種別{m['type']} 取引所{m['exch']} 場{m['session']} "
+                          f"区分{m['kind']} 銘柄[{m['code']}] {_brief(m['tags'])}"[:600])
+                    if m["unknown"]:
+                        print(f"     読めないタグ: {m['unknown']}")
     except Exception as e:
         print(f"読めませんでした：{e}")
         return 1
@@ -121,10 +135,32 @@ def peek(key: str = "flex/2026/06/16/20260616_1_001.pcap.gz", count: int = 3000,
     print("宛先：", "  ".join(f"{k}×{v}" for k, v in dests.most_common(5)))
     print("電文の長さ（50バイトごと）：", "  ".join(f"{k}〜×{v}" for k, v in sorted(lens.items())[:15]))
     print("電文の先頭12バイトの種類（多い順）：")
-    for k, v in heads.most_common(15):
+    for k, v in heads.most_common(8):
         print(f"  {v:5d}  {k}")
+    print("電文種別：", "  ".join(f"{k or '空'}×{v}" for k, v in types.most_common()))
+    print("銘柄（多い順）：", "  ".join(f"{k or '空'}×{v}" for k, v in codes.most_common(15)))
+    print("タグ（?は読めなかったもの）：", "  ".join(f"{k}×{v}" for k, v in tagc.most_common(30)))
     print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
     return 0
+
+
+def _brief(tags: dict) -> str:
+    """タグを短く：現在値・売買高・1本目の売り買い。"""
+    out = []
+    if "4P" in tags:
+        p = tags["4P"]
+        out.append(f"現在値{price_yen(p['unit'], p['price'])}@{p['time']}")
+    if "VL" in tags:
+        out.append(f"出来高{qty_n(tags['VL']['unit'], tags['VL']['value'])}")
+    for q in ("Q1", "Q2"):
+        if q in tags:
+            s, b = tags[q]["sell"], tags[q]["buy"]
+            out.append(f"{q} 売{price_yen(s['unit'], s['price'])}×{qty_n(s['qunit'], s['qty'])}"
+                       f" 買{price_yen(b['unit'], b['price'])}×{qty_n(b['qunit'], b['qty'])}")
+    rest = [k for k in tags if k not in ("4P", "VL", "Q1", "Q2")]
+    if rest:
+        out.append("他:" + ",".join(rest))
+    return " ".join(out)
 
 
 # --- ユーザデータ部（タグ）の読み方（リアル情報（Standard）編 2.2〜2.4） ---------------------------
@@ -178,6 +214,78 @@ def parse_tags(buf: bytes, pos: int = 0) -> tuple[dict, int]:
             out[tag] = dict(status=b[5:7].decode().strip(), flag=b[7:9].decode().strip())
         pos += n
     return out, pos
+
+
+# --- 電文の区切り方（共通編 5.3.1〜5.3.5） ------------------------------------------------------
+# <DC1>[業務ヘッダ 39バイト]<DC2>[タグ1]<DC3>[タグ2]<DC3>…<DC1>
+# 業務ヘッダ：電文長6・電文通番11・電文種別3・取引所コード1・場区分2・銘柄区分4・銘柄コード12（右寄せ）
+DC1, DC2, DC3 = 0x11, 0x12, 0x13
+HEAD_LEN = 39
+
+
+def price_yen(unit: str, v):
+    """値段（整数10桁＋小数4桁）を円にする。単位フラグは「小数のどこまで意味があるか」だけなので割るのは常に1万。"""
+    return None if not isinstance(v, int) else v / 10000
+
+
+def qty_n(unit: str, v):
+    """数量・売買高：単位フラグ k なら 数値×10^k。"""
+    if not isinstance(v, int):
+        return None
+    return v * 10 ** int(unit) if unit.isdigit() else v
+
+
+def parse_tag(b: bytes):
+    """タグ1つ（IDから始まる）を読む。知らないタグは None。"""
+    tag = b[:2].decode("ascii", "replace")
+    if tag == "NO":
+        return tag, _num(b[2:10])
+    if tag[:1] == "Q" and tag[1:] in tuple("123456789A") and len(b) >= 96:
+        return tag, dict(sell=_quote(b[4:50]), buy=_quote(b[50:96]))
+    if tag == "4P" and len(b) >= 104:
+        return tag, dict(unit=b[75:76].decode().strip(), price=_num(b[76:90]), time=b[91:103].decode().strip(),
+                         chg=b[103:104].decode().strip())
+    if tag in ("VL", "VA") and len(b) >= 26:
+        return tag, dict(unit=b[5:6].decode().strip(), value=_num(b[6:20]), time=b[20:26].decode().strip())
+    if tag == "VW" and len(b) >= 20:
+        return tag, dict(unit=b[5:6].decode().strip(), value=_num(b[6:20]))
+    if tag == "QM" and len(b) >= 61:
+        return tag, dict(sell_unit=b[17:18].decode().strip(), sell=_num(b[18:32]),
+                         buy_unit=b[46:47].decode().strip(), buy=_num(b[47:61]))
+    if tag == "QO" and len(b) >= 61:
+        return tag, dict(over_unit=b[17:18].decode().strip(), over=_num(b[18:32]),
+                         under_unit=b[46:47].decode().strip(), under=_num(b[47:61]))
+    if tag == "ST" and len(b) >= 9:
+        return tag, dict(status=b[5:7].decode().strip(), flag=b[7:9].decode().strip())
+    return tag, None
+
+
+def messages(body: bytes):
+    """パケットの中の電文を全部取り出す。1つずつ dict（通番・種別・場・銘柄区分・銘柄コード・タグ）で返す。"""
+    i = body.find(bytes([DC1]))
+    while 0 <= i < len(body):
+        h = body[i + 1:i + 1 + HEAD_LEN]
+        if len(h) < HEAD_LEN or body[i + 1 + HEAD_LEN:i + 2 + HEAD_LEN] != bytes([DC2]):
+            i = body.find(bytes([DC1]), i + 1)
+            continue
+        st = i + 2 + HEAD_LEN
+        end = body.find(bytes([DC1]), st)
+        if end < 0:
+            end = len(body)
+        tags, unknown = {}, []
+        for part in body[st:end].split(bytes([DC3])):
+            if len(part) < 2:
+                continue
+            k, v = parse_tag(part)
+            if v is None:
+                unknown.append(k)
+            else:
+                tags[k] = v
+        d = lambda a, b: h[a:b].decode("ascii", "replace").strip()
+        yield dict(length=_num(h[0:6]), seq=d(6, 17), type=d(17, 20), exch=d(20, 21), session=d(21, 23),
+                   kind=d(23, 27), code=d(27, 39), tags=tags, unknown=unknown)
+        # 次の電文：終わりの DC1 から探す（開始の DC1 と兼ねていても、別に並んでいても読める）
+        i = end if end < len(body) else -1
 
 
 def find_user_data(body: bytes) -> list[int]:

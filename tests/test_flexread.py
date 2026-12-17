@@ -33,3 +33,23 @@ def test_parse_tags_reads_no_quotes_and_volume():
     tags, end = parse_tags(body, st[0])
     assert tags["NO"] == 42 and tags["Q1"]["sell"]["price"] == 5991 and tags["Q1"]["buy"]["qty"] == 1200
     assert tags["VL"]["value"] == 123456 and body[end:end + 1] == b"\x03"
+
+
+def test_messages_split_by_control_codes_and_scale_units():
+    from candle.flexread import messages, price_yen, qty_n
+
+    def side(price, qty, qunit="0"):
+        return b"1" + b"0" + f"{price:014d}".encode() + b"+" + b"090001123456" + b"1" + qunit.encode() + f"{qty:014d}".encode() + b"+"
+    head = f"{'':>6}{'00100000001':11}1001010111{'7203':>12}".encode()
+    assert len(head) == 39
+    q1 = b"Q1  " + side(59910000, 3) + side(59900000, 12, "2")
+    m1 = b"\x11" + head + b"\x12" + b"NO00000042" + b"\x13" + q1 + b"\x13" + b"ZZ123" + b"\x11"
+    head2 = f"{'':>6}{'00100000002':11}1001010111{'6758':>12}".encode()
+    m2 = b"\x11" + head2 + b"\x12" + b"NO00000043" + b"\x11"
+    got = list(messages(m1 + m2))
+    assert [g["code"] for g in got] == ["7203", "6758"]
+    a = got[0]
+    assert a["type"] == "100" and a["session"] == "01" and a["kind"] == "0111" and a["tags"]["NO"] == 42
+    s, b = a["tags"]["Q1"]["sell"], a["tags"]["Q1"]["buy"]
+    assert price_yen(s["unit"], s["price"]) == 5991.0 and qty_n(b["qunit"], b["qty"]) == 1200
+    assert a["unknown"] == ["ZZ"]

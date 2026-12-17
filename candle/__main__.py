@@ -194,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("flexpeek", help="S3のFLEX元データ（pcap.gz）の先頭を読んで、電文の並び方を表示する（読み取りだけ）")
     p.add_argument("key", nargs="?", default="flex/2026/06/16/20260616_1_001.pcap.gz")
     p.add_argument("count", nargs="?", type=int, default=3000)
+    p.add_argument("code", nargs="?", default=None, help="この銘柄コードの電文だけ表示（例 7203）")
     sub.add_parser("boardup", help="保存した板（data/boardsave/）を今すぐS3に送る")
     sub.add_parser("boardcheck", help="S3に書き込めるかを小さなファイルで確かめる")
     p = sub.add_parser("s3probe", help="S3の板データなどの場所と中身の形を調べる（読み取りだけ）")
@@ -480,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
         return bincheck(args.day, args.group)
     elif args.cmd == "flexpeek":
         from .flexread import peek
-        return peek(args.key, args.count)
+        return peek(args.key, args.count, code=args.code)
     elif args.cmd == "boardup":
         from .boardsave import upload_now
         return upload_now(cfg.data_dir)
