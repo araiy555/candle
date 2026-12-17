@@ -19,3 +19,17 @@ def test_reads_nanosecond_pcap_with_and_without_vlan():
     assert [(g[1], g[2], g[3], g[4]) for g in got] == [(123456789, "239.1.2.3", 50001, b"\x02ABC123\x03"),
                                                        (5, "239.1.2.3", 50001, b"XYZ")]
     assert show(b"\x02AB") == "\\x02AB"
+
+
+def test_parse_tags_reads_no_quotes_and_volume():
+    from candle.flexread import parse_tags, find_user_data
+
+    def side(price, qty):
+        return b"1" + b"0" + f"{price:014d}".encode() + b"+" + b"090001123456" + b"1" + b"0" + f"{qty:014d}".encode() + b"+"
+    q1 = b"Q1  " + side(5991, 300) + side(5990, 1200)
+    vl = b"VL  " + b" 0" + f"{123456:014d}".encode() + b"090001" + b" "
+    body = b"\x02HEADER7203\x1f" + b"NO00000042" + q1 + vl + b"\x03"
+    st = find_user_data(body)
+    tags, end = parse_tags(body, st[0])
+    assert tags["NO"] == 42 and tags["Q1"]["sell"]["price"] == 5991 and tags["Q1"]["buy"]["qty"] == 1200
+    assert tags["VL"]["value"] == 123456 and body[end:end + 1] == b"\x03"

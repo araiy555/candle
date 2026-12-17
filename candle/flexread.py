@@ -108,6 +108,10 @@ def peek(key: str = "flex/2026/06/16/20260616_1_001.pcap.gz", count: int = 3000,
             if n <= show_n:
                 print(f"{n:4d} {t} {ip}:{port} {len(body)}バイト")
                 print(f"     {show(body, 200)}")
+                for st in find_user_data(body)[:2]:
+                    tags, _ = parse_tags(body, st)
+                    print(f"     ヘッダ（NOの前の40バイト）: {show(body[max(0, st - 40):st], 40)}")
+                    print(f"     タグ: {tags}"[:600])
     except Exception as e:
         print(f"読めませんでした：{e}")
         return 1
@@ -121,3 +125,66 @@ def peek(key: str = "flex/2026/06/16/20260616_1_001.pcap.gz", count: int = 3000,
         print(f"  {v:5d}  {k}")
     print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
     return 0
+
+
+# --- ユーザデータ部（タグ）の読み方（リアル情報（Standard）編 2.2〜2.4） ---------------------------
+# タグは「NO」〜「YI」の順に、決まった長さで並ぶ。
+TAG_LEN = {"NO": 10, "ST": 26, "4P": 107, "QM": 62, "QO": 62, "VL": 27, "VA": 27, "VW": 52,
+           **{f"Q{c}": 96 for c in "123456789A"}}
+
+
+def _num(b: bytes):
+    s = b.decode("ascii", "replace").strip()
+    if not s:
+        return None
+    try:
+        return int(s)
+    except ValueError:
+        return s
+
+
+def _quote(b: bytes) -> dict:
+    """気配の片側（46バイト）：変化フラグ・単位フラグ・値段・符号・時刻・気配フラグ・数量の単位フラグ・数量・符号。"""
+    return dict(chg=b[0:1].decode().strip(), unit=b[1:2].decode().strip(), price=_num(b[2:16]),
+                time=b[17:29].decode().strip(), flag=b[29:30].decode().strip(), qunit=b[30:31].decode().strip(),
+                qty=_num(b[31:45]))
+
+
+def parse_tags(buf: bytes, pos: int = 0) -> tuple[dict, int]:
+    """pos から並んでいるタグを読む。知らないタグが来たらそこで止める。(タグ→中身, 止まった位置) を返す。"""
+    out = {}
+    while pos + 2 <= len(buf):
+        tag = buf[pos:pos + 2].decode("ascii", "replace")
+        n = TAG_LEN.get(tag)
+        if n is None or pos + n > len(buf):
+            break
+        b = buf[pos:pos + n]
+        if tag == "NO":
+            out[tag] = _num(b[2:10])
+        elif tag[0] == "Q" and tag[1] in "123456789A":
+            out[tag] = dict(sell=_quote(b[4:50]), buy=_quote(b[50:96]))
+        elif tag == "4P":
+            out[tag] = dict(unit=b[75:76].decode().strip(), price=_num(b[76:90]), time=b[91:103].decode().strip(),
+                            chg=b[103:104].decode().strip())
+        elif tag in ("VL", "VA"):
+            out[tag] = dict(unit=b[5:6].decode().strip(), value=_num(b[6:20]), time=b[20:26].decode().strip())
+        elif tag == "VW":
+            out[tag] = dict(unit=b[5:6].decode().strip(), value=_num(b[6:20]))
+        elif tag == "QM":
+            out[tag] = dict(sell=_num(b[18:32]), buy=_num(b[47:61]))
+        elif tag == "QO":
+            out[tag] = dict(over=_num(b[18:32]), under=_num(b[47:61]))
+        elif tag == "ST":
+            out[tag] = dict(status=b[5:7].decode().strip(), flag=b[7:9].decode().strip())
+        pos += n
+    return out, pos
+
+
+def find_user_data(body: bytes) -> list[int]:
+    """電文の中で「NO」タグ（NO＋数字8桁）が始まる位置を全部返す（業務ヘッダの後ろ）。"""
+    out, i = [], body.find(b"NO")
+    while i >= 0:
+        if body[i + 2:i + 10].strip().isdigit():
+            out.append(i)
+        i = body.find(b"NO", i + 1)
+    return out
