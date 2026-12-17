@@ -198,6 +198,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("flexday", help="1銘柄・1日：FLEX元データから板を作り、今までの板と1秒ずつ比べる（読み取りだけ）")
     p.add_argument("code", nargs="?", default="9984")
     p.add_argument("day", nargs="?", default="2026-06-16")
+    p = sub.add_parser("flexren", help="連の1秒の中身：FLEX元データで連の前後の追加・取消・約定を数える（研究専用）")
+    p.add_argument("code", nargs="?", default="9984")
+    p.add_argument("ndays", nargs="?", type=int, default=20)
     sub.add_parser("boardup", help="保存した板（data/boardsave/）を今すぐS3に送る")
     sub.add_parser("boardcheck", help="S3に書き込めるかを小さなファイルで確かめる")
     p = sub.add_parser("s3probe", help="S3の板データなどの場所と中身の形を調べる（読み取りだけ）")
@@ -488,6 +491,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "flexday":
         from .flexread import day_check
         return day_check(cfg.data_dir, args.day, args.code)
+    elif args.cmd == "flexren":
+        from .flexren import run as flexren_run
+        return flexren_run(cfg.data_dir, args.code, args.ndays)
     elif args.cmd == "boardup":
         from .boardsave import upload_now
         return upload_now(cfg.data_dir)
