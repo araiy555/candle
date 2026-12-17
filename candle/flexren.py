@@ -101,7 +101,7 @@ def scan(stream, code: str, want: set, progress=lambda m: None) -> list:
     return scan_multi(stream, {code: want}, progress).get(code, [])
 
 
-def scan_multi(stream, wants: dict, progress=lambda m: None) -> dict:
+def scan_multi(stream, wants: dict, progress=lambda m: None, stats: dict | None = None) -> dict:
     """FLEXの1ファイルを1回だけ読んで、複数の銘柄の「欲しい秒」の電文ごとの増減を取り出す。銘柄→行のリスト。
     行＝[時刻(秒・小数), 約定数量, 約定の向き(+1買い/-1売り/0), 売り追加, 売り取消, 買い追加, 買い取消,
          売り気配が上がった(1食べた/2消えた/0), 新しい売り気配への追加, 売り気配, 買い気配]"""
@@ -163,6 +163,8 @@ def scan_multi(stream, wants: dict, progress=lambda m: None) -> dict:
                 up = 1 if side > 0 else 2
             add_best = max(0, sper.get(ask1, 0)) if ask1 else 0
             out[c].append([tsec + ns / 1e9, tq, side, sa, sd - s_exec, ba, bd - b_exec, up, add_best, ask1, bid1])
+    if stats is not None:
+        stats["packets"] = n_pkt
     return out
 
 
@@ -263,7 +265,8 @@ def day_results(data_dir, day: str, codes: list[str], progress=lambda m: None) -
         f = d / f"{day}_{c}.json"
         if f.exists():
             x = json.loads(f.read_text(encoding="utf-8"))
-            if x.get("v") == VERSION:
+            empty = (not x["packets"]) if "packets" in x else x.get("events") and all(e["w"][w]["msgs"] == 0 for e in x["events"] for w, _, _, _ in WINDOWS)
+            if x.get("v") == VERSION and not empty:      # 中身が全部0のもの（ファイルが読めなかった）は読み直す
                 if x.get("events"):
                     out.append(x)
                 continue
@@ -298,13 +301,19 @@ def day_results(data_dir, day: str, codes: list[str], progress=lambda m: None) -
         progress(f"  {day}：ファイル {gi}/{len(by_grp)}（{'・'.join(cs)}・連 {n_ren}回）を読んでいます（数分）")
         key = f"{FLEX_PREFIX}{ymd[:4]}/{ymd[4:6]}/{ymd[6:]}/{ymd}_1_{grp}.pcap.gz"
         proc, f = _open_s3(key)
+        stats: dict = {}
         try:
-            rows = scan_multi(f, wants, progress)
+            rows = scan_multi(f, wants, progress, stats)
         finally:
             proc.kill()
+        if not stats.get("packets") or not any(rows.get(c) for c in cs):
+            progress(f"    このファイルは読めませんでした（{key}）。この銘柄は飛ばします（保存しません）")
+            continue
+        progress(f"    {stats['packets']:,}パケット読みました")
         for c in cs:
             ren, base, trades = todo[c]
             r = _result(day, c, ren, base, rows.get(c, []), trades)
+            r["packets"] = stats["packets"]
             (d / f"{day}_{c}.json").write_text(json.dumps(r, separators=(",", ":")), encoding="utf-8")
             out.append(r)
     return out

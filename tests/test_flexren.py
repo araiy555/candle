@@ -101,3 +101,19 @@ def test_day_results_reads_each_file_once_and_caches(tmp_path, monkeypatch):
     assert opened == ["flex/2026/06/16/20260616_1_001.pcap.gz"]
     assert sorted(r["code"] for r in got) == ["7203", "9984"]
     assert fr.day_results(tmp_path, "2026-06-16", ["9984", "7203", "6758"]) and len(opened) == 1
+
+
+def test_day_results_skips_unreadable_file_without_saving(tmp_path, monkeypatch):
+    import candle.boardsim as bs
+    import candle.flexren as fr
+
+    class P:
+        def kill(self):
+            pass
+    monkeypatch.setattr(bs, "groups", lambda d, day: {"9984": "001"})
+    monkeypatch.setattr(bs, "load_board", lambda *a, **k: {})
+    monkeypatch.setattr(bs, "load_trades", lambda *a, **k: {})
+    monkeypatch.setattr(fr, "_times", lambda c, day, d: ([dict(t=36000, group="up", after300=0.1)], [], []))
+    monkeypatch.setattr(fr, "_open_s3", lambda key: (P(), io.BytesIO(b"")))
+    assert fr.day_results(tmp_path, "2026-06-16", ["9984"]) == []
+    assert not (tmp_path / "lab" / "flex" / "2026-06-16_9984.json").exists()
