@@ -296,3 +296,141 @@ def find_user_data(body: bytes) -> list[int]:
             out.append(i)
         i = body.find(b"NO", i + 1)
     return out
+
+
+# --- 1銘柄・1日の読み取り確認：FLEXから作った1秒ごとの板を、今まで使ってきた6月の板（sec2）と比べる ---------------
+def _side_sum(state: dict, side: str, n: int):
+    tot = 0
+    for q in ("Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "QA")[:n]:
+        v = state.get(q)
+        if v:
+            tot += qty_n(v[side]["qunit"], v[side]["qty"]) or 0
+    return tot
+
+
+def _snap(state: dict) -> list:
+    """今の板 → [売り1, 買い1, 売り1数量, 買い1数量, 売り5本合計, 買い5本合計, 売り10本合計, 買い10本合計]。"""
+    q1 = state.get("Q1")
+    if not q1:
+        return [0.0, 0.0, 0, 0, 0, 0, 0, 0]
+    s, b = q1["sell"], q1["buy"]
+    return [price_yen(s["unit"], s["price"]) or 0.0, price_yen(b["unit"], b["price"]) or 0.0,
+            qty_n(s["qunit"], s["qty"]) or 0, qty_n(b["qunit"], b["qty"]) or 0,
+            _side_sum(state, "sell", 5), _side_sum(state, "buy", 5),
+            _side_sum(state, "sell", 10), _side_sum(state, "buy", 10)]
+
+
+def flex_seconds(stream, code: str, progress=lambda m: None) -> dict:
+    """FLEXの1ファイル（ほどいたもの）から、1銘柄の板を1秒ごと（その秒の最後の状態）にまとめる。"""
+    from datetime import datetime, timedelta, timezone
+    jst = timezone(timedelta(hours=9))
+    pad = code.rjust(12).encode()
+    state, secs = {}, {}
+    trades, last_price, volume, last_no = 0, None, None, -1
+    n_msg = n_old = n_pkt = 0
+    for sec, ns, _ip, _port, body in packets(stream):
+        n_pkt += 1
+        if n_pkt % 500000 == 0:
+            progress(f"  {n_pkt:,}パケット読みました")
+        if pad not in body:
+            continue
+        t = datetime.fromtimestamp(sec, jst)
+        tsec = t.hour * 3600 + t.minute * 60 + t.second
+        for m in messages(body):
+            if m["code"] != code or m["type"] != "100":
+                continue
+            n_msg += 1
+            no = m["tags"].get("NO")
+            if isinstance(no, int):
+                if no <= last_no:
+                    n_old += 1          # 追い越し・重複（新しい状態を古いもので上書きしない）
+                    continue
+                last_no = no
+            for k, v in m["tags"].items():
+                if k[0] == "Q" and k[1:] in tuple("123456789A"):
+                    state[k] = v
+            if "4P" in m["tags"]:
+                p = m["tags"]["4P"]
+                if isinstance(p["price"], int):
+                    trades += 1
+                    last_price = price_yen(p["unit"], p["price"])
+            if "VL" in m["tags"]:
+                volume = qty_n(m["tags"]["VL"]["unit"], m["tags"]["VL"]["value"])
+            secs[tsec] = _snap(state)
+    return dict(secs=secs, msgs=n_msg, old=n_old, packets=n_pkt, trades=trades, last=last_price, volume=volume)
+
+
+def _hms(t: int) -> str:
+    return f"{t // 3600:02d}:{t % 3600 // 60:02d}:{t % 60:02d}"
+
+
+def day_check(data_dir, day: str = "2026-06-16", code: str = "9984") -> int:
+    """1銘柄・1日：FLEX元データから板を作り、今まで使ってきた板（sec2）と1秒ずつ比べる（読み取りだけ）。"""
+    from .boardsim import groups, load_board
+    gmap = groups(data_dir, day)
+    grp = gmap.get(code)
+    if not grp:
+        print(f"{day} の板データに {code} がありません")
+        return 1
+    ymd = day.replace("-", "")
+    key = f"{FLEX_PREFIX}{ymd[:4]}/{ymd[4:6]}/{ymd[6:]}/{ymd}_1_{grp}.pcap.gz"
+    print(f"▼ {code}（{day}）FLEX {key} を最後まで読みます（数分かかります）")
+    proc, f = _open_s3(key)
+    try:
+        got = flex_seconds(f, code, progress=print)
+    except Exception as e:
+        print(f"読めませんでした：{e}")
+        return 1
+    finally:
+        proc.kill()
+    secs = got["secs"]
+    print(f"\nパケット {got['packets']:,}件／{code}の電文 {got['msgs']:,}件（順番が前後して飛ばした {got['old']}件）")
+    print(f"約定の回数（現在値が変わった電文）{got['trades']:,}回／最後の値段 {got['last']}円／出来高 {got['volume']}株")
+    if not secs:
+        print(f"このファイルに {code} の電文がありませんでした（グループ {grp}）")
+        return 1
+    print(f"FLEXの板：{_hms(min(secs))} 〜 {_hms(max(secs))}　{len(secs):,}秒分")
+
+    board = load_board(data_dir, day, [code], progress=print).get(code, [])
+    print(f"今までの板（sec2）：{len(board):,}秒分\n")
+    # FLEX の状態を「その秒までの最新」で引けるようにする
+    keys = sorted(secs)
+    import bisect
+
+    def at(t):
+        i = bisect.bisect_right(keys, t) - 1
+        return secs[keys[i]] if i >= 0 else None
+
+    names = ["売り1値段", "買い1値段", "売り1数量", "買い1数量", "売り5本", "買い5本", "売り10本", "買い10本"]
+    same = [0] * 8
+    n = 0
+    diff_rows = []
+    for r in board:
+        t = int(r[0])
+        if not (9 * 3600 <= t < 15 * 3600 + 25 * 60) or (11 * 3600 + 30 * 60 <= t < 12 * 3600 + 30 * 60):
+            continue
+        fx = at(t)
+        if fx is None:
+            continue
+        n += 1
+        ok_all = True
+        for j in range(8):
+            a, b = float(r[1 + j]), float(fx[j])
+            ok = abs(a - b) <= max(0.01, abs(a) * 1e-6)
+            same[j] += ok
+            ok_all &= ok
+        if not ok_all and len(diff_rows) < 8:
+            diff_rows.append((t, r[1:9], fx))
+    if not n:
+        print("比べられる秒がありませんでした")
+        return 1
+    print(f"ザラ場 {n:,}秒で、同じ値だった割合：")
+    for j in range(8):
+        print(f"  {names[j]:6s} {same[j] / n * 100:6.1f}%")
+    if diff_rows:
+        print("\n違った秒の例（上：今までの板／下：FLEX）：")
+        for t, a, b in diff_rows:
+            print(f"  {_hms(t)}  {[round(x, 1) for x in a]}")
+            print(f"            {[round(x, 1) for x in b]}")
+    print("\n=== ここまで。この画面をそのまま貼り付けてください ===")
+    return 0

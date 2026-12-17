@@ -53,3 +53,25 @@ def test_messages_split_by_control_codes_and_scale_units():
     s, b = a["tags"]["Q1"]["sell"], a["tags"]["Q1"]["buy"]
     assert price_yen(s["unit"], s["price"]) == 5991.0 and qty_n(b["qunit"], b["qty"]) == 1200
     assert a["unknown"] == ["ZZ"]
+
+
+def test_flex_seconds_builds_board_per_second():
+    from candle.flexread import flex_seconds
+
+    def side(price, qty):
+        return b"1" + b"0" + f"{price * 10000:014d}".encode() + b"+" + b"090001123456" + b"1" + b"0" + f"{qty:014d}".encode() + b"+"
+
+    def msg(no, code, tags):
+        head = f"{'':>6}{'00100000001':11}1001010111{code:>12}".encode()
+        return b"\x11" + head + b"\x12" + b"\x13".join([f"NO{no:08d}".encode()] + tags) + b"\x11"
+    q1 = b"Q1  " + side(5991, 300) + side(5990, 1200)
+    q2 = b"Q2  " + side(5992, 100) + side(5989, 50)
+    q1b = b"Q1  " + side(5991, 200) + side(5990, 1200)
+    head = struct.pack("<IHHiIII", 0xA1B23C4D, 2, 4, 0, 0, 0x40000, 1)
+    t0 = 1781571600   # 2026-06-16 10:00:00 JST
+    data = (head + _pkt(msg(1, "9984", [q1, q2]), sec=t0) + _pkt(msg(1, "7203", [q1]), sec=t0)
+            + _pkt(msg(3, "9984", [q1b]), sec=t0 + 1) + _pkt(msg(2, "9984", [q1]), sec=t0 + 1))
+    got = flex_seconds(io.BytesIO(data), "9984")
+    s = got["secs"]
+    assert s[36000] == [5991.0, 5990.0, 300, 1200, 400, 1250, 400, 1250]
+    assert s[36001][2] == 200 and got["old"] == 1 and got["msgs"] == 3

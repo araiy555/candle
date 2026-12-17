@@ -195,6 +195,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("key", nargs="?", default="flex/2026/06/16/20260616_1_001.pcap.gz")
     p.add_argument("count", nargs="?", type=int, default=3000)
     p.add_argument("code", nargs="?", default=None, help="この銘柄コードの電文だけ表示（例 7203）")
+    p = sub.add_parser("flexday", help="1銘柄・1日：FLEX元データから板を作り、今までの板と1秒ずつ比べる（読み取りだけ）")
+    p.add_argument("code", nargs="?", default="9984")
+    p.add_argument("day", nargs="?", default="2026-06-16")
     sub.add_parser("boardup", help="保存した板（data/boardsave/）を今すぐS3に送る")
     sub.add_parser("boardcheck", help="S3に書き込めるかを小さなファイルで確かめる")
     p = sub.add_parser("s3probe", help="S3の板データなどの場所と中身の形を調べる（読み取りだけ）")
@@ -482,6 +485,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "flexpeek":
         from .flexread import peek
         return peek(args.key, args.count, code=args.code)
+    elif args.cmd == "flexday":
+        from .flexread import day_check
+        return day_check(cfg.data_dir, args.day, args.code)
     elif args.cmd == "boardup":
         from .boardsave import upload_now
         return upload_now(cfg.data_dir)
