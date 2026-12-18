@@ -9,6 +9,7 @@ FLEX電文の中身（業務ヘッダ・ユーザデータ部）の項目は「�
 """
 from __future__ import annotations
 
+import bisect
 import gzip
 import struct
 import subprocess
@@ -66,6 +67,66 @@ def packets(stream, limit: int | None = None):
         else:
             continue
         yield sec, ns, dst_ip, dport, body
+
+
+def find_messages(stream, codes, chunk: int = 64 << 20, stats: dict | None = None):
+    """速い読み方：パケットを1件ずつ分解せず、欲しい銘柄コードの電文だけを直接探す。
+    (銘柄コード, 秒, ナノ秒, 電文バイト列) を、ファイルの並び順（届いた順）に返す。統計は stats に入る。"""
+    head = stream.read(24)
+    if len(head) < 24:
+        return
+    magic = head[:4]
+    if magic in (b"\x4d\x3c\xb2\xa1", b"\xd4\xc3\xb2\xa1"):
+        fmt = "<III"
+    elif magic in (b"\xa1\xb2\x3c\x4d", b"\xa1\xb2\xc3\xd4"):
+        fmt = ">III"
+    else:
+        raise ValueError(f"PCAPではありません（先頭 {magic.hex()}）")
+    nano = magic in (b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d")
+    unpack = struct.Struct(fmt).unpack_from
+    progress_every = 1_000_000 if stats is not None and stats.get("show") else 0
+    pats = [(c, c.encode()) for c in codes]
+    buf = b""
+    while True:
+        more = stream.read(chunk)
+        buf += more
+        starts, secs, fracs = [], [], []
+        pos = 0
+        n = len(buf)
+        while pos + 16 <= n:
+            sec, frac, caplen = unpack(buf, pos)
+            if pos + 16 + caplen > n:
+                break
+            starts.append(pos + 16)
+            secs.append(sec)
+            fracs.append(frac)
+            pos += 16 + caplen
+        if stats is not None:
+            stats["packets"] = stats.get("packets", 0) + len(starts)
+            if progress_every and stats["packets"] // progress_every != (stats["packets"] - len(starts)) // progress_every:
+                print(f"    {stats['packets']:,}パケット", flush=True)
+        hits = []
+        for c, pat in pats:
+            i = buf.find(pat, 0, pos)
+            while i >= 0:
+                # 業務ヘッダ：DC1(1) 電文長6 通番11 種別3 取引所1 場2 区分4 銘柄コード12 DC2 → コードは DC1 の28〜39バイト後
+                for st in range(i - 36, i - 27):
+                    if st >= 0 and buf[st] == 0x11 and st + 40 < pos and buf[st + 40] == 0x12 \
+                            and buf[st + 28:st + 40].strip() == pat:
+                        hits.append((st, c))
+                        break
+                i = buf.find(pat, i + 1, pos)
+        hits.sort()
+        for st, c in hits:
+            k = bisect.bisect_right(starts, st) - 1
+            end = buf.find(b"\x11", st + 41, pos)
+            if end < 0:
+                end = pos
+            ns = fracs[k] if nano else fracs[k] * 1000
+            yield c, secs[k], ns, buf[st:end + 1]
+        if not more:
+            return
+        buf = buf[pos:]
 
 
 def show(b: bytes, n: int = 160) -> str:

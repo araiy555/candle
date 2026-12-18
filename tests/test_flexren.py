@@ -99,6 +99,12 @@ def test_day_results_reads_each_file_once_and_caches(tmp_path, monkeypatch):
     monkeypatch.setattr(fr, "_open_s3", lambda key: (opened.append(key) or P(), io.BytesIO(data)))
     got = fr.day_results(tmp_path, "2026-06-16", ["9984", "7203", "6758"])
     assert opened == ["flex/2026/06/16/20260616_1_001.pcap.gz"]
+    # 同時に読む形（別プロセス）でも同じ結果
+    import shutil
+    shutil.rmtree(tmp_path / "lab" / "flex")
+    got2 = fr.day_results(tmp_path, "2026-06-16", ["9984", "7203", "6758"], workers=2)
+    assert sorted(r["code"] for r in got2) == ["7203", "9984"]
+    assert [r["events"] for r in sorted(got2, key=lambda r: r["code"])] == [r["events"] for r in sorted(got, key=lambda r: r["code"])]
     assert sorted(r["code"] for r in got) == ["7203", "9984"]
     assert fr.day_results(tmp_path, "2026-06-16", ["9984", "7203", "6758"]) and len(opened) == 1
 

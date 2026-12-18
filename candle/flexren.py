@@ -23,7 +23,7 @@ import statistics
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .flexread import FLEX_PREFIX, _open_s3, messages, packets, price_yen, qty_n
+from .flexread import FLEX_PREFIX, _open_s3, find_messages, parse_tag, price_yen, qty_n
 
 JST = timezone(timedelta(hours=9))
 LEVELS = ("Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "QA")
@@ -34,6 +34,7 @@ BURST_MS = 10                   # 「集中」＝前の約定から10ミリ秒�
 BASE_STEP = 60
 BASE_GAP = 120
 VERSION = 1
+WORKERS = 3                     # FLEXのファイルを同時に読む数
 
 METRICS = (
     ("msgs", "板・値段の更新回数"),
@@ -101,70 +102,76 @@ def scan(stream, code: str, want: set, progress=lambda m: None) -> list:
     return scan_multi(stream, {code: want}, progress).get(code, [])
 
 
-def scan_multi(stream, wants: dict, progress=lambda m: None, stats: dict | None = None) -> dict:
+def scan_multi(stream, wants: dict, progress=lambda m: None, stats: dict | None = None, show: bool = True) -> dict:
     """FLEXの1ファイルを1回だけ読んで、複数の銘柄の「欲しい秒」の電文ごとの増減を取り出す。銘柄→行のリスト。
     行＝[時刻(秒・小数), 約定数量, 約定の向き(+1買い/-1売り/0), 売り追加, 売り取消, 買い追加, 買い取消,
          売り気配が上がった(1食べた/2消えた/0), 新しい売り気配への追加, 売り気配, 買い気配]"""
-    pads = [c.encode() for c in wants]
-    st = {c: dict(state={}, vol=None, no=-1) for c in wants}
+    # 速さのため：狙った秒以外の電文は、タグを切り分けて生のまま覚えるだけ（中身を読むのは狙った秒だけ）
+    st = {c: dict(raw={}, parsed={}, dirty=set(), vol=None, no=-1) for c in wants}
     out = {c: [] for c in wants}
-    n_pkt = 0
-    for sec, ns, _ip, _port, body in packets(stream):
-        n_pkt += 1
-        if n_pkt % 1000000 == 0:
-            progress(f"    {n_pkt:,}パケット")
-        if not any(p in body for p in pads):
+    fs = dict(show=show)
+    lv = {q.encode(): q for q in LEVELS}
+
+    def parsed(g):
+        for k in g["dirty"]:
+            g["parsed"][k] = parse_tag(g["raw"][k])[1]
+        g["dirty"].clear()
+        return g["parsed"]
+    for c, sec, ns, raw in find_messages(stream, list(wants), stats=fs):
+        if raw[18:21] != b"100":
             continue
-        for m in messages(body):
-            c = m["code"]
-            if c not in st or m["type"] != "100":
+        g = st[c]
+        tags = {}
+        for part in raw[41:].rstrip(b"\x11").split(b"\x13"):
+            tags[part[:2]] = part
+        nob = tags.get(b"NO")
+        if nob is not None and nob[2:10].isdigit():
+            no = int(nob[2:10])
+            if no <= g["no"]:
                 continue
-            g = st[c]
-            state = g["state"]
-            no = m["tags"].get("NO")
-            if isinstance(no, int):
-                if no <= g["no"]:
-                    continue
-                g["no"] = no
-            tg = m["tags"]
-            lt = datetime.fromtimestamp(sec, JST)
-            tsec = lt.hour * 3600 + lt.minute * 60 + lt.second
-            keep = tsec in wants[c]
-            if keep:
-                old_s, old_b = _book(state, "sell"), _book(state, "buy")
-            for k, v in tg.items():
-                if k in LEVELS:
-                    state[k] = v
-            tq = 0
-            if "VL" in tg:
-                v = qty_n(tg["VL"]["unit"], tg["VL"]["value"])
-                if v is not None:
-                    if g["vol"] is not None and v > g["vol"]:
-                        tq = v - g["vol"]
-                    g["vol"] = v
-            if not keep:
-                continue
-            new_s, new_b = _book(state, "sell"), _book(state, "buy")
-            ask0, bid0 = (min(old_s) if old_s else 0.0), (max(old_b) if old_b else 0.0)
-            ask1, bid1 = (min(new_s) if new_s else 0.0), (max(new_b) if new_b else 0.0)
-            side = 0
-            if tq:
-                px = price_yen(tg["4P"]["unit"], tg["4P"]["price"]) if "4P" in tg else None
-                if px is not None and ask0 and px >= ask0:
-                    side = 1
-                elif px is not None and bid0 and px <= bid0:
-                    side = -1
-            sa, sd, sper = _delta(old_s, new_s, True) if old_s and new_s else (0, 0, {})
-            ba, bd, _ = _delta(old_b, new_b, False) if old_b and new_b else (0, 0, {})
-            s_exec = min(sd, tq) if side > 0 else 0
-            b_exec = min(bd, tq) if side < 0 else 0
-            up = 0
-            if ask0 and ask1 > ask0:
-                up = 1 if side > 0 else 2
-            add_best = max(0, sper.get(ask1, 0)) if ask1 else 0
-            out[c].append([tsec + ns / 1e9, tq, side, sa, sd - s_exec, ba, bd - b_exec, up, add_best, ask1, bid1])
+            g["no"] = no
+        tsec = (sec + 32400) % 86400
+        keep = tsec in wants[c]
+        if keep:
+            state = parsed(g)
+            old_s, old_b = _book(state, "sell"), _book(state, "buy")
+        for kb, q in lv.items():
+            if kb in tags:
+                g["raw"][q] = tags[kb]
+                g["dirty"].add(q)
+        tq = 0
+        if b"VL" in tags:
+            vl = parse_tag(tags[b"VL"])[1]
+            v = qty_n(vl["unit"], vl["value"]) if vl else None
+            if v is not None:
+                if g["vol"] is not None and v > g["vol"]:
+                    tq = v - g["vol"]
+                g["vol"] = v
+        if not keep:
+            continue
+        state = parsed(g)
+        tg = {"4P": parse_tag(tags[b"4P"])[1]} if b"4P" in tags else {}
+        new_s, new_b = _book(state, "sell"), _book(state, "buy")
+        ask0, bid0 = (min(old_s) if old_s else 0.0), (max(old_b) if old_b else 0.0)
+        ask1, bid1 = (min(new_s) if new_s else 0.0), (max(new_b) if new_b else 0.0)
+        side = 0
+        if tq:
+            px = price_yen(tg["4P"]["unit"], tg["4P"]["price"]) if tg.get("4P") else None
+            if px is not None and ask0 and px >= ask0:
+                side = 1
+            elif px is not None and bid0 and px <= bid0:
+                side = -1
+        sa, sd, sper = _delta(old_s, new_s, True) if old_s and new_s else (0, 0, {})
+        ba, bd, _ = _delta(old_b, new_b, False) if old_b and new_b else (0, 0, {})
+        s_exec = min(sd, tq) if side > 0 else 0
+        b_exec = min(bd, tq) if side < 0 else 0
+        up = 0
+        if ask0 and ask1 > ask0:
+            up = 1 if side > 0 else 2
+        add_best = max(0, sper.get(ask1, 0)) if ask1 else 0
+        out[c].append([tsec + ns / 1e9, tq, side, sa, sd - s_exec, ba, bd - b_exec, up, add_best, ask1, bid1])
     if stats is not None:
-        stats["packets"] = n_pkt
+        stats["packets"] = fs.get("packets", 0)
     return out
 
 
@@ -255,7 +262,20 @@ def _result(day: str, code: str, ren: list, base: list, rows: list, trades: list
     return dict(v=VERSION, day=day, code=code, events=out, check=chk)
 
 
-def day_results(data_dir, day: str, codes: list[str], progress=lambda m: None) -> list[dict]:
+def _scan_file(key: str, wants: dict):
+    """1ファイルを読む（別のプロセスでも動く）。(銘柄→行, パケット数, かかった秒)。"""
+    import time
+    t = time.time()
+    proc, f = _open_s3(key)
+    stats: dict = {}
+    try:
+        rows = scan_multi(f, wants, stats=stats, show=False)
+    finally:
+        proc.kill()
+    return rows, stats.get("packets", 0), time.time() - t
+
+
+def day_results(data_dir, day: str, codes: list[str], progress=lambda m: None, workers: int = 1) -> list[dict]:
     """1日分：連が出た銘柄だけ、FLEXのファイル（グループ）ごとに1回ずつ読んで、3つの窓の数字を出す。
     銘柄ごとに data/lab/flex/{日付}_{銘柄}.json に残す（2回目からは速い）。連のない銘柄は「なし」と残す。"""
     from .boardsim import groups, load_board, load_trades
@@ -288,7 +308,8 @@ def day_results(data_dir, day: str, codes: list[str], progress=lambda m: None) -
     for c in todo:
         by_grp.setdefault(gmap[c], []).append(c)
     ymd = day.replace("-", "")
-    for gi, (grp, cs) in enumerate(sorted(by_grp.items()), 1):
+    jobs = []
+    for grp, cs in sorted(by_grp.items()):
         wants = {}
         for c in cs:
             ren, base, _ = todo[c]
@@ -297,25 +318,37 @@ def day_results(data_dir, day: str, codes: list[str], progress=lambda m: None) -
                 for _, _, a, b in WINDOWS:
                     w.update(range(e["t"] + a - 1, e["t"] + b + 1))
             wants[c] = w
-        n_ren = sum(len(todo[c][0]) for c in cs)
-        progress(f"  {day}：ファイル {gi}/{len(by_grp)}（{'・'.join(cs)}・連 {n_ren}回）を読んでいます（数分）")
         key = f"{FLEX_PREFIX}{ymd[:4]}/{ymd[4:6]}/{ymd[6:]}/{ymd}_1_{grp}.pcap.gz"
-        proc, f = _open_s3(key)
-        stats: dict = {}
-        try:
-            rows = scan_multi(f, wants, progress, stats)
-        finally:
-            proc.kill()
-        if not stats.get("packets") or not any(rows.get(c) for c in cs):
-            progress(f"    このファイルは読めませんでした（{key}）。この銘柄は飛ばします（保存しません）")
-            continue
-        progress(f"    {stats['packets']:,}パケット読みました")
+        jobs.append((key, cs, wants))
+    progress(f"  {day}：連が出たファイル {len(jobs)}個を読みます（{workers}個ずつ同時に）")
+
+    def done(key, cs, rows, packets, secs):
+        if not packets or not any(rows.get(c) for c in cs):
+            progress(f"    読めませんでした：{key}（この銘柄は飛ばします・保存しません）")
+            return
+        progress(f"    読みました：{key.rsplit('/', 1)[-1]}（{'・'.join(cs)}）{packets:,}パケット・{secs:.0f}秒")
         for c in cs:
             ren, base, trades = todo[c]
             r = _result(day, c, ren, base, rows.get(c, []), trades)
-            r["packets"] = stats["packets"]
+            r["packets"] = packets
             (d / f"{day}_{c}.json").write_text(json.dumps(r, separators=(",", ":")), encoding="utf-8")
             out.append(r)
+    if workers <= 1:
+        for key, cs, wants in jobs:
+            done(key, cs, *_scan_file(key, wants))
+    else:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            futs = {ex.submit(_scan_file, key, wants): (key, cs) for key, cs, wants in jobs}
+            from concurrent.futures import as_completed
+            for fu in as_completed(futs):
+                key, cs = futs[fu]
+                try:
+                    res = fu.result()
+                except Exception as e:
+                    progress(f"    読めませんでした：{key}（{e}）")
+                    continue
+                done(key, cs, *res)
     return out
 
 
@@ -376,13 +409,13 @@ def run(data_dir, top: int = 40, ndays: int = 20) -> int:
     from .s3lab import top_symbols
     sel = board_days(data_dir)[-max(1, ndays):]
     print(f"▼ 連の1秒の中身（売買代金の上位{top}銘柄・{sel[0]}〜{sel[-1]}・{len(sel)}日）研究専用")
-    print("  連が出た銘柄のファイルだけ読みます。1日あたり数分〜数十分（途中で止めても、読み終わった分は残ります）")
+    print(f"  連が出た銘柄のファイルだけ、{WORKERS}個ずつ同時に読みます（途中で止めても、読み終わった分は残ります）")
     results = []
     for n, day in enumerate(sel, 1):
         print(f"[{n}/{len(sel)}] {day}")
         try:
             codes = [c for c in top_symbols(data_dir, day, top) if len(c) == 4][:top]
-            results += day_results(data_dir, day, codes, print)
+            results += day_results(data_dir, day, codes, print, workers=WORKERS)
         except Exception as e:
             print(f"  {day} は読めませんでした：{e}")
     if not results:

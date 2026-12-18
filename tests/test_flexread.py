@@ -75,3 +75,21 @@ def test_flex_seconds_builds_board_per_second():
     s = got["secs"]
     assert s[36000] == [5991.0, 5990.0, 300, 1200, 400, 1250, 400, 1250]
     assert s[36001][2] == 200 and got["old"] == 1 and got["msgs"] == 3
+
+
+def test_find_messages_handles_chunk_boundaries():
+    from candle.flexread import find_messages
+
+    def msg(code, no):
+        head = f"{'':>6}{'00100000001':11}1001010111{' ' + code:12}".encode()
+        return b"\x11" + head + b"\x12" + f"NO{no:08d}".encode() + b"\x11"
+    head = struct.pack("<IHHiIII", 0xA1B23C4D, 2, 4, 0, 0, 0x40000, 1)
+    data = head
+    for k in range(30):
+        data += _pkt(msg("9984" if k % 3 == 0 else "7203", k) + msg("6758", k), sec=1781571600 + k, ns=k)
+    for size in (37, 200, 1 << 20):
+        st = {}
+        got = list(find_messages(io.BytesIO(data), ["9984", "6758"], chunk=size, stats=st))
+        assert [g[0] for g in got[:3]] == ["9984", "6758", "6758"]
+        assert len(got) == 40 and st["packets"] == 30
+        assert got[0][3].startswith(b"\x11") and got[0][3].endswith(b"\x11") and got[-1][2] == 29
