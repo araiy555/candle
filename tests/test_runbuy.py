@@ -93,7 +93,7 @@ def test_run_off_hours_and_live_do_not_buy():
     e = engine(run_hours="open")
     feed(push_to(e), start=T0.replace(hour=9, minute=30))
     assert [t.strategy_id for t in e.open] == ["board_run"]
-    live = engine(LiveEngine)
+    live = engine(LiveEngine, paper_strategy="dip_buy")              # 本番も、選んだ手法が押し目なら連では買わない
     feed(push_to(live))
     assert not live.run_wait.get("7203") and not live.pending.get("7203") and live.open == []
 
@@ -165,3 +165,31 @@ def test_run_paper_stops_at_two_percent():
     assert e.open
     e.on_price("7203", t.entry_price * 0.979, t.entry_time + timedelta(minutes=2))   # -2%を割ったら売る
     assert not e.open
+
+
+def test_live_run_buys_after_wait_stops_two_percent_and_sells_after_hold():
+    from test_live import FakeBroker
+    br = FakeBroker()
+    rm = RiskManager(RiskLimits())
+    rm.feed_ok = True
+    e = LiveEngine(Store(":memory:"), rm, enabled=set(), trade_enabled=True, broker=br, stop_method="server",
+                   settings=TradeSettings(paper_strategy="board_run", run_hold_min=10, per_trade_cap=500_000, total_cap=1_000_000))
+    feed(push_to(e))
+    (t,) = e.open
+    assert br.sent[0][:3] == ("buy", "7203", 900)                       # 元手100万円で買えるだけ（テストと同じ）
+    assert (t.entry_time - t.signal_time).total_seconds() >= 5           # 5秒待ってから注文
+    br.fill(br.last("buy"), 1010)
+    e.on_clock(t.entry_time + timedelta(seconds=1))
+    assert t.state == "open" and abs(t.stop - 1010 * 0.98) < 1e-6         # 損切りは約定した値段の2%下
+    assert br.sent[-1][0] == "stop" and br.sent[-1][3] <= 1010 * 0.98
+    e.on_clock(t.entry_time + timedelta(minutes=9, seconds=59))
+    assert not any(k == "close" for k, *_ in br.sent)
+    e.on_clock(t.entry_time + timedelta(minutes=10, seconds=1))
+    e.on_clock(t.entry_time + timedelta(minutes=10, seconds=4))
+    assert any(k == "close" for k, *_ in br.sent)                        # 10分たったら売る
+
+
+def test_live_buys_only_the_chosen_strategy():
+    e = engine(LiveEngine)
+    e._enter("dip_buy", "7203", T0, 990, 1000, T0)
+    assert e.open == [] and e.store.recent_signals("live")[0]["action"] == "選んだ手法ではない"

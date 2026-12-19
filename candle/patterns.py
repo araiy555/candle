@@ -216,7 +216,7 @@ STRATEGIES: tuple[Strategy, ...] = (
     Strategy("va_break", "バリューエリア上抜け", lambda bars, p: None),
     # 割安ゾーンの押し目（discount.py が判定する）。通知のみ。
     Strategy("dip_buy", "割安ゾーンの押し目", lambda bars, p: None),
-    # 連（買い連続型。runbuy.py が判定する）。テスト売買だけで売買する。
+    # 連（買い連続型。runbuy.py が判定する）。テスト売買と本番で売買する。
     Strategy("board_run", "連（買い連続型）", lambda bars, p: None),
 )
 RUN_STRATEGY = "board_run"

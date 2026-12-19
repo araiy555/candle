@@ -18,7 +18,8 @@ from datetime import datetime, timedelta
 
 from .bars import JST
 from .engine import PaperEngine
-from .patterns import DIP_STRATEGY, STRATEGY_BY_ID
+from .engine import RUN_STOP
+from .patterns import DIP_STRATEGY, RUN_STRATEGY, STRATEGY_BY_ID
 from .trade import Trade, trigger_price
 
 log = logging.getLogger(__name__)
@@ -84,6 +85,7 @@ class LiveEngine(PaperEngine):
             if t.trail(price):
                 self.store.save_trade(t)
                 log.info("損切りライン引き上げ %s → %.1f", self._label(t), t.stop)
+        self._due_runs(symbol, ts)                 # 連：待つ秒数がたったものを買う列へ
         for strategy_id, sig_time, low in self.pending.pop(symbol, []):
             self._enter(strategy_id, symbol, sig_time, low, price, ts)
 
@@ -117,6 +119,14 @@ class LiveEngine(PaperEngine):
 
     # --- 新規の買い -------------------------------------------------------------
     def _enter(self, strategy_id, symbol, sig_time, low, price, ts) -> None:
+        ps = self.settings.paper_strategy
+        if ps != "*" and strategy_id != ps:        # 本番もテスト売買と同じ1つの手法だけ買う
+            k = (strategy_id, symbol, sig_time.isoformat())
+            self.targets.pop(k, None)
+            self.entry_meta.pop(k, None)
+            self._signal(self.mode, strategy_id, symbol, sig_time, price, low, "選んだ手法ではない",
+                         self.notes.pop(k, ""), self.vwap(symbol), self.drops.pop(k, None))
+            return
         stop, target, trail_mode = self._plan(strategy_id, symbol, sig_time, price, low)
         if any(t.symbol == symbol for t in self.open):
             qty, why = 0, "同じ銘柄を保有中"
@@ -185,7 +195,10 @@ class LiveEngine(PaperEngine):
         t.entry_price = st.avg_price or t.entry_price
         t.entry_time = now
         t.high = t.entry_price
-        t.initial_stop = t.stop = self.settings.initial_stop(t.entry_price, t.pattern_low or t.stop)
+        if t.strategy_id == RUN_STRATEGY:            # 連：損切りは約定した値段の2%下だけ
+            t.initial_stop = t.stop = t.entry_price * (1 - RUN_STOP)
+        else:
+            t.initial_stop = t.stop = self.settings.initial_stop(t.entry_price, t.pattern_low or t.stop)
         try:
             t.tick_group = self.broker.tick_group(t.symbol)
         except Exception as e:

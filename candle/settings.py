@@ -38,7 +38,7 @@ class TradeSettings:
     # 毛抜き底を、テスト・本番で売買するか（on / off）。通知は「通知するサイン」で選ぶ
     tweezer_trade: str = field(default_factory=lambda: DEFAULT_TWEEZER_TRADE)
     dip_trade: str = "on"            # 割安ゾーンの押し目を、テスト・本番で売買するか（on / off）
-    # テスト売買で使う手法（1つだけ。混ざると結果が分かりにくいため）。ほかの手法は記録だけ。本番には関係しない
+    # テスト売買で使う手法（1つだけ。混ざると結果が分かりにくいため）。ほかの手法は記録だけ。本番も同じ1つだけ買う
     paper_strategy: str = field(default_factory=lambda: DEFAULT_PAPER_STRATEGY)   # dip_buy=割安ゾーンの押し目 / board_run=連（買い連続型）
     run_hours: str = "all"           # 連を買う時間帯: all=いつでも（9:05〜15:00） / open=寄りのあとだけ（9:05〜10:00と12:30〜12:35）
     #                                  / am=午後は買わない（9:05〜11:30と12:30〜12:35）

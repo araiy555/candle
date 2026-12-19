@@ -89,7 +89,7 @@ class PaperEngine:
         self._frames: dict[str, tuple] = {}
         self.open_active: list[dict] = []                  # 目標・損切りのどちらに先に届くかを見ている検知
         self.dip_params = discount.DipParams()
-        self.runs = runbuy.RunTracker()      # 連（買い連続型）。テスト売買だけで売買する
+        self.runs = runbuy.RunTracker()      # 連（買い連続型）。テスト売買と本番で売買する
         try:
             self.forward = forward.ForwardLog(store)   # これからのデータで確かめる（鈍）。記録だけ
         except Exception as e:
@@ -1006,14 +1006,14 @@ class PaperEngine:
                                   "通知のみ", sig.note, self.vwap(symbol))
 
     def _check_run(self, symbol: str, msg: dict, now: datetime) -> None:
-        """連（買い連続型）を判定する。出たら、決めた秒数だけ待ってから買う（テスト売買だけ）。"""
+        """連（買い連続型）を判定する。出たら、決めた秒数だけ待ってから買う（テスト売買と本番）。"""
         sig = self.runs.update(symbol, msg, now)
         if sig is None:
             return
         st = self.settings
         if (msg.get("CurrentPrice") or 0) < st.min_price:
             return
-        trade = self.trade_enabled and st.paper_strategy in (RUN_STRATEGY, "*") and self.mode == "paper"
+        trade = self.trade_enabled and st.paper_strategy in (RUN_STRATEGY, "*") and self.mode in ("paper", "live")
         key = (RUN_STRATEGY, symbol, sig.time.isoformat())
         if key in self.seen or not trade:
             return
@@ -1256,8 +1256,8 @@ class PaperEngine:
             return 0, "時間外"
         if ts.astimezone(JST).time() >= self.entry_until:
             return 0, "15時以降は買わない"
-        if strategy_id == RUN_STRATEGY and self.mode == "paper":
-            return self._run_qty(symbol, entry)   # 連のテスト売買は、検証と同じ決まりで買う
+        if strategy_id == RUN_STRATEGY and self.mode in ("paper", "live"):
+            return self._run_qty(symbol, entry)   # 連は、テストも本番も検証と同じ決まりで買う
         self.apply_sizing()
         if self.market_state(ts)["halt"]:
             return 0, "地合い悪化で新規停止中"
