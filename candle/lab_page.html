@@ -142,6 +142,8 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div class="scroll" style="max-height:none;margin-top:8px"><table id="brCauseDay"></table></div>
 <div class="scroll" style="max-height:none;margin-top:8px"><table id="brCauseSym"></table></div></div>
 <div id="brShortBox" hidden><h2 style="margin-top:12px">案2：売りの連で空売り（研究専用）</h2><div id="brShortNote" class="mut" style="margin-bottom:4px"></div><div class="scroll" style="max-height:none"><table id="brShort"></table></div><div class="mut" style="margin:4px 0 8px">「売りの連」＝30秒で売りの約定がふだんの3倍以上（売りが7割以上）で、買い気配が2ティック以上下がった。5秒待って、買い気配で空売りし、売り気配で買い戻す（スプレッド込み・手数料・貸株料なし・空売りの規制は考えない）。比べやすいように「連で買う」も同じ計算で並べています（1回100万円まで・同時に1つだけの簡単な計算なので、上の表の数字とは少し違います）。前半も後半もプラスのものだけが候補です。</div></div>
+<div id="brMultiBox" hidden><h2 style="margin-top:12px">ルネサンス式：弱い癖をまとめて予想（研究専用）</h2><div id="brMultiNote" class="mut" style="margin-bottom:4px"></div><div class="scroll" style="max-height:none"><table id="brMulti"></table></div><div class="mut" style="margin:4px 0 8px">10秒おきの全部の時点で、下の材料を全部まとめて1つの点数（5分後の値動きの予想）にします。材料ごとの重みは<b>前半の日だけ</b>で決め、点数で選ぶ線（上位何%か）も前半の日で決めます。後半の日は、その重みと線をそのまま使って確かめます。点数を満たした時点の1秒後の売り気配で買い、5分後に買い気配で売ります（スプレッド込み・手数料なし）。同じ銘柄は売るまで次を買いません。「損益」は1回100万円分として、同時に何銘柄でも持てるとした簡単な計算です。前半も後半もプラスのものだけが候補です。</div>
+<h2 style="margin-top:8px">材料ごとの重み（前半で決めた重みと、後半だけで決めた重み）</h2><div class="scroll" style="max-height:none"><table id="brMultiW"></table></div><div class="mut" style="margin:4px 0 8px">重みは「その材料がふだんより1つ分（ばらつき1つ分）大きいと、5分後の仲値が何%動くと予想するか」です。前半と後半で同じ向きなら、本物の癖の可能性があります。向きが変わるものは、たまたまです。</div></div>
 <div id="brPasBox" hidden><h2 style="margin-top:12px">指値で待つやり方（スプレッドをもらう側に回る）</h2><div id="brPasNote" class="mut" style="margin-bottom:4px"></div>
 <div class="scroll" style="max-height:none"><table id="brPas"></table></div>
 <div class="mut" style="margin-top:4px">買い気配に指値で買い注文を置き、60秒待って約定しなければ取り消します。約定は、置いたときに同じ値段に並んでいた株数＋自分の株数より多く、その値段で約定したら（または下の値段で約定したら）とみなします（前の人の取り消しで順番が早まることは考えないので、約定は少なめに出ます）。買えたら、そのときの売り気配（買った値段より上）に指値で売りを置きます。-0.3% まで下がったら、または5分たったら、成行（買い気配）で売ります。1回100万円分（100株単位）・手数料なし。「買えたあと1分」は買った値段からの仲値の動きで、マイナスが大きいほど「売られて下がるときにばかり買えている」ことを表します。</div></div>
@@ -494,6 +496,16 @@ $('brShortNote').textContent=`前半：${p.half[0]}〜${p.half[1]}　後半：${
 const W=v=>v==null?'—':Math.round(v*100)+'%',c=x=>`<td>${x.n}回</td><td>${W(x.win)}</td><td class="${cls(x.yen)}"><b>${yen(x.yen)}</b></td>`;
 $('brShort').innerHTML='<tr><th class="l">やり方</th><th class="l">決済</th><th>前半 売買</th><th>勝率</th><th>前半 損益</th><th>後半 売買</th><th>勝率</th><th>後半 損益</th><th>合計</th></tr>'+
 p.rows.map(x=>`<tr><td class="l">${esc(x.label)}</td><td class="l">${esc(x.exit)}</td>${c(x.first)}${c(x.second)}<td class="${cls(x.total)}"><b>${yen(x.total)}</b></td></tr>`).join('')}
+function drawBrMulti(r){const p=r.multi;$('brMultiBox').hidden=!p;if(!p)return;
+const R=v=>v==null?'—':v.toFixed(3);
+$('brMultiNote').innerHTML=`前半：${p.half[0]}〜${p.half[1]}　後半：${p.second_half?p.second_half[0]+'〜'+p.second_half[1]:'—'}　材料 ${p.n_features}個<br>点数と5分後の値動きの相関：前半 <b>${R(p.corr_first)}</b>（重みを決めた日なので高めに出ます）　後半 <b>${R(p.corr_second)}</b>（こちらが本当の当たり具合。0なら当たっていない）`;
+const W=v=>v==null?'—':Math.round(v*100)+'%',P=v=>v==null?'—':`<span class="${cls(v)}">${(v>=0?'+':'')+v.toFixed(3)}%</span>`;
+const c=x=>`<td>${x.n.toLocaleString()}回</td><td>${P(x.y)}</td><td>${W(x.up)}</td><td>${P(x.tr)}</td><td>${W(x.win)}</td><td class="${cls(x.yen)}"><b>${yen(x.yen)}</b></td><td>${x.plus_days}日／${x.minus_days}日</td>`;
+$('brMulti').innerHTML='<tr><th class="l">選び方</th><th>前半 回数</th><th>5分後</th><th>上がった割合</th><th>買って売ると</th><th>勝率</th><th>前半 損益</th><th>勝った日／負けた日</th><th>後半 回数</th><th>5分後</th><th>上がった割合</th><th>買って売ると</th><th>勝率</th><th>後半 損益</th><th>勝った日／負けた日</th><th>合計</th></tr>'+
+p.rows.map(x=>`<tr><td class="l">${esc(x.name)}</td>${c(x.first)}${c(x.second)}<td class="${cls(x.total)}"><b>${yen(x.total)}</b></td></tr>`).join('');
+const Q=v=>v==null?'—':`<span class="${cls(v)}">${(v>=0?'+':'')+v.toFixed(4)}%</span>`;
+$('brMultiW').innerHTML='<tr><th class="l">材料</th><th>前半の重み</th><th>後半の重み</th><th class="l">同じ向きか</th></tr>'+
+p.weights.map(x=>`<tr><td class="l">${esc(x.name)}</td><td>${Q(x.first)}</td><td>${Q(x.second)}</td><td class="l">${x.same==null?'—':x.same?'同じ':'<span class="neg">逆</span>'}</td></tr>`).join('')}
 function drawBrPas(r){const p=r.passive;$('brPasBox').hidden=!p;if(!p)return;
 $('brPasNote').textContent=`前半：${p.half[0]}〜${p.half[1]}　後半：${p.second_half?p.second_half[0]+'〜'+p.second_half[1]:'—'}`;
 const W=v=>v==null?'—':Math.round(v*100)+'%',P=v=>v==null?'—':`<span class="${cls(v)}">${(v>=0?'+':'')+v.toFixed(3)}%</span>`;
@@ -503,7 +515,7 @@ p.rows.map(x=>`<tr><td class="l" style="white-space:normal;min-width:220px"><b>$
 function drawBrRule(r){const rs=r.day_rules;$('brRuleBox').hidden=!rs;if(!rs)return;
 $('brRule').innerHTML='<tr><th class="l">やり方</th><th>売買</th><th>勝率</th><th>合計</th><th>勝った日</th><th>負けた日</th><th>売買なしの日</th><th>いちばん悪い日</th><th>いちばん減った幅</th><th>前半の日</th><th>後半の日</th></tr>'+
 rs.map(x=>`<tr><td class="l">${esc(x.name)}</td><td>${x.n}回</td><td>${x.n?Math.round(x.wins/x.n*100)+'%':'—'}</td><td class="${cls(x.total)}"><b>${yen(x.total)}</b>（${x.ret>=0?'+':''}${x.ret}%）</td><td>${x.plus_days}日</td><td><b>${x.minus_days}日</b></td><td>${x.zero_days}日</td><td class="${cls(x.worst_day)}">${yen(x.worst_day)}</td><td class="${cls(x.drawdown)}">${yen(x.drawdown)}</td><td class="${cls(x.first)}">${yen(x.first)}</td><td class="${cls(x.second)}">${yen(x.second)}</td></tr>`).join('')}
-function drawBrTrade(r){const st=brSt(r);drawBrDelay(r);drawBrPol(r);drawBrMix(r);drawBrImp(r);drawBrCause(r);drawBrShort(r);drawBrPas(r);drawBrRule(r);$('brTradeWhen').disabled=!r.sweep_trade_open;$('brTradeBox').hidden=!st;if(!st)return;
+function drawBrTrade(r){const st=brSt(r);drawBrDelay(r);drawBrPol(r);drawBrMix(r);drawBrImp(r);drawBrCause(r);drawBrShort(r);drawBrMulti(r);drawBrPas(r);drawBrRule(r);$('brTradeWhen').disabled=!r.sweep_trade_open;$('brTradeBox').hidden=!st;if(!st)return;
 if(st.capital==null){$('brTradeNote').innerHTML='この結果は古い計算（1回100万円分ずつ）です。もう一度「分析する」を押すと、元手での計算になります。';$('brTrade').innerHTML='';}else{
 $('brTradeNote').innerHTML=`<b>元手 ${(st.capital/10000).toLocaleString()}万円</b>を全部の銘柄で使い回します。「連」が出たら<b>${st.delay||1}秒後</b>の売り気配で、そのとき空いているお金（1回 ${(st.per/10000).toLocaleString()}万円まで）で<b>100株単位で買えるだけ</b>買い、下のやり方で買い気配で売ります（スプレッド込み・<b>手数料なし</b>）。お金が空いていない・100株でも高すぎるときは見送ります。同じ銘柄は売るまで次を買いません。毎日 元手から始めます。`;
 $('brTrade').innerHTML='<tr><th class="l">売り方</th><th>売買</th><th>見送り（お金が空いていない）</th><th>見送り（100株でも高い）</th><th>勝率</th><th>合計</th><th>元手に対して</th><th>1回平均</th><th>1回に使ったお金（平均）</th><th>勝った日／負けた日</th><th>いちばん悪い日</th><th>いちばん減った幅</th><th>前半の日</th><th>後半の日</th></tr>'+

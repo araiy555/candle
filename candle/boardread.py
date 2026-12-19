@@ -1061,6 +1061,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     top = max(1, min(5000, int(p.get("top", 10) or 10)))
     events, used, fut_day, sig, shorts = [], set(), {}, [], []
     imp = Impact()
+    from . import multisig
+    ms = multisig.Collector(sel)                # ルネサンス式（弱い癖をまとめる・研究専用）
     sm = Summary(sel)
     book = passive.Book(sel)
     show = set(sel[-2:])                      # 一覧に出すのは新しい2日分だけ（銘柄が多いとメモリが足りなくなるため）
@@ -1087,6 +1089,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 used.add(c)
                 found = detect(boards[c], trades[c], fut, imp.adder(day, c))
                 book.add(day, passive.simulate(boards[c], trades[c], found))
+                ms.add(day, boards[c], trades[c], fut, found)
                 for e in found:
                     e.update(day=day, symbol=c)
                     if e["kind"] == "ssweep":               # 売りの連（空売りの研究）は別にまとめる
@@ -1116,6 +1119,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     s["mix"] = mix(events + sig, sel)
     s["impact"] = imp.out(sel)
     s["short"] = short_compare(events + shorts, sel, cap)
+    progress("ルネサンス式（弱い癖をまとめる）を計算しています")
+    s["multi"] = ms.out()
     s["passive"] = dict(rows=book.out(), half=[sel[0], sel[max(0, len(sel) // 2 - 1)]],
                         second_half=[sel[len(sel) // 2], sel[-1]] if len(sel) > 1 else None)
     ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]
