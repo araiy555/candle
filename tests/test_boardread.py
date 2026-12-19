@@ -16,6 +16,9 @@ def make_day(events):
         elif ev == "sweep" and k % 5 == 0:      # 買いが売り板を食べて上がる
             bid += 1
             trades.append([s + 0.5, bid + 1, 6000])
+        elif ev == "ssweep" and k % 5 == 0:     # 売りが買い板を食べて下がる（連の逆）
+            bid -= 1
+            trades.append([s + 0.5, bid, 6000])
         elif ev == "pull" and k >= [a for a, v in events.items() if v == "pull"][0] + 20:
             bq5 = 1000                           # 約定なしで買い板が消える
             trades.append([s + 0.5, bid + (1 if k % 2 else 0), 100])
@@ -437,3 +440,28 @@ def test_sweep_records_buying_during_the_5_second_wait_and_filters_use_it():
     assert keep({"feat": {"buyw": 1.2}}) and not keep({"feat": {"buyw": 0.5}}) and not keep({"feat": {}})
     more = next(fn for n, fn in fs.items() if "売りより多かった" in n)
     assert more({"feat": {"buyw": 2, "sellw": 1}}) and not more({"feat": {"buyw": 1, "sellw": 2}})
+
+
+def test_sell_sweep_is_found_and_short_compare_counts_halves():
+    board, trades = make_day({2000: "ssweep"})
+    ev = boardread.detect(board, trades)
+    ss = [e for e in ev if e["kind"] == "ssweep"]
+    assert ss and "買い板を食べた" in ss[0]["text"]
+    x = ss[0]["sim"]["h10s2"]
+    assert x is not None and x["entry"] == board[[r[0] for r in board].index(x["t_in"])][2]   # 買い気配で空売り
+    for e in ev:
+        e.update(day="2026-06-02", symbol="1111")
+    sw = dict(ss[0], kind="sweep", day="2026-06-01")
+    r = boardread.short_compare(ev + [sw], ["2026-06-01", "2026-06-02"])
+    row = next(r_ for r_ in r["rows"] if r_["label"] == "売りの連で空売り：全部" and r_["exit"].startswith("10分たったら決済＋"))
+    assert row["second"]["n"] == 1 and row["first"]["n"] == 0
+    long = next(r_ for r_ in r["rows"] if r_["label"] == "連で買う（比較用）：全部" and r_["exit"] == row["exit"])
+    assert long["first"]["n"] == 1
+
+
+def test_simple_trade_short_stops_when_price_rises_2pct():
+    rows = [dict(t=36000 + i, ask=101.0, bid=100.0) for i in range(20)]
+    for i in range(10, 20):
+        rows[i] = dict(t=36000 + i, ask=103.0, bid=102.0)
+    x = boardread._simple_trade(rows, 0, 5, -1, 600, -2.0)
+    assert x["entry"] == 100.0 and x["exit"] == 103.0 and x["t_out"] == 36010 and x["pct"] < -2

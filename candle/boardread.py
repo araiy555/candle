@@ -174,6 +174,10 @@ def detect(board: list, trades: list, fut: list | None = None, impact=None) -> l
             if buy >= BIG * avg and buy >= 0.7 * tot and r["ask"] >= r0["ask"] + 2 * tick:
                 found.append(("sweep", f"{W}秒で買い {buy:,.0f}株（ふだんの{buy / avg:.1f}倍）。"
                                        f"売り気配 {r0['ask']:,.1f} → {r['ask']:,.1f}（{(r['ask'] - r0['ask']) / tick:.0f}ティック）と売り板を食べた"))
+            # 売りの連（連の逆）：売りの約定が続き、買い板を食べて値段が下がった（空売りを試すため。研究専用）
+            if sell >= BIG * avg and sell >= 0.7 * tot and 0 < r["bid"] <= r0["bid"] - 2 * tick:
+                found.append(("ssweep", f"{W}秒で売り {sell:,.0f}株（ふだんの{sell / avg:.1f}倍）。"
+                                        f"買い気配 {r0['bid']:,.1f} → {r['bid']:,.1f}（{(r0['bid'] - r['bid']) / tick:.0f}ティック）と買い板を食べた"))
             if k >= 300:
                 a5 = (ca[k] - ca[k - 300]) / 300
                 if a5 > 0 and r["aq5"] <= 0.5 * a5 and 0 < tot <= avg and buy >= 0.6 * tot and m >= m0 + 2 * tick:
@@ -240,6 +244,9 @@ def detect(board: list, trades: list, fut: list | None = None, impact=None) -> l
                             ev["waits"][d] = dict(entry=rows[x]["ask"],
                                                   spr=(rows[x]["ask"] - rows[x]["bid"]) / _mid(rows[x]) * 100,
                                                   exit=_alt_exits(rows, k, d, (SETTING_EXIT,)).get(SETTING_EXIT))
+                if kind in ("sweep", "ssweep"):              # 連で買う／売りの連で空売り（同じやり方で比べる）
+                    side = 1 if kind == "sweep" else -1
+                    ev["sim"] = {key: _simple_trade(rows, k, POLISH_DELAY, side, hold, stop) for key, _n, hold, stop in SIMPLE_EXITS}
                 if kind in ("stack", "askpull"):            # 積・引も、テスト売買と同じ買い方・売り方で（5秒待って買い、10分＋-2%）
                     ev["alt"] = _alt_exits(rows, k, POLISH_DELAY, (SETTING_EXIT,))
                 events.append(ev)
@@ -603,6 +610,79 @@ def day_rules(events: list[dict], days: list[str], capital: float = YEN, per: fl
                         zero_days=sum(1 for v in vals if v == 0), worst_day=x["worst_day"], drawdown=x["drawdown"],
                         first=x["first"], second=x["second"]))
     return out
+
+
+# 案2「売りの連で空売り」を、連で買うのと同じやり方で比べる（研究専用。お金のやりくりは簡単にしたもの）
+SIMPLE_EXITS = (("h5", "5分たったら決済", 300, None), ("h10", "10分たったら決済", 600, None),
+                ("h10s2", "10分たったら決済＋-2%で損切り（今の設定と同じ形）", 600, -2.0))
+
+
+def _simple_trade(rows: list, k: int, delay: int, side: int, hold: int, stop: float | None):
+    """delay 秒待って、買い（side=1：売り気配で買い、買い気配で売る）か空売り（side=-1：買い気配で売り、売り気配で買い戻す）。
+    hold 秒たったら決済。stop（%。-2 なら2%不利になったら）で損切り。前場・後場をまたがない（またぐ分はその場の終わりで決済）。"""
+    n = len(rows)
+    e = k + delay
+    if e >= n or rows[e]["t"] > END or rows[e]["ask"] <= 0 or rows[e]["bid"] <= 0:
+        return None
+    m = _mid(rows[e])
+    if not m:
+        return None
+    entry = rows[e]["ask"] if side > 0 else rows[e]["bid"]
+    spr = (rows[e]["ask"] - rows[e]["bid"]) / m * 100
+    last = min(e + hold, n - 1)
+    x = last
+    for j in range(e + 1, last + 1):
+        if rows[j]["t"] >= AUCTION:
+            x = j
+            break
+        if stop is not None:
+            px = rows[j]["bid"] if side > 0 else rows[j]["ask"]
+            if px > 0 and side * (px / entry - 1) * 100 <= stop:
+                x = j
+                break
+    out = rows[x]["bid"] if side > 0 else rows[x]["ask"]
+    if out <= 0:
+        return None
+    return dict(entry=entry, exit=out, t_in=rows[e]["t"], t_out=rows[x]["t"], spr=spr,
+                pct=round(side * (out / entry - 1) * 100, 4))
+
+
+def short_compare(events: list[dict], days: list[str], capital: float = YEN) -> dict:
+    """連で買う（比較用）と、売りの連で空売り を、前半・後半で比べる。1回 capital 円まで・同時に1つだけ・100株単位。"""
+    half = set(days[:max(1, len(days) // 2)])
+    rows = []
+    for kind, name in (("sweep", "連で買う（比較用）"), ("ssweep", "売りの連で空売り")):
+        for only_setting in (False, True):
+            label = name + ("：午後（12:35〜）はしない＋スプレッド0.1%未満" if only_setting else "：全部")
+            for key, exit_name, _h, _s in SIMPLE_EXITS:
+                res = {"first": [0, 0, 0.0], "second": [0, 0, 0.0]}
+                for day in days:
+                    busy = -1
+                    evs = sorted((e for e in events if e.get("kind") == kind and e.get("day") == day
+                                  and (e.get("sim") or {}).get(key)), key=lambda e: (e["t"], e.get("symbol", "")))
+                    for e in evs:
+                        x = e["sim"][key]
+                        if only_setting and (x["t_in"] >= LUNCH[1] + 300 or x["spr"] >= 0.1):
+                            continue
+                        if x["t_in"] <= busy:
+                            continue
+                        lot = x["entry"] * 100
+                        if lot > capital:
+                            continue
+                        sh = int(capital // lot) * 100
+                        pnl = sh * (x["exit"] - x["entry"]) * (1 if kind == "sweep" else -1)
+                        busy = x["t_out"]
+                        r = res["first" if day in half else "second"]
+                        r[0] += 1
+                        r[1] += pnl > 0
+                        r[2] += pnl
+                f, s2 = res["first"], res["second"]
+                rows.append(dict(label=label, exit=exit_name,
+                                 first=dict(n=f[0], win=f[1] / f[0] if f[0] else None, yen=round(f[2])),
+                                 second=dict(n=s2[0], win=s2[1] / s2[0] if s2[0] else None, yen=round(s2[2])),
+                                 total=round(f[2] + s2[2])))
+    return dict(rows=rows, half=[days[0], days[max(0, len(days) // 2 - 1)]],
+                second_half=[days[len(days) // 2], days[-1]] if len(days) > 1 else None)
 
 
 def _f(e, key):
@@ -973,7 +1053,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         return dict(title="板読み", error=f"その期間の板データはありません（ある日：{have[0]}〜{have[-1]}）", summary=dict(n=0))
     want = [c for c in p.get("symbols", []) if c.isalnum() and len(c) == 4]
     top = max(1, min(5000, int(p.get("top", 10) or 10)))
-    events, used, fut_day, sig = [], set(), {}, []
+    events, used, fut_day, sig, shorts = [], set(), {}, [], []
     imp = Impact()
     sm = Summary(sel)
     book = passive.Book(sel)
@@ -1003,6 +1083,10 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 book.add(day, passive.simulate(boards[c], trades[c], found))
                 for e in found:
                     e.update(day=day, symbol=c)
+                    if e["kind"] == "ssweep":               # 売りの連（空売りの研究）は別にまとめる
+                        e.pop("path", None)
+                        shorts.append(e)
+                        continue
                     sm.add(e)
                     e.pop("path", None)
                     if e["kind"] == "sweep" or day in show:
@@ -1025,6 +1109,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     s["causes"] = causes(events, sel, fut_day)
     s["mix"] = mix(events + sig, sel)
     s["impact"] = imp.out(sel)
+    s["short"] = short_compare(events + shorts, sel, cap)
     s["passive"] = dict(rows=book.out(), half=[sel[0], sel[max(0, len(sel) // 2 - 1)]],
                         second_half=[sel[len(sel) // 2], sel[-1]] if len(sel) > 1 else None)
     ex = sorted(events, key=lambda e: (e["day"], e["t"]), reverse=True)[:400]
