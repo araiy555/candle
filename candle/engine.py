@@ -1279,10 +1279,16 @@ class PaperEngine:
         runs = [t for t in self.open if t.strategy_id == RUN_STRATEGY]
         if any(t.symbol == symbol for t in runs):
             return 0, "同じ銘柄を保有中"
+        cap = runbuy.CAPITAL
+        if self.mode == "live":                    # 本番は、信用の買付余力を超えて買わない
+            room = self.capacity()
+            if room is None:
+                return 0, "信用の買付余力が分からない"
+            cap = min(cap, room)
         lot = entry * 100
-        if lot > runbuy.CAPITAL:
-            return 0, "100株でも高い"
-        free = runbuy.CAPITAL - sum(t.entry_price * t.qty for t in runs)
+        if lot > cap:
+            return 0, "100株でも高い" if cap >= runbuy.CAPITAL else "100株でも余力が足りない"
+        free = cap - sum(t.entry_price * t.qty for t in runs)
         n = int(free // lot)
         if n < 1:
             return 0, "お金が空いていない"

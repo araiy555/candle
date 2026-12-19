@@ -174,6 +174,7 @@ def test_live_run_buys_after_wait_stops_two_percent_and_sells_after_hold():
     rm.feed_ok = True
     e = LiveEngine(Store(":memory:"), rm, enabled=set(), trade_enabled=True, broker=br, stop_method="server",
                    settings=TradeSettings(paper_strategy="board_run", run_hold_min=10, per_trade_cap=500_000, total_cap=1_000_000))
+    e.buying_power = 5_000_000
     feed(push_to(e))
     (t,) = e.open
     assert br.sent[0][:3] == ("buy", "7203", 900)                       # 元手100万円で買えるだけ（テストと同じ）
@@ -193,3 +194,13 @@ def test_live_buys_only_the_chosen_strategy():
     e = engine(LiveEngine)
     e._enter("dip_buy", "7203", T0, 990, 1000, T0)
     assert e.open == [] and e.store.recent_signals("live")[0]["action"] == "選んだ手法ではない"
+
+
+def test_live_run_uses_buying_power_when_smaller():
+    e = engine(LiveEngine)
+    assert e._run_qty("7203", 1000)[1] == "信用の買付余力が分からない"
+    e.buying_power = 240_000
+    assert e._run_qty("7203", 1000) == (200, "entry")                   # 24万円なら1,000円の株は200株まで
+    assert e._run_qty("7203", 3000)[1] == "100株でも余力が足りない"
+    e.buying_power = 5_000_000
+    assert e._run_qty("7203", 1000) == (1000, "entry")                  # 余力が多くても100万円まで
