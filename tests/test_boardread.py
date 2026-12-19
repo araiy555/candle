@@ -465,3 +465,12 @@ def test_simple_trade_short_stops_when_price_rises_2pct():
         rows[i] = dict(t=36000 + i, ask=103.0, bid=102.0)
     x = boardread._simple_trade(rows, 0, 5, -1, 600, -2.0)
     assert x["entry"] == 100.0 and x["exit"] == 103.0 and x["t_out"] == 36010 and x["pct"] < -2
+
+
+def test_sweep_knows_how_many_times_it_came_that_day():
+    board, trades = make_day({1960: "sweep", 2600: "sweep"})
+    sw = sorted((e for e in boardread.detect(board, trades) if e["kind"] == "sweep"), key=lambda e: e["t"])
+    assert [e["feat"]["nth"] for e in sw] == list(range(1, len(sw) + 1)) and len(sw) >= 2
+    first = next(fn for _g, n, fn in boardread.POLISH_FILTERS if n == "その日、その銘柄で1回目の連だけ")
+    later = next(fn for _g, n, fn in boardread.POLISH_FILTERS if n == "その日、その銘柄で2回目以降の連だけ")
+    assert first(sw[0]) and not later(sw[0]) and later(sw[1]) and not first(sw[1])

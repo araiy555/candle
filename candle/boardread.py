@@ -255,6 +255,10 @@ def detect(board: list, trades: list, fut: list | None = None, impact=None) -> l
     for e in events:
         if e["kind"] == "sweep" and e.get("feat") is not None:
             e["feat"]["askpull60"] = any(0 <= e["t"] - t <= MIX_WIN for t in pulls)
+    # その日、同じ銘柄で何回目の連か（それより前の連の数＋1。買う時点で分かっている）
+    sw = sorted((e for e in events if e["kind"] == "sweep" and e.get("feat") is not None), key=lambda e: e["t"])
+    for i, e in enumerate(sw):
+        e["feat"]["nth"] = i + 1
     return events
 
 
@@ -722,6 +726,8 @@ POLISH_FILTERS = (
      lambda e: _f(e, "buyw") is not None and _f(e, "buyw") > (_f(e, "sellw") or 0)),
     ("待つ5秒", "待っている5秒の間に値段が下がった連は買わない",
      lambda e: _f(e, "wait") is None or _f(e, "wait") >= 0),
+    ("回数", "その日、その銘柄で1回目の連だけ", lambda e: _f(e, "nth") == 1),
+    ("回数", "その日、その銘柄で2回目以降の連だけ", lambda e: (_f(e, "nth") or 0) >= 2),
     ("先物", "先物が1分で下がっていないときだけ", lambda e: _f(e, "fut1") is None or _f(e, "fut1") >= 0),
     ("先物", "先物が1分で上がっているときだけ", lambda e: (_f(e, "fut1") or 0) > 0),
 )
