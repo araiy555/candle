@@ -64,6 +64,13 @@ def _run(args: list[str], timeout: float = 120) -> bytes:
     return r.stdout
 
 
+def _download_to(key: str, dest) -> None:
+    """S3 のファイルを1つ、そのまま保存する。"""
+    from pathlib import Path
+    Path(dest).parent.mkdir(parents=True, exist_ok=True)
+    _run(["cp", f"{BUCKET}/{key}", str(dest)], timeout=300)
+
+
 def ls(prefix: str) -> list[str]:
     return [x for x in _run(["ls", f"{BUCKET}/{prefix}"]).decode("utf-8", "replace").splitlines() if x.strip()]
 

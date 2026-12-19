@@ -13,7 +13,8 @@
 - ADX（トレンドの強さ）が25以上のときだけ入る
 - 移動平均：買いは終値が200日線より上で50日線が200日線より上のとき、空売りはその逆のときだけ入る
 
-日足は Yahoo Finance（分割調整あり・配当は入らない）。手数料・金利・貸株料は入れない。
+日足は S3 の5年分（japan-stocks-5years-chart。調整済みの列があればそれを使う）か、Yahoo Finance（10年・分割調整あり）。
+どちらも、1日で40%以上動いた日がある銘柄は、データがおかしい疑いがあるので使わない（一覧に出す）。手数料・金利・貸株料は入れない。
 お金のやりくり：持っている株の金額の合計は、そのときの資産（元手＋損益）まで（借金しない）。
 同じ日に損切りの値段にも届いたときは、損切りしたとみなす（厳しめ）。
 """
@@ -106,6 +107,72 @@ def load_daily(data_dir, symbols: list[str], years: int, progress=lambda m: None
             out[s] = bars
         time.sleep(0.3)
     return out
+
+
+# --- S3 の5年分の日足（japan-stocks-5years-chart/stocks/{コード}.csv） ---------------------------
+S3_DAILY = "japan-stocks-5years-chart/stocks/"
+COLS = {   # 列の名前の候補（調整済みの値を優先）
+    "date": ("date", "Date", "日付", "datetime", "Datetime", "timestamp"),
+    "open": ("AdjustmentOpen", "adj_open", "AdjOpen", "open", "Open", "始値"),
+    "high": ("AdjustmentHigh", "adj_high", "AdjHigh", "high", "High", "高値"),
+    "low": ("AdjustmentLow", "adj_low", "AdjLow", "low", "Low", "安値"),
+    "close": ("AdjustmentClose", "adj_close", "AdjClose", "Adj Close", "close", "Close", "終値"),
+}
+
+
+def parse_csv(text: str) -> list[tuple]:
+    """S3 の日足CSV → [(日付, 始値, 高値, 安値, 終値)]（古い順）。列の名前が分からなければ ValueError（先頭を付ける）。"""
+    import csv
+    import io
+    rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
+    if not rows:
+        return []
+    head = [h.strip() for h in rows[0]]
+    pos = {}
+    for k, names in COLS.items():
+        pos[k] = next((head.index(n) for n in names if n in head), None)
+    if None in pos.values():
+        raise ValueError("日足の列が分かりません：" + ",".join(head)[:300])
+    out = {}
+    for r in rows[1:]:
+        try:
+            d = r[pos["date"]].strip()[:10].replace("/", "-")
+            if len(d) == 8 and d.isdigit():
+                d = f"{d[:4]}-{d[4:6]}-{d[6:]}"
+            o, h, lo, c = (float(r[pos[k]]) for k in ("open", "high", "low", "close"))
+        except (ValueError, IndexError):
+            continue
+        if min(o, h, lo, c) > 0:
+            out[d] = (d, o, h, lo, c)
+    return [out[d] for d in sorted(out)]
+
+
+def load_s3_daily(data_dir, symbols: list[str], progress=lambda m: None) -> dict:
+    """S3 の5年分の日足。保存しておき、3日以内に取ったものはそれを使う。"""
+    from .s3data import _download_to
+    d = Path(data_dir) / "s3" / "daily"
+    d.mkdir(parents=True, exist_ok=True)
+    out = {}
+    for i, s in enumerate(symbols, 1):
+        p = d / f"{s}.csv"
+        if not p.exists() or time.time() - p.stat().st_mtime > 3 * 86400:
+            progress(f"S3から日足を取っています {i}/{len(symbols)}（{s}）")
+            try:
+                _download_to(f"{S3_DAILY}{s}.csv", p)
+            except Exception:
+                continue
+        try:
+            bars = parse_csv(p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if bars:
+            out[s] = bars
+    return out
+
+
+def suspicious(bars: list[tuple], jump: float = 0.4) -> list[str]:
+    """前の日の終値から1日で40%以上動いた日（分割の直し漏れ・おかしい値段の疑い）。"""
+    return [b[0] for a, b in zip(bars, bars[1:]) if abs(b[4] / a[4] - 1) >= jump]
 
 
 # --- 指標（その日の終わりまでのデータで計算。売買には前の日の値を使う） -------------------------
@@ -314,16 +381,26 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     years = max(3, min(20, int(p.get("years") or 10)))
     top = max(1, min(300, int(p.get("top") or 50)))
     capital = max(100_000, float(p.get("capital") or 1_000_000))
+    source = "yahoo" if p.get("source") == "yahoo" else "s3"
     want = [c for c in p.get("symbols", []) if c.isalnum() and len(c) == 4]
     if not want:
         tops = sorted((Path(data_dir) / "s3" / "top").glob("*.txt"))
         got = tops[-1].read_text(encoding="utf-8").split() if tops else []
         want = [c for c in got if len(c) == 4][:top] or LARGE[:top]
-    data = load_daily(data_dir, want + [BENCH], years, progress)
+    if source == "s3":
+        try:
+            data = load_s3_daily(data_dir, want + [BENCH], progress)
+        except ValueError as e:
+            return dict(title="タートルズ", error=str(e), summary=dict(n=0))
+    else:
+        data = load_daily(data_dir, want + [BENCH], years, progress)
     bdata = data.pop(BENCH, None)
-    data = {s: b for s, b in data.items() if len(b) > WARMUP + 20}
+    bad = {s: suspicious(b) for s, b in data.items()}
+    bad = {s: v for s, v in bad.items() if v}
+    data = {s: b for s, b in data.items() if len(b) > WARMUP + 20 and s not in bad}   # おかしい日がある銘柄は使わない
     if not data:
-        return dict(title="タートルズ", error="日足が取れませんでした（ネットにつながっているか確かめてください）", summary=dict(n=0))
+        return dict(title="タートルズ", error=("日足が取れませんでした（S3につながるか確かめてください）" if source == "s3"
+                                                 else "日足が取れませんでした（ネットにつながっているか確かめてください）"), summary=dict(n=0))
     rows = []
     k = 0
     total = len(SYSTEMS) * len(FILTERS) * len(SIDES)
@@ -340,5 +417,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     b = bench(bdata, capital, start) if bdata and start else None
     first = rows[0] if rows else {}
     span = f"{first.get('from_', '')}〜{first.get('to', '')}"
-    return dict(title=f"タートルズ {span}（{len(data)}銘柄）", summary=dict(n=len(data)), rows=rows, bench=b,
+    return dict(title=f"タートルズ {span}（{len(data)}銘柄・{'S3' if source == 's3' else 'Yahoo'}）", summary=dict(n=len(data)),
+                rows=rows, bench=b, source=source, bad={s: v[:5] for s, v in bad.items()},
+                bench_bad=suspicious(bdata)[:5] if bdata else [],
                 symbols=sorted(data), capital=capital, half=[first.get("from_"), first.get("mid")], second_half=[first.get("mid"), first.get("to")])

@@ -209,8 +209,9 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 </div></div>
 <div id="tab-turtle" hidden>
 <section><h2>タートルズ手法（日足のブレイクアウト・研究専用）</h2>
-<p class="mut" style="margin:0 0 8px">日足で、決まった日数の高値を超えたら買い、決まった日数の安値を割ったら売ります（空売りはその逆）。1単位は「1N（20日の平均の値幅）動くと資産の1%が動く」株数（100株単位）。損切りは2N。0.5N上がるごとに買い増し（最大4単位）。<b>レンジを避ける条件</b>（ADX25以上・移動平均の向き）があるときとないときを比べます。日足は Yahoo（分割調整あり・配当なし）。手数料・金利・貸株料は入れていません。連のテスト売買とは関係ありません。</p>
-<div class="form"><div><label>年数（最大20）</label><input type="number" id="tuYears" value="10" min="3" max="20"></div>
+<p class="mut" style="margin:0 0 8px">日足で、決まった日数の高値を超えたら買い、決まった日数の安値を割ったら売ります（空売りはその逆）。1単位は「1N（20日の平均の値幅）動くと資産の1%が動く」株数（100株単位）。損切りは2N。0.5N上がるごとに買い増し（最大4単位）。<b>レンジを避ける条件</b>（ADX25以上・移動平均の向き）があるときとないときを比べます。日足は S3 の5年分（または Yahoo）。1日で40%以上動いた日がある銘柄は、データがおかしい疑いがあるので使いません。手数料・金利・貸株料は入れていません。連のテスト売買とは関係ありません。</p>
+<div class="form"><div><label>日足</label><select id="tuSource"><option value="s3" selected>S3（5年分）</option><option value="yahoo">Yahoo（年数を選べる・品質の保証なし）</option></select></div>
+<div><label>年数（Yahooのときだけ。最大20）</label><input type="number" id="tuYears" value="10" min="3" max="20"></div>
 <div><label>銘柄数（売買代金の上位）</label><input type="number" id="tuTop" value="50" min="1" max="300"></div>
 <div><label>銘柄（空なら上位。スペース区切り）</label><input type="text" id="tuSymbols" placeholder="7203 9984"></div>
 <div><label>元手（円）</label><input type="number" id="tuCapital" value="1000000" min="100000" step="100000"></div>
@@ -554,10 +555,13 @@ function drawAlEvents(){if(!al)return;const f=$('alKind').value,ev=al.events.fil
 $('alEvents').innerHTML='<tr><th class="l">日付</th><th class="l">時刻</th><th class="l">銘柄</th><th class="l">動き</th><th>値段</th><th>予想</th><th>1分後</th><th>5分後</th><th class="l">中身</th></tr>'+ev.map(e=>`<tr class="row" data-brgo="${esc(e.day)}|${esc(e.symbol)}|${e.t}"><td class="l">${esc(e.day.slice(5))}</td><td class="l">${esc(e.time)}</td><td class="l">${esc(e.symbol)}</td><td class="l"><b style="color:${KCOL['a_'+e.kind]}">${KCH['a_'+e.kind]} ${KNAME['a_'+e.kind]}</b></td><td>${Number(e.price).toLocaleString()}</td><td>${e.hit==null?'—':e.hit?'<b class="pos">当たり</b>':'<span class="neg">外れ</span>'}</td><td class="${cls(e.m60)}">${p2(e.m60)}</td><td class="${cls(e.m300)}">${p2(e.m300)}</td><td class="l" style="white-space:normal;min-width:320px">${esc(e.text)}</td></tr>`).join('')}
 $('alKind').onchange=drawAlEvents;
 let tu=null;$('tuPast').onchange=e=>show('turtle',e.target.value);
-$('runTu').onclick=()=>run('turtle',{years:+$('tuYears').value,top:+$('tuTop').value,capital:+$('tuCapital').value,symbols:$('tuSymbols').value.split(/[\s,、]+/).filter(Boolean)},$('tuStatus'));
+$('runTu').onclick=()=>run('turtle',{source:$('tuSource').value,years:+$('tuYears').value,top:+$('tuTop').value,capital:+$('tuCapital').value,symbols:$('tuSymbols').value.split(/[\s,、]+/).filter(Boolean)},$('tuStatus'));
 function showTu(r){if(r.error){$('tuStatus').textContent=r.error;return}tu=r;$('tuResult').hidden=false;
 $('tuTitle').textContent=`${r.title}（${r.finished} 計算）`;
-$('tuNote').textContent=`元手 ${(r.capital/10000).toLocaleString()}万円　前半：${r.half[0]}〜${r.half[1]}　後半：${r.half[1]}〜${r.second_half[1]}`;
+const bad=Object.entries(r.bad||{});
+$('tuNote').innerHTML=`元手 ${(r.capital/10000).toLocaleString()}万円　前半：${r.half[0]}〜${r.half[1]}　後半：${r.half[1]}〜${r.second_half[1]}`+
+(bad.length?`<br>1日で40%以上動いた日があるので使わなかった銘柄（${bad.length}）：${bad.map(([s,v])=>esc(s)+'（'+v.map(esc).join('・')+'）').join('、')}`:'<br>1日で40%以上動いた日がある銘柄はありませんでした')+
+((r.bench_bad||[]).length?`<br><b class="neg">比較用の1321にも、1日で40%以上動いた日があります（${r.bench_bad.map(esc).join('・')}）。比較の行は信用できません</b>`:'');
 const P=v=>v==null?'—':`<span class="${cls(v)}">${(v>=0?'+':'')+v}%</span>`,W=v=>v==null?'—':Math.round(v*100)+'%';
 const ok=x=>x.first>0&&x.second>0&&(!r.bench||x.total>r.bench.total);
 const row=(name,x,sk)=>`<tr><td class="l" style="white-space:normal;min-width:200px">${name}</td><td>${x.n??'—'}回</td><td>${W(x.win)}</td><td class="${cls(x.total)}"><b>${yen(x.total)}</b></td><td>${P(x.cagr)}</td><td class="${cls(x.first)}">${yen(x.first)}</td><td class="${cls(x.second)}">${yen(x.second)}</td><td class="neg">${x.dd}%</td><td>${x.flat_days}日</td><td class="${cls(x.avg_win)}">${x.avg_win==null?'—':yen(x.avg_win)}</td><td class="${cls(x.avg_loss)}">${x.avg_loss==null?'—':yen(x.avg_loss)}</td><td>${sk}</td><td class="l">${sk===''?'比較用':ok(x)?'<b class="pos">候補</b>':'✕'}</td></tr>`;
