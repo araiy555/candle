@@ -71,6 +71,13 @@ def _download_to(key: str, dest) -> None:
     _run(["cp", f"{BUCKET}/{key}", str(dest)], timeout=300)
 
 
+def sync(prefix: str, dest) -> None:
+    """S3 のフォルダを丸ごと保存する（変わったファイルだけ取り直す）。"""
+    from pathlib import Path
+    Path(dest).mkdir(parents=True, exist_ok=True)
+    _run(["sync", f"{BUCKET}/{prefix}", str(dest), "--no-progress"], timeout=3600)
+
+
 def ls(prefix: str) -> list[str]:
     return [x for x in _run(["ls", f"{BUCKET}/{prefix}"]).decode("utf-8", "replace").splitlines() if x.strip()]
 

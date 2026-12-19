@@ -209,9 +209,10 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 </div></div>
 <div id="tab-turtle" hidden>
 <section><h2>タートルズ手法（日足のブレイクアウト・研究専用）</h2>
-<p class="mut" style="margin:0 0 8px">日足で、決まった日数の高値を超えたら買い、決まった日数の安値を割ったら売ります（空売りはその逆）。1単位は「1N（20日の平均の値幅）動くと資産の1%が動く」株数（100株単位）。損切りは2N。0.5N上がるごとに買い増し（最大4単位）。<b>レンジを避ける条件</b>（ADX25以上・移動平均の向き）があるときとないときを比べます。日足は S3 の5年分（または Yahoo）。1日で40%以上動いた日がある銘柄は、データがおかしい疑いがあるので使いません。手数料・金利・貸株料は入れていません。連のテスト売買とは関係ありません。</p>
+<p class="mut" style="margin:0 0 8px">日足で、決まった日数の高値を超えたら買い、決まった日数の安値を割ったら売ります（空売りはその逆）。1単位は「1N（20日の平均の値幅）動くと資産の1%が動く」株数（100株単位）。損切りは2N。0.5N上がるごとに買い増し（最大4単位）。<b>レンジを避ける条件</b>（ADX25以上・移動平均の向き）があるときとないときを比べます。日足は S3 の5年分（または Yahoo）。銘柄は<b>期間の最初の時点</b>で売買代金が多かった銘柄を、S3の全銘柄（約4,600）から選びます（初回は全銘柄の日足、約800MBを取るので時間がかかります）。1日で40%以上動いた日は直します：数日で元の値段に戻るならその日を消す、戻らないなら分割の直し漏れとしてそれより前の値段を直します。手数料・金利・貸株料は入れていません。連のテスト売買とは関係ありません。</p>
 <div class="form"><div><label>日足</label><select id="tuSource"><option value="s3" selected>S3（5年分）</option><option value="yahoo">Yahoo（年数を選べる・品質の保証なし）</option></select></div>
 <div><label>年数（Yahooのときだけ。最大20）</label><input type="number" id="tuYears" value="10" min="3" max="20"></div>
+<div><label>銘柄の選び方</label><select id="tuUniverse"><option value="start" selected>期間の最初の売買代金の上位</option><option value="now">今の売買代金の上位（偏りあり）</option></select></div>
 <div><label>銘柄数（売買代金の上位）</label><input type="number" id="tuTop" value="50" min="1" max="300"></div>
 <div><label>銘柄（空なら上位。スペース区切り）</label><input type="text" id="tuSymbols" placeholder="7203 9984"></div>
 <div><label>元手（円）</label><input type="number" id="tuCapital" value="1000000" min="100000" step="100000"></div>
@@ -219,8 +220,9 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div id="tuResult" hidden>
 <section><h2 id="tuTitle"></h2><div id="tuNote" class="mut" style="margin-bottom:6px"></div>
 <div class="scroll" style="max-height:none"><table id="tuTable"></table></div>
-<div class="mut" style="margin-top:6px">「前半」「後半」は期間を半分に分けた損益。前半も後半もプラスで、しかも「日経225を買って持っていた場合」より良いものだけが候補です。「いちばん減った幅」は資産の山からの一番大きな下げ。「増えない日数」は資産が前の山を超えられなかった一番長い日数（営業日）。「見送り」は、お金が足りない（持っている株の合計が資産を超える）・1単位が100株にならない（値段が高すぎる）で入れなかった回数。銘柄は今の売買代金の上位なので、昔から強かった銘柄に偏っています（実際より良く出やすい）。</div></section>
-<section><h2>年ごとの損益（<select id="tuSel"></select>）</h2><div class="scroll"><table id="tuYears2"></table></div></section>
+<div class="mut" style="margin-top:6px">「前半」「後半」は期間を半分に分けた損益。前半も後半もプラスで、「日経225を買って持っていた場合」より良く、しかも<b>儲けが一番多かった3銘柄を除いても</b>プラスのものだけが候補です。「上位3銘柄を除く」は合計から儲けの多い3銘柄の分を引いた額。「いちばん減った幅」は資産の山からの一番大きな下げ。「増えない日数」は資産が前の山を超えられなかった一番長い日数（営業日）。「見送り」は、お金が足りない（持っている株の合計が資産を超える）・1単位が100株にならない（値段が高すぎる）で入れなかった回数。S3にあるのは今も上場している銘柄だけなので、途中で上場をやめた銘柄は入っていません（少し良く出やすい）。</div></section>
+<section><h2>年ごとの損益（<select id="tuSel"></select>）</h2><div class="scroll"><table id="tuYears2"></table></div>
+<h2 style="margin-top:12px">銘柄ごとの損益（決まった売買だけ）</h2><div id="tuSymNote" class="mut"></div><div class="scroll"><table id="tuSyms"></table></div></section>
 </div></div>
 <div id="tab-pred" hidden>
 <section><h2>配信で予測して、照合して、改善する</h2>
@@ -555,22 +557,29 @@ function drawAlEvents(){if(!al)return;const f=$('alKind').value,ev=al.events.fil
 $('alEvents').innerHTML='<tr><th class="l">日付</th><th class="l">時刻</th><th class="l">銘柄</th><th class="l">動き</th><th>値段</th><th>予想</th><th>1分後</th><th>5分後</th><th class="l">中身</th></tr>'+ev.map(e=>`<tr class="row" data-brgo="${esc(e.day)}|${esc(e.symbol)}|${e.t}"><td class="l">${esc(e.day.slice(5))}</td><td class="l">${esc(e.time)}</td><td class="l">${esc(e.symbol)}</td><td class="l"><b style="color:${KCOL['a_'+e.kind]}">${KCH['a_'+e.kind]} ${KNAME['a_'+e.kind]}</b></td><td>${Number(e.price).toLocaleString()}</td><td>${e.hit==null?'—':e.hit?'<b class="pos">当たり</b>':'<span class="neg">外れ</span>'}</td><td class="${cls(e.m60)}">${p2(e.m60)}</td><td class="${cls(e.m300)}">${p2(e.m300)}</td><td class="l" style="white-space:normal;min-width:320px">${esc(e.text)}</td></tr>`).join('')}
 $('alKind').onchange=drawAlEvents;
 let tu=null;$('tuPast').onchange=e=>show('turtle',e.target.value);
-$('runTu').onclick=()=>run('turtle',{source:$('tuSource').value,years:+$('tuYears').value,top:+$('tuTop').value,capital:+$('tuCapital').value,symbols:$('tuSymbols').value.split(/[\s,、]+/).filter(Boolean)},$('tuStatus'));
+$('runTu').onclick=()=>run('turtle',{source:$('tuSource').value,universe:$('tuUniverse').value,years:+$('tuYears').value,top:+$('tuTop').value,capital:+$('tuCapital').value,symbols:$('tuSymbols').value.split(/[\s,、]+/).filter(Boolean)},$('tuStatus'));
 function showTu(r){if(r.error){$('tuStatus').textContent=r.error;return}tu=r;$('tuResult').hidden=false;
 $('tuTitle').textContent=`${r.title}（${r.finished} 計算）`;
-const bad=Object.entries(r.bad||{});
+const fx=Object.entries(r.fixed||{}),bf=r.bench_fixed||[];
 $('tuNote').innerHTML=`元手 ${(r.capital/10000).toLocaleString()}万円　前半：${r.half[0]}〜${r.half[1]}　後半：${r.half[1]}〜${r.second_half[1]}`+
-(bad.length?`<br>1日で40%以上動いた日があるので使わなかった銘柄（${bad.length}）：${bad.map(([s,v])=>esc(s)+'（'+v.map(esc).join('・')+'）').join('、')}`:'<br>1日で40%以上動いた日がある銘柄はありませんでした')+
-((r.bench_bad||[]).length?`<br><b class="neg">比較用の1321にも、1日で40%以上動いた日があります（${r.bench_bad.map(esc).join('・')}）。比較の行は信用できません</b>`:'');
+(r.universe?`<br>銘柄：${esc(r.universe)}`:'')+
+(fx.length?`<br>1日で40%以上動いた日を直した銘柄（${fx.length}）：${fx.map(([s,v])=>esc(s)+'（'+v.map(esc).join('／')+'）').join('、')}`:'<br>1日で40%以上動いた日がある銘柄はありませんでした')+
+(bf.length?`<br>比較用の1321で直したところ：${bf.map(esc).join('／')}`:'')+
+((r.bench_bad||[]).length?`<br><b class="neg">比較用の1321に、直しきれない日があります（${r.bench_bad.map(esc).join('・')}）。比較の行は信用できません</b>`:'')+
+(r.bad&&Object.keys(r.bad).length?`<br>（古い結果：1日で40%以上動いた日がある銘柄を使っていません：${Object.keys(r.bad).map(esc).join('・')}）`:'');
 const P=v=>v==null?'—':`<span class="${cls(v)}">${(v>=0?'+':'')+v}%</span>`,W=v=>v==null?'—':Math.round(v*100)+'%';
-const ok=x=>x.first>0&&x.second>0&&(!r.bench||x.total>r.bench.total);
-const row=(name,x,sk)=>`<tr><td class="l" style="white-space:normal;min-width:200px">${name}</td><td>${x.n??'—'}回</td><td>${W(x.win)}</td><td class="${cls(x.total)}"><b>${yen(x.total)}</b></td><td>${P(x.cagr)}</td><td class="${cls(x.first)}">${yen(x.first)}</td><td class="${cls(x.second)}">${yen(x.second)}</td><td class="neg">${x.dd}%</td><td>${x.flat_days}日</td><td class="${cls(x.avg_win)}">${x.avg_win==null?'—':yen(x.avg_win)}</td><td class="${cls(x.avg_loss)}">${x.avg_loss==null?'—':yen(x.avg_loss)}</td><td>${sk}</td><td class="l">${sk===''?'比較用':ok(x)?'<b class="pos">候補</b>':'✕'}</td></tr>`;
-$('tuTable').innerHTML='<tr><th class="l">やり方</th><th>売買</th><th>勝率</th><th>合計</th><th>年あたり</th><th>前半</th><th>後半</th><th>いちばん減った幅</th><th>増えない日数</th><th>勝ち1回平均</th><th>負け1回平均</th><th>見送り（お金／高すぎ）</th><th class="l">判定</th></tr>'+
+const ok=x=>x.first>0&&x.second>0&&(!r.bench||x.total>r.bench.total)&&(x.ex_top3==null||x.ex_top3>0);
+const row=(name,x,sk)=>`<tr><td class="l" style="white-space:normal;min-width:200px">${name}</td><td>${x.n??'—'}回</td><td>${W(x.win)}</td><td class="${cls(x.total)}"><b>${yen(x.total)}</b></td><td>${P(x.cagr)}</td><td class="${cls(x.first)}">${yen(x.first)}</td><td class="${cls(x.second)}">${yen(x.second)}</td><td class="${cls(x.ex_top3)}">${x.ex_top3==null?'—':yen(x.ex_top3)}</td><td class="neg">${x.dd}%</td><td>${x.flat_days}日</td><td class="${cls(x.avg_win)}">${x.avg_win==null?'—':yen(x.avg_win)}</td><td class="${cls(x.avg_loss)}">${x.avg_loss==null?'—':yen(x.avg_loss)}</td><td>${sk}</td><td class="l">${sk===''?'比較用':ok(x)?'<b class="pos">候補</b>':'✕'}</td></tr>`;
+$('tuTable').innerHTML='<tr><th class="l">やり方</th><th>売買</th><th>勝率</th><th>合計</th><th>年あたり</th><th>前半</th><th>後半</th><th>上位3銘柄を除く</th><th>いちばん減った幅</th><th>増えない日数</th><th>勝ち1回平均</th><th>負け1回平均</th><th>見送り（お金／高すぎ）</th><th class="l">判定</th></tr>'+
 (r.bench?row('日経225（1321）を買って持っていた場合',r.bench,''):'')+
 r.rows.map(x=>row(`<b>${esc(x.system_name)}</b><br>${esc(x.filter_name)}・${esc(x.side_name)}`,x,`${x.skip_cash}／${x.skip_size}`)).join('');
 $('tuSel').innerHTML=r.rows.map((x,i)=>`<option value="${i}">${esc(x.system_name.slice(0,5))}・${esc(x.filter_name)}・${esc(x.side_name)}</option>`).join('');drawTuYears()}
 function drawTuYears(){if(!tu)return;const x=tu.rows[+$('tuSel').value||0],b=tu.bench;
-$('tuYears2').innerHTML='<tr><th class="l">年</th><th>この手法</th><th>日経225（1321）を持っていた場合</th></tr>'+Object.entries(x.years||{}).map(([y,v])=>`<tr><td class="l">${esc(y)}</td><td class="${cls(v)}">${yen(v)}</td><td class="${cls(b&&b.years[y])}">${b&&b.years[y]!=null?yen(b.years[y]):'—'}</td></tr>`).join('')}
+$('tuYears2').innerHTML='<tr><th class="l">年</th><th>この手法</th><th>日経225（1321）を持っていた場合</th></tr>'+Object.entries(x.years||{}).map(([y,v])=>`<tr><td class="l">${esc(y)}</td><td class="${cls(v)}">${yen(v)}</td><td class="${cls(b&&b.years[y])}">${b&&b.years[y]!=null?yen(b.years[y]):'—'}</td></tr>`).join('');
+const bs=x.by_sym;if(!bs){$('tuSymNote').textContent='（この結果には銘柄ごとの損益がありません。もう一度分析してください）';$('tuSyms').innerHTML='';return}
+$('tuSymNote').textContent=`売買した銘柄 ${bs.count}。儲けの多い3銘柄の合計 ${yen(bs.top3)}、それを除いた合計 ${yen(x.ex_top3)}`;
+const sr=(t,a)=>a.map(([s,n,v])=>`<tr><td class="l">${t}</td><td class="l">${esc(s)}</td><td>${n}回</td><td class="${cls(v)}">${yen(v)}</td></tr>`).join('');
+$('tuSyms').innerHTML='<tr><th class="l"></th><th class="l">銘柄</th><th>売買</th><th>損益</th></tr>'+sr('儲けが多い',bs.best)+sr('損が多い',bs.worst)}
 $('tuSel').onchange=drawTuYears;
 let pr=null;const ON={up:'上昇',down:'下落',flat:'変化なし'};
 $('prPast').onchange=e=>show('prob',e.target.value);

@@ -118,22 +118,33 @@ COLS = {   # 列の名前の候補（調整済みの値を優先）
     "low": ("AdjustmentLow", "adj_low", "AdjLow", "low", "Low", "安値"),
     "close": ("AdjustmentClose", "adj_close", "AdjClose", "Adj Close", "close", "Close", "終値"),
 }
+TV_COLS = ("TurnoverValue", "turnover_value", "turnover", "売買代金")       # 売買代金そのもの
+RAW_CLOSE = ("Close", "close", "終値")                                    # 調整していない終値
+VOL_COLS = ("Volume", "volume", "出来高")                                 # 調整していない出来高
 
 
 def parse_csv(text: str) -> list[tuple]:
     """S3 の日足CSV → [(日付, 始値, 高値, 安値, 終値)]（古い順）。列の名前が分からなければ ValueError（先頭を付ける）。"""
+    return parse_csv_tv(text)[0]
+
+
+def parse_csv_tv(text: str) -> tuple[list[tuple], dict]:
+    """parse_csv と同じ日足に加えて、日ごとの売買代金 {日付: 円}（分かるときだけ）。"""
     import csv
     import io
     rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
     if not rows:
-        return []
+        return [], {}
     head = [h.strip() for h in rows[0]]
     pos = {}
     for k, names in COLS.items():
         pos[k] = next((head.index(n) for n in names if n in head), None)
     if None in pos.values():
         raise ValueError("日足の列が分かりません：" + ",".join(head)[:300])
-    out = {}
+    tv_i = next((head.index(n) for n in TV_COLS if n in head), None)
+    rc_i = next((head.index(n) for n in RAW_CLOSE if n in head), pos["close"])
+    vo_i = next((head.index(n) for n in VOL_COLS if n in head), None)
+    out, tv = {}, {}
     for r in rows[1:]:
         try:
             d = r[pos["date"]].strip()[:10].replace("/", "-")
@@ -144,11 +155,23 @@ def parse_csv(text: str) -> list[tuple]:
             continue
         if min(o, h, lo, c) > 0:
             out[d] = (d, o, h, lo, c)
-    return [out[d] for d in sorted(out)]
+            try:
+                if tv_i is not None:
+                    tv[d] = float(r[tv_i])
+                elif vo_i is not None:
+                    tv[d] = float(r[vo_i]) * float(r[rc_i])
+            except (ValueError, IndexError):
+                pass
+    return [out[d] for d in sorted(out)], tv
 
 
 def load_s3_daily(data_dir, symbols: list[str], progress=lambda m: None) -> dict:
     """S3 の5年分の日足。保存しておき、3日以内に取ったものはそれを使う。"""
+    return {s: v[0] for s, v in load_s3_daily_tv(data_dir, symbols, progress).items()}
+
+
+def load_s3_daily_tv(data_dir, symbols: list[str], progress=lambda m: None) -> dict:
+    """load_s3_daily と同じだが {銘柄: (日足, 売買代金)}。"""
     from .s3data import _download_to
     d = Path(data_dir) / "s3" / "daily"
     d.mkdir(parents=True, exist_ok=True)
@@ -162,17 +185,76 @@ def load_s3_daily(data_dir, symbols: list[str], progress=lambda m: None) -> dict
             except Exception:
                 continue
         try:
-            bars = parse_csv(p.read_text(encoding="utf-8", errors="replace"))
+            bars, tv = parse_csv_tv(p.read_text(encoding="utf-8", errors="replace"))
         except OSError:
             continue
         if bars:
-            out[s] = bars
+            out[s] = (bars, tv)
     return out
+
+
+def sync_s3_daily(data_dir, progress=lambda m: None) -> Path:
+    """S3 の5年分の日足を全銘柄まとめて取る（最初は約800MB・時間がかかる。2回目からは変わった分だけ）。"""
+    from .s3data import sync
+    d = Path(data_dir) / "s3" / "daily"
+    mark = d / ".synced"
+    if not mark.exists() or time.time() - mark.stat().st_mtime > 3 * 86400:
+        progress("S3から全銘柄の日足を取っています（最初は数分〜十数分かかります）")
+        sync(S3_DAILY, d)
+        mark.write_text(time.strftime("%Y-%m-%d %H:%M"), encoding="utf-8")
+    return d
+
+
+def pick_universe(days: list[str], files, top: int) -> tuple[list[str], str, str]:
+    """試す期間の最初の日（暦で WARMUP 日目）の前20営業日の平均売買代金が多い順に top 銘柄。ETFは除く。
+    days: 営業日の暦。files: (銘柄, 日足, 売買代金) を1つずつ出すもの（全部を一度に持たないため）。
+    戻り値：(銘柄, 期間の最初の日, 売買代金を数えた期間)"""
+    from .s3lab import _is_etf
+    days = sorted(days)
+    if len(days) <= WARMUP:
+        return [], "", ""
+    start = days[WARMUP]
+    win = days[WARMUP - 20:WARMUP]
+    score = {}
+    for s, _bars, tv in files:
+        if _is_etf(s) or not tv:
+            continue
+        v = [tv[d] for d in win if d in tv]
+        if len(v) >= 15:
+            score[s] = sum(v) / len(v)
+    got = sorted(score, key=lambda s: -score[s])[:top]
+    return got, start, f"{win[0]}〜{win[-1]}"
 
 
 def suspicious(bars: list[tuple], jump: float = 0.4) -> list[str]:
     """前の日の終値から1日で40%以上動いた日（分割の直し漏れ・おかしい値段の疑い）。"""
     return [b[0] for a, b in zip(bars, bars[1:]) if abs(b[4] / a[4] - 1) >= jump]
+
+
+def clean(bars: list[tuple], jump: float = 0.4, back: float = 0.2, look: int = 5) -> tuple[list[tuple], list[str]]:
+    """1日で40%以上動いた日を直す。
+    ・5日以内に元の値段（前の日の終値から20%以内）に戻る → その間の日は値段の間違いとして消す。
+    ・戻らない → 分割などの直し漏れとして、それより前の値段を割り合いで直す。
+    戻り値：(直した日足, 直した内容の説明)"""
+    b = list(bars)
+    notes = []
+    i = 1
+    while i < len(b):
+        prev, c = b[i - 1][4], b[i][4]
+        if abs(c / prev - 1) < jump:
+            i += 1
+            continue
+        j = next((k for k in range(i + 1, min(len(b), i + 1 + look)) if abs(b[k][4] / prev - 1) <= back), None)
+        if j is not None:
+            span = b[i][0] if j == i + 1 else f"{b[i][0]}〜{b[j - 1][0]}"
+            notes.append(f"{span} を消した（値段の間違い：{prev:g}→{c:g}→{b[j][4]:g}）")
+            del b[i:j]
+        else:
+            r = c / prev
+            notes.append(f"{b[i][0]} より前を {r:.4g} 倍にした（分割などの直し漏れ：{prev:g}→{c:g}）")
+            b[:i] = [(x[0], x[1] * r, x[2] * r, x[3] * r, x[4] * r) for x in b[:i]]
+            i += 1
+    return b, notes
 
 
 # --- 指標（その日の終わりまでのデータで計算。売買には前の日の値を使う） -------------------------
@@ -376,28 +458,79 @@ def bench(bars: list[tuple], capital: float, start: str) -> dict | None:
     return stats(curve, [], capital)
 
 
+def by_symbol(trades: list) -> dict:
+    """銘柄ごとの損益（決まった売買だけ）。儲けの多い順10と少ない順3、上位3銘柄を除いた合計。"""
+    agg = {}
+    for t in trades:
+        a = agg.setdefault(t["sym"], [0, 0.0])
+        a[0] += 1
+        a[1] += t["pnl"]
+    rows = sorted(([s, n, round(v)] for s, (n, v) in agg.items()), key=lambda x: -x[2])
+    top3 = sum(x[2] for x in rows[:3] if x[2] > 0)
+    return dict(best=[x for x in rows if x[2] > 0][:10], worst=[x for x in rows[::-1] if x[2] < 0][:3], top3=top3, count=len(rows))
+
+
 def run(cfg, p: dict, progress=lambda m: None) -> dict:
     data_dir = cfg.data_dir
     years = max(3, min(20, int(p.get("years") or 10)))
     top = max(1, min(300, int(p.get("top") or 50)))
     capital = max(100_000, float(p.get("capital") or 1_000_000))
     source = "yahoo" if p.get("source") == "yahoo" else "s3"
+    universe = "now" if p.get("universe") == "now" else "start"
     want = [c for c in p.get("symbols", []) if c.isalnum() and len(c) == 4]
-    if not want:
-        tops = sorted((Path(data_dir) / "s3" / "top").glob("*.txt"))
-        got = tops[-1].read_text(encoding="utf-8").split() if tops else []
-        want = [c for c in got if len(c) == 4][:top] or LARGE[:top]
-    if source == "s3":
+    how = "指定した銘柄"
+    if source == "s3" and not want and universe == "start":
         try:
-            data = load_s3_daily(data_dir, want + [BENCH], progress)
-        except ValueError as e:
-            return dict(title="タートルズ", error=str(e), summary=dict(n=0))
+            d = sync_s3_daily(data_dir, progress)
+        except Exception as e:
+            return dict(title="タートルズ", error=f"S3から日足を取れませんでした：{e}", summary=dict(n=0))
+        names = sorted(x.stem for x in d.glob("*.csv"))
+
+        def read(s):
+            try:
+                return parse_csv_tv((d / f"{s}.csv").read_text(encoding="utf-8", errors="replace"))
+            except (OSError, ValueError):
+                return [], {}
+        cal = set()
+        for s in [BENCH] + LARGE[:5]:                    # 営業日の暦は、ずっとある銘柄から作る
+            cal.update(b[0] for b in read(s)[0])
+
+        def each():
+            for i, s in enumerate(names, 1):
+                if i % 200 == 0:
+                    progress(f"銘柄を選んでいます {i}/{len(names)}")
+                bars, tv = read(s)
+                if bars:
+                    yield s, bars, tv
+        want, ustart, uwin = pick_universe(sorted(cal), each(), top)
+        if not want:
+            return dict(title="タートルズ", error="売買代金の列が日足に見つからず、銘柄を選べませんでした", summary=dict(n=0))
+        how = f"期間の最初（{ustart}）の前20営業日（{uwin}）の売買代金の上位{len(want)}銘柄（ETFは除く）"
+        data = {s: read(s)[0] for s in want + [BENCH]}
+        data = {s: v for s, v in data.items() if v}
     else:
-        data = load_daily(data_dir, want + [BENCH], years, progress)
+        if not want:
+            tops = sorted((Path(data_dir) / "s3" / "top").glob("*.txt"))
+            got = tops[-1].read_text(encoding="utf-8").split() if tops else []
+            want = [c for c in got if len(c) == 4][:top] or LARGE[:top]
+            how = f"今の売買代金の上位{len(want)}銘柄（昔から強かった銘柄に偏ります）"
+        if source == "s3":
+            try:
+                data = load_s3_daily(data_dir, want + [BENCH], progress)
+            except ValueError as e:
+                return dict(title="タートルズ", error=str(e), summary=dict(n=0))
+        else:
+            data = load_daily(data_dir, want + [BENCH], years, progress)
     bdata = data.pop(BENCH, None)
-    bad = {s: suspicious(b) for s, b in data.items()}
-    bad = {s: v for s, v in bad.items() if v}
-    data = {s: b for s, b in data.items() if len(b) > WARMUP + 20 and s not in bad}   # おかしい日がある銘柄は使わない
+    fixed = {}
+    for s in list(data):
+        data[s], notes = clean(data[s])
+        if notes:
+            fixed[s] = notes
+    bench_fixed = []
+    if bdata:
+        bdata, bench_fixed = clean(bdata)
+    data = {s: b for s, b in data.items() if len(b) > WARMUP + 20}
     if not data:
         return dict(title="タートルズ", error=("日足が取れませんでした（S3につながるか確かめてください）" if source == "s3"
                                                  else "日足が取れませんでした（ネットにつながっているか確かめてください）"), summary=dict(n=0))
@@ -411,13 +544,15 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 progress(f"計算しています {k}/{total}（{sname[:5]}・{fname[:10]}・{dname}）")
                 r = simulate(data, capital, en, ex, fk, dk == "both")
                 st = stats(r["curve"], r["trades"], capital)
+                bs = by_symbol(r["trades"])
                 rows.append(dict(system=sk, system_name=sname, filter=fk, filter_name=fname, side=dk, side_name=dname,
-                                 skip_cash=r["skip_cash"], skip_size=r["skip_size"], **st))
+                                 skip_cash=r["skip_cash"], skip_size=r["skip_size"], by_sym=bs,
+                                 ex_top3=(st.get("total") or 0) - bs["top3"], **st))
     start = next((r["from_"] for r in rows if r.get("from_")), None)
     b = bench(bdata, capital, start) if bdata and start else None
     first = rows[0] if rows else {}
     span = f"{first.get('from_', '')}〜{first.get('to', '')}"
     return dict(title=f"タートルズ {span}（{len(data)}銘柄・{'S3' if source == 's3' else 'Yahoo'}）", summary=dict(n=len(data)),
-                rows=rows, bench=b, source=source, bad={s: v[:5] for s, v in bad.items()},
+                rows=rows, bench=b, source=source, universe=how, fixed=fixed, bench_fixed=bench_fixed,
                 bench_bad=suspicious(bdata)[:5] if bdata else [],
                 symbols=sorted(data), capital=capital, half=[first.get("from_"), first.get("mid")], second_half=[first.get("mid"), first.get("to")])

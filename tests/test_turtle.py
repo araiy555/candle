@@ -111,13 +111,69 @@ def test_parse_csv_unknown_columns_tells_header():
         turtle.parse_csv("foo,bar\n1,2\n")
 
 
-def test_suspicious_jumps_and_run_skips_them(monkeypatch, tmp_path):
+def test_suspicious_jumps_and_run_cleans_them(monkeypatch, tmp_path):
     good = bars_from(trend())
     bad = list(good)
     d, o, h, lo, c = bad[400]
     bad[400] = (d, o, h, lo * 0.3, c * 0.4)
     assert turtle.suspicious(good) == [] and turtle.suspicious(bad) == [d, bad[401][0]]
-    data = {"1111": good, "2222": bad, turtle.BENCH: good}
+    data = {"1111": good, "2222": bad, turtle.BENCH: bad}
     monkeypatch.setattr(turtle, "load_s3_daily", lambda dd, syms, progress: {s: data[s] for s in syms if s in data})
     r = turtle.run(SimpleNamespace(data_dir=tmp_path), dict(symbols=["1111", "2222"], capital=10_000_000))
-    assert r["source"] == "s3" and r["symbols"] == ["1111"] and "2222" in r["bad"] and r["bench_bad"] == []
+    assert r["source"] == "s3" and r["symbols"] == ["1111", "2222"]          # 消さずに直して使う
+    assert list(r["fixed"]) == ["2222"] and r["bench_fixed"] and r["bench_bad"] == []
+    assert r["bench"]["dd"] > -50
+    row = r["rows"][0]
+    assert row["ex_top3"] == row["total"] - row["by_sym"]["top3"]
+
+
+def test_clean_glitch_and_split():
+    b = [(f"d{i:02d}", 100.0, 101.0, 99.0, 100.0) for i in range(10)]
+    g = list(b)
+    g[4] = ("d04", 30.0, 31.0, 29.0, 30.0)
+    g[5] = ("d05", 31.0, 32.0, 30.0, 31.0)
+    out, notes = turtle.clean(g)
+    assert [x[0] for x in out] == [x[0] for x in b if x[0] not in ("d04", "d05")] and len(notes) == 1
+    sp = b[:5] + [(x[0], 50.0, 50.5, 49.5, 50.0) for x in b[5:]]       # 2分割の直し漏れ
+    out, notes = turtle.clean(sp)
+    assert len(out) == 10 and all(abs(x[4] - 50.0) < 1e-9 for x in out) and "倍" in notes[0]
+    assert turtle.suspicious(out) == []
+
+
+def test_turnover_and_universe_at_start():
+    t = ("Date,Open,High,Low,Close,Volume,AdjustmentOpen,AdjustmentHigh,AdjustmentLow,AdjustmentClose\n"
+         "2024-01-04,10,10,10,10,7,5,5,5,5\n")
+    bars, tv = turtle.parse_csv_tv(t)
+    assert bars == [("2024-01-04", 5.0, 5.0, 5.0, 5.0)] and tv == {"2024-01-04": 70.0}
+    ds = days(turtle.WARMUP + 50)
+    mk = lambda f: ([], {d: f(i) for i, d in enumerate(ds)})
+    files = {"1111": mk(lambda i: 100 if i < turtle.WARMUP else 1),     # 最初は大きく、あとで小さい
+             "2222": mk(lambda i: 1 if i < turtle.WARMUP else 1000),    # 今は大きいが最初は小さい
+             "1321": mk(lambda i: 10 ** 9)}                              # ETFは入れない
+    got, start, win = turtle.pick_universe(ds, ((s, b, tv) for s, (b, tv) in files.items()), 1)
+    assert got == ["1111"] and start == ds[turtle.WARMUP] and win.endswith(ds[turtle.WARMUP - 1])
+
+
+def test_by_symbol():
+    tr = [dict(sym="A", pnl=100), dict(sym="A", pnl=50), dict(sym="B", pnl=-30), dict(sym="C", pnl=10), dict(sym="D", pnl=5)]
+    b = turtle.by_symbol(tr)
+    assert b["best"][0] == ["A", 2, 150] and b["worst"][0] == ["B", 1, -30] and b["top3"] == 165 and b["count"] == 4
+
+
+def test_run_universe_from_all_files(monkeypatch, tmp_path):
+    d = tmp_path / "s3" / "daily"
+    d.mkdir(parents=True)
+    b = bars_from(trend())
+
+    def write(sym, vol_early, vol_late):
+        lines = ["Date,Open,High,Low,Close,Volume"]
+        for i, (dd, o, h, lo, c) in enumerate(b):
+            lines.append(f"{dd},{o},{h},{lo},{c},{vol_early if i < turtle.WARMUP else vol_late}")
+        (d / f"{sym}.csv").write_text("\n".join(lines), encoding="utf-8")
+    write("1321", 1, 1)
+    write("1111", 1000, 1)
+    write("2222", 1, 1000)
+    write("3333", 500, 500)
+    monkeypatch.setattr(turtle, "sync_s3_daily", lambda dd, progress: d)
+    r = turtle.run(SimpleNamespace(data_dir=tmp_path), dict(top=2, capital=10_000_000))
+    assert r["symbols"] == ["1111", "3333"] and "上位2銘柄" in r["universe"] and r["bench"]
