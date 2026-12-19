@@ -170,7 +170,7 @@ async function load(){
   $('btn').textContent=d.halted?'新規受付を再開':'緊急停止';$('btn').className=d.halted?'':'stop';
   const unreal=d.positions.reduce((a,p)=>a+(p.pnl||0),0);
   $('kpis').innerHTML=[['含み損益',yen(unreal)+' 円'],['本日の確定損益',yen(d.realized_today)+' 円'],
-    ['投資額 / 上限',n(d.exposure)+' / '+n(d.limits.total_cap)+' 円'],['1回の買いの上限',n(d.limits.per_symbol_cap)+' 円'],['信用の買付余力',d.buying_power==null?`<span class="mut" style="font-size:13px">${esc(d.buying_power_note||'未取得')}</span>`:n(d.buying_power)+' 円'],['1日の最大損失',n(d.limits.daily_max_loss)+' 円'],
+    ['投資額 / 上限',n(d.exposure)+' / '+n(d.limits.total_cap)+' 円'],['1回の買いの上限',n(d.limits.per_symbol_cap)+' 円'],['信用の買付余力',d.buying_power==null?`<span class="mut" style="font-size:13px">${esc(d.buying_power_note||'未取得')}</span>`:n(d.buying_power)+` 円 <span class="mut" style="font-size:12px">${esc(d.buying_power_note||'')}</span>`],['現物の買付余力',d.cash_power==null?`<span class="mut" style="font-size:13px">${esc(d.cash_power_note||'未取得')}</span>`:n(d.cash_power)+` 円 <span class="mut" style="font-size:12px">${esc(d.cash_power_note||'')}</span>`],['1日の最大損失',n(d.limits.daily_max_loss)+' 円'],
     ['保有数',d.positions.length]].map(([k,v])=>`<div><span>${k}</span><b>${v}</b></div>`).join('');
   table('positions',['戦略','銘柄','状態','株数','サイン時刻','エントリー','現在値','VWAP（現在値との差）','平均値幅率','初期損切り','現在の損切り','次の引き上げ','含み損益','R','保有時間',''],
     d.positions.map(p=>[esc(p.strategy),`<button class="link" data-sym="${esc(p.symbol)}">${esc(p.symbol)} ${esc(p.name||'')}</button>`,esc(p.state),n(p.qty),hm(p.signal_time),n(p.entry_price,1),n(p.price,1),vcell(p.price,p.vwap),rng(p.range_pct),n(p.initial_stop,1),

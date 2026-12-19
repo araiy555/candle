@@ -50,6 +50,8 @@ class PaperEngine:
             daily_max_loss=risk.limits.daily_max_loss)
         self.buying_power: float | None = None     # 信用新規可能額（APIから取得した値。無ければ None）
         self.buying_power_note: str = "未取得"
+        self.cash_power: float | None = None       # 現物の買付余力（表示だけ）
+        self.cash_power_note: str = "未取得"
         self.close_all = False        # 管理画面の「全決済」
         self.close_ids: set[int] = set()   # 管理画面で個別に「決済」を押した取引
         self.last_tick: datetime | None = None   # 最後に株価を受信した時刻（動作確認用）
@@ -1397,6 +1399,7 @@ class PaperEngine:
             settings=vars(self.settings), warnings=list(self.warnings.values()),
             health=self.health(now),
             buying_power=self.buying_power, buying_power_note=self.buying_power_note,
+            cash_power=self.cash_power, cash_power_note=self.cash_power_note,
             capacity=self.capacity(),
             market=self.market_state(now), halted=self.risk.halted,
             feed_ok=self.risk.feed_ok, auto_chart=self.auto_chart, realized_today=self.risk.realized_today,

@@ -38,6 +38,7 @@ class App:
         self.problems: dict[str, str] = {}
         self._tape_lock = threading.Lock()
         self.wallet: tuple[float | None, str] = (None, "未取得")   # (信用新規可能額, 状況)
+        self.cash_wallet: tuple[float | None, str] = (None, "未取得")   # (現物の買付余力, 状況)
         self._wallet_at: datetime | None = None
         self._wallet_wait = 60.0      # 次に余力を取りに行くまでの秒数
         self._hist_queue: queue.Queue = queue.Queue()   # 取り込んだ過去データ（別スレッド → 受信スレッド）
@@ -73,6 +74,7 @@ class App:
             vols = {s: (e.last_msg.get(s) or {}).get("TradingVolume") for s in self.kull.setups}
             self.kull.check_breakouts(e.prices, vols, now)
         self.engine.buying_power, self.engine.buying_power_note = self.wallet
+        self.engine.cash_power, self.engine.cash_power_note = self.cash_wallet
         self.engine.on_clock(now)
 
     def set_market(self, symbols, labels, problems) -> None:
@@ -324,6 +326,11 @@ class App:
                 self._wallet_wait = 1800
                 hint = "信用口座が無いか、kabuステーション側で余力を取得できない状態です。" if "401" in str(e) else ""
                 self.wallet = (None, f"取得できません。{hint}30分後にもう一度試します（{e}）")
+            try:
+                cash = client.wallet_cash()
+                self.cash_wallet = (cash, f"{now:%H:%M} 取得") if cash is not None else (None, "応答に金額が含まれていません")
+            except Exception as e:
+                self.cash_wallet = (None, f"取得できません（{e}）")
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -370,6 +377,7 @@ class App:
             engine.watchlist, engine.names = old.watchlist, old.names
             engine.quotes = old.quotes
             engine.buying_power, engine.buying_power_note = self.wallet
+            engine.cash_power, engine.cash_power_note = self.cash_wallet
             engine.apply_sizing()
             engine.auto_chart = old.auto_chart
             engine.risk.feed_ok = old.risk.feed_ok

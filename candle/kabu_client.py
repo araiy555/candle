@@ -90,6 +90,11 @@ class KabuClient:
         v = (self._request("GET", "/wallet/margin") or {}).get("MarginAccountWallet")
         return float(v) if v is not None else None
 
+    def wallet_cash(self) -> float | None:
+        """現物の買付余力（現金で買える金額）。"""
+        v = (self._request("GET", "/wallet/cash") or {}).get("StockAccountWallet")
+        return float(v) if v is not None else None
+
     def symbol_info(self, symbol: str, exchange: int = 1) -> dict:
         return self._request("GET", f"/symbol/{symbol}@{exchange}")
 
