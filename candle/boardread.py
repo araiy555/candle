@@ -226,6 +226,12 @@ def detect(board: list, trades: list, fut: list | None = None, impact=None) -> l
                     fe = fut_at(rows[min(k + POLISH_DELAY, n - 1)]["t"]) if fut else None
                     ev["feat"]["futday"] = (fe / fut_open - 1) * 100 if fe and fut_open else None
                     ev["feat"]["imp"] = ratio        # この連のインパクト（同じ量で、その日のふだんの何倍動いたか）
+                    # 待っている5秒（連が出た次の秒〜買う秒）の約定：買う時点で分かっている
+                    wr = rows[k + 1:min(k + POLISH_DELAY, n - 1) + 1]
+                    wb, ws = sum(x["buy"] for x in wr), sum(x["sell"] for x in wr)
+                    usual = avg / W * POLISH_DELAY                  # ふだんの5秒の出来高
+                    ev["feat"]["buyw"] = wb / usual if usual > 0 else None
+                    ev["feat"]["sellw"] = ws / usual if usual > 0 else None
                     ev["alt"] = _alt_exits(rows, k, POLISH_DELAY)
                     ev["waits"] = {}                         # 待つ秒数を変えたとき（今の売り方だけ）
                     for d in WAITS:
@@ -628,6 +634,14 @@ POLISH_FILTERS = (
      lambda e: _f(e, "imp") is None or _f(e, "imp") < 2),
     ("インパクト", "インパクトが小さい連だけ（ふだんの1倍未満しか動かなかった）",
      lambda e: _f(e, "imp") is not None and _f(e, "imp") < 1),
+    ("待つ5秒", "待っている5秒の間も買いが続いた連だけ（買いの約定がふだんの5秒の出来高以上）",
+     lambda e: _f(e, "buyw") is not None and _f(e, "buyw") >= 1),
+    ("待つ5秒", "待っている5秒の間も強い買いが続いた連だけ（買いの約定がふだんの3倍以上）",
+     lambda e: _f(e, "buyw") is not None and _f(e, "buyw") >= 3),
+    ("待つ5秒", "待っている5秒の間、買いの約定が売りより多かった連だけ",
+     lambda e: _f(e, "buyw") is not None and _f(e, "buyw") > (_f(e, "sellw") or 0)),
+    ("待つ5秒", "待っている5秒の間に値段が下がった連は買わない",
+     lambda e: _f(e, "wait") is None or _f(e, "wait") >= 0),
     ("先物", "先物が1分で下がっていないときだけ", lambda e: _f(e, "fut1") is None or _f(e, "fut1") >= 0),
     ("先物", "先物が1分で上がっているときだけ", lambda e: (_f(e, "fut1") or 0) > 0),
 )

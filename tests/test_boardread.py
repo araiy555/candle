@@ -425,3 +425,15 @@ def test_detect_feeds_impact_and_marks_sweeps():
 def test_filter_skips_only_high_impact_sweeps():
     fn = next(f for _g, n, f in boardread.POLISH_FILTERS if n.startswith("インパクトが大きい連（ふだんの2倍以上動いた）は買わない"))
     assert fn({"feat": {"imp": 1.5}}) and fn({"feat": {"imp": None}}) and not fn({"feat": {"imp": 2.0}})
+
+
+def test_sweep_records_buying_during_the_5_second_wait_and_filters_use_it():
+    board, trades = make_day({2000: "sweep"})
+    ev = [e for e in boardread.detect(board, trades) if e["kind"] == "sweep"]
+    f = ev[0]["feat"]
+    assert f["buyw"] is not None and f["buyw"] >= 0 and f["sellw"] is not None
+    fs = {n: fn for _g, n, fn in boardread.POLISH_FILTERS if _g == "待つ5秒"}
+    keep = next(fn for n, fn in fs.items() if n.startswith("待っている5秒の間も買いが続いた"))
+    assert keep({"feat": {"buyw": 1.2}}) and not keep({"feat": {"buyw": 0.5}}) and not keep({"feat": {}})
+    more = next(fn for n, fn in fs.items() if "売りより多かった" in n)
+    assert more({"feat": {"buyw": 2, "sellw": 1}}) and not more({"feat": {"buyw": 1, "sellw": 2}})
