@@ -39,7 +39,7 @@ def start(data_dir, kind: str, params: dict, config: str | None = None) -> dict:
     global _proc, _job
     if _proc is not None and _proc.poll() is None:
         return dict(ok=False, message="別の検証を実行中です。終わってからもう一度押してください")
-    if kind not in ("day", "tdnet", "board", "sim", "boardsim", "boardread", "algoread", "combo", "pretrain", "prob", "turtle", "reversal"):
+    if kind not in ("day", "tdnet", "board", "sim", "boardsim", "boardread", "algoread", "combo", "pretrain", "prob", "turtle", "reversal", "diplong"):
         return dict(ok=False, message="種類が正しくありません")
     d = lab_dir(data_dir)
     job_id = datetime.now(JST).strftime("%Y%m%d_%H%M%S") + "_" + kind
@@ -108,7 +108,7 @@ def run_job(cfg, job_path: str) -> int:
             pass
 
     fn = dict(day=run_day, tdnet=run_tdnet, board=run_board, sim=run_sim, boardsim=run_boardsim,
-              boardread=run_boardread, algoread=run_algoread, combo=run_combo, pretrain=run_pretrain, prob=run_prob, turtle=run_turtle, reversal=run_reversal)[job["kind"]]
+              boardread=run_boardread, algoread=run_algoread, combo=run_combo, pretrain=run_pretrain, prob=run_prob, turtle=run_turtle, reversal=run_reversal, diplong=run_diplong)[job["kind"]]
     out = fn(cfg, job.get("params", {}), progress)
     out.update(id=job["id"], kind=job["kind"], params=job.get("params", {}),
                finished=datetime.now(JST).strftime("%Y-%m-%d %H:%M"))
@@ -398,6 +398,81 @@ def run_day(cfg, p: dict, progress=lambda m: None) -> dict:
                             手じまい=_group(rows, lambda r: r["reason"], lambda r: r["pnl"]),
                             銘柄=sorted(_group(rows, lambda r: f"{r['symbol']} {r['name']}", lambda r: r["pnl"]),
                                        key=lambda g: -g.get("total", 0))))
+
+
+# 押し目買いを長い期間で確かめ、条件を1つずつゆるめて回数を増やせるかを見る（研究専用）
+DIP_RELAX = (
+    ("今のルール", {}, 50),
+    ("銘柄を100にする", {}, 100),
+    ("14:30まで買う（今は11:30まで）", dict(last_entry="14:30"), 50),
+    ("押しの深さを5割まで（今は上昇の下から4割より下）", dict(max_entry_pos=0.5), 50),
+    ("1時間足の向きを見ない", dict(htf_up=False), 50),
+    ("利確÷損切りの比を1.5以上に（今は2以上）", dict(min_rr=1.5), 50),
+    ("その日に負けた銘柄も買い直す", dict(no_retry=False), 50),
+)
+WARM = 5                       # 1時間足の向きを見るため、区切りの前に流しておく日数
+CHUNK = 20                     # 1回に読み込む日数（メモリを使いすぎないため）
+
+
+def run_diplong(cfg, p: dict, progress=lambda m: None) -> dict:
+    """押し目買い（割安ゾーン）を、S3 の1分足の長い期間で再現し、前半・後半に分けて比べる。
+    銘柄は「前の日の売買代金の上位」（その日の売買代金で選ぶと、動いた銘柄を後から選ぶことになるため）。
+    ただし保存してあるのは各日の上位100銘柄だけなので、前の日の上位でも、その日100位より下なら入らない。"""
+    from .s3lab import available_days, minute_day, top_symbols
+    pick = "same" if p.get("pick") == "same" else "prev"
+    progress("S3にある日付を調べています")
+    d_from, d_to = p.get("from") or "0000", p.get("to") or "9999"
+    every = available_days("minute")
+    sel = [d for d in every if d_from <= d <= d_to]
+    if len(sel) < 10:
+        return dict(title="押し目買い（長い期間）", error="日数が足りません（10日以上にしてください）", summary=dict(n=0))
+    mid = sel[len(sel) // 2]
+    rows = {name: [] for name, _e, _t in DIP_RELAX}
+    pos = {d: i for i, d in enumerate(every)}
+    for c0 in range(0, len(sel), CHUNK):
+        core = sel[c0:c0 + CHUNK]
+        i0 = pos[core[0]]
+        load = every[max(0, i0 - WARM):i0] + core
+        days, index, topix = {}, {}, {}
+        for n, day in enumerate(load, 1):
+            progress(f"{core[0]}〜{core[-1]} を読んでいます（{day}・全体 {c0 + 1}〜{c0 + len(core)}/{len(sel)}日。"
+                     f"初回は1日10〜30秒）")
+            try:
+                by_sym = minute_day(cfg.data_dir, day, 100)
+            except Exception as e:
+                progress(f"{day} を読めませんでした: {e}")
+                continue
+            ref = day if pick == "same" else every[pos[day] - 1] if pos[day] > 0 else None
+            try:
+                rank = top_symbols(cfg.data_dir, ref) if ref else []
+            except Exception:
+                rank = []
+            rank_of = {sym: k for k, sym in enumerate(rank)}
+            from .s3lab import INDEX_PROXY, TOPIX_PROXY
+            for sym, bars in by_sym.items():
+                if sym == INDEX_PROXY:
+                    index[day] = bars
+                elif sym == TOPIX_PROXY:
+                    topix[day] = bars
+                elif sym in rank_of:
+                    days[(sym, day, rank_of[sym])] = bars
+        for k, (name, extra, top) in enumerate(DIP_RELAX, 1):
+            progress(f"{core[0]}〜{core[-1]} を計算しています {k}/{len(DIP_RELAX)}：{name}")
+            use = {(sym, d): v for (sym, d, r), v in days.items() if r < top}
+            tr, _ = _replay(cfg, use, dict(fut=index, topix=topix), dict(extra), "dip", 1)
+            rows[name] += [dict(day=t.entry_time.strftime("%Y-%m-%d"), pnl=round(t.pnl()), symbol=t.symbol)
+                           for t in sorted(tr, key=lambda t: t.exit_time) if t.entry_time.strftime("%Y-%m-%d") in core]
+        del days
+    out = []
+    for name, _e, top in DIP_RELAX:
+        rr = rows[name]
+        a = [r for r in rr if r["day"] < mid]
+        b = [r for r in rr if r["day"] >= mid]
+        out.append(dict(name=name, top=top, all=_summary_of(rr), first=_summary_of(a), second=_summary_of(b),
+                        months={m: round(sum(r["pnl"] for r in rr if r["day"][:7] == m)) for m in sorted({r["day"][:7] for r in rr})}))
+    how = "前の日の売買代金の上位" if pick == "prev" else "その日の売買代金の上位（今までの検証と同じ。動いた銘柄を後から選ぶので良く出やすい）"
+    return dict(title=f"押し目買い（長い期間） {sel[0]}〜{sel[-1]}（{len(sel)}日）", summary=dict(n=len(sel)), rows=out,
+                half=[sel[0], mid, sel[-1]], pick=how)
 
 
 def _load_s3_minutes(cfg, p: dict, minutes: int, progress):
