@@ -749,3 +749,76 @@ def dip_funnel(cfg, day: str = "", ndays: int = 5, top: int = 50, out=print) -> 
     out(f"売買 {len(done)}回　合計 {sum(t.pnl() for t in done):+,.0f}円")
     result.update(signals=dict(why), trades=len(done))
     return result
+
+
+def dip_gap(cfg, d_from: str = "", d_to: str = "", out=print) -> dict:
+    """押し目買い（長い期間）で売買が0回の月の原因を調べる。各月の最初の日を1日ずつ見る（読み取りだけ）。
+
+    日ごとに：読めた銘柄数・1銘柄の足の本数・足の時刻の範囲・1321/1306 の足の本数・
+    条件をどこまで通ったか・テスト売買と同じ流し方での合図（買った／見送った理由）を出す。
+    """
+    from collections import Counter
+    from statistics import median
+
+    from .discount import STAGES, DipParams, detect
+    from .s3data import head_of
+    from .s3lab import INDEX_PROXY, TOPIX_PROXY, available_days, minute_day, top_symbols
+    every = [d for d in available_days("minute") if (d_from or "0000") <= d <= (d_to or "9999")]
+    sample, seen = [], set()
+    for d in every:
+        if d[:7] not in seen:
+            seen.add(d[:7])
+            sample.append(d)
+    out(f"S3の1分足 {len(every)}日（{every[0] if every else '-'}〜{every[-1] if every else '-'}）。各月の最初の日 {len(sample)}日を見ます")
+    heads = {sample[0], next((d for d in sample if d >= "2025-05"), sample[-1])} if sample else set()
+    for d in sorted(heads):
+        out(f"\n--- S3の元ファイル {d} の先頭 ---")
+        try:
+            out("\n".join(head_of(f"minute_bars/dt={d}/equities_bars_minute_{d.replace('-', '')}.csv.gz", 2000).splitlines()[:4]))
+        except Exception as e:
+            out(f"読めませんでした: {e}")
+    p = DipParams()
+    res = {}
+    for d in sample:
+        out(f"\n=== {d} ===")
+        try:
+            by_sym = minute_day(cfg.data_dir, d, 50)
+            rank = top_symbols(cfg.data_dir, d)
+        except Exception as e:
+            out(f"  読めませんでした: {e}")
+            continue
+        stocks = {s: b for s, b in by_sym.items() if s not in (INDEX_PROXY, TOPIX_PROXY)}
+        lens = [len(b) for b in stocks.values()]
+        times = [b.start.strftime("%H:%M") for bars in stocks.values() for b in bars]
+        out(f"  売買代金の順位の銘柄数 {len(rank)}　読めた銘柄 {len(stocks)}　足の本数 中央値 {median(lens) if lens else 0}"
+            f"　時刻 {min(times) if times else '-'}〜{max(times) if times else '-'}")
+        out(f"  1321 の足 {len(by_sym.get(INDEX_PROXY, []))}本　1306 の足 {len(by_sym.get(TOPIX_PROXY, []))}本")
+        if stocks:
+            s0 = rank[0] if rank and rank[0] in stocks else next(iter(stocks))
+            b = stocks[s0]
+            out(f"  例 {s0}: " + "  ".join(f"{x.start.strftime('%H:%M')} {x.close:g}" for x in b[:3]) + f" … {len(b)}本")
+        reach = Counter()
+        for bars in stocks.values():
+            far = 0
+            for k in range(10, len(bars)):
+                tr: dict = {}
+                detect(bars[max(0, k + 1 - 330):k + 1], p, tr)
+                far = max(far, tr.get("passed", 0))
+            for i in range(1, far + 1):
+                reach[i] += 1
+        out("  条件をここまで通った銘柄: " + "　".join(f"{i}.{name} {reach[i]}" for i, name in enumerate(STAGES, 1)))
+        sigs: list = []
+        days = {(s, d): b for s, b in stocks.items()}
+        index = dict(fut={d: by_sym[INDEX_PROXY]} if INDEX_PROXY in by_sym else {},
+                     topix={d: by_sym[TOPIX_PROXY]} if TOPIX_PROXY in by_sym else {})
+        try:
+            trades, _ = _replay(cfg, days, index, {}, "dip", 1, sigs)
+        except Exception as e:
+            out(f"  流せませんでした: {e}")
+            trades = []
+        why = Counter("買った" if x["action"] == "entry" else "見送り：" + x["action"] for x in sigs)
+        out(f"  合図 {len(sigs)}回 " + "　".join(f"{k} {v}回" for k, v in why.most_common()) + f"　売買 {len(trades)}回")
+        res[d] = dict(symbols=len(stocks), bars=median(lens) if lens else 0, reach=[reach[i] for i in range(1, len(STAGES) + 1)],
+                      signals=dict(why), trades=len(trades))
+    out("\n=== ここまで。この画面をそのまま貼り付けてください ===")
+    return res

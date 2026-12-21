@@ -213,6 +213,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("day", nargs="?", default="", help="最後の日（例 2026-11-02）。省略で一番新しい日")
     p.add_argument("--days", type=int, default=5)
     p.add_argument("--top", type=int, default=50)
+    p = sub.add_parser("dipgap", help="押し目買い（長い期間）で売買が0回の月の原因を、各月の最初の日で調べる（読み取りだけ）")
+    p.add_argument("--from", dest="d_from", default="")
+    p.add_argument("--to", dest="d_to", default="")
     p = sub.add_parser("s3bincheck", help="板データの列の意味を歩み値と突き合わせて確かめる（読み取りだけ）")
     p.add_argument("day", nargs="?", default="2026-06-16")
     p.add_argument("group", nargs="?", default="001")
@@ -481,6 +484,10 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "dipwhy":
         from .lab import dip_funnel
         dip_funnel(cfg, args.day, args.days, args.top)
+        return 0
+    elif args.cmd == "dipgap":
+        from .lab import dip_gap
+        dip_gap(cfg, args.d_from, args.d_to)
         return 0
     elif args.cmd == "s3bincheck":
         from .s3data import bincheck
