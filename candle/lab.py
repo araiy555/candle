@@ -774,7 +774,11 @@ def dip_gap(cfg, d_from: str = "", d_to: str = "", out=print) -> dict:
     for d in sorted(heads):
         out(f"\n--- S3の元ファイル {d} の先頭 ---")
         try:
-            out("\n".join(head_of(f"minute_bars/dt={d}/equities_bars_minute_{d.replace('-', '')}.csv.gz", 2000).splitlines()[:4]))
+            from .s3lab import _day_keys
+            keys = _day_keys(d)
+            out("フォルダの中: " + ("、".join(k.rsplit("/", 1)[-1] for k in keys[:5]) or "（ファイルなし）"))
+            if keys:
+                out("\n".join(head_of(keys[0], 2000).splitlines()[:4]))
         except Exception as e:
             out(f"読めませんでした: {e}")
     p = DipParams()

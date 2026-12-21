@@ -45,6 +45,97 @@ def _download(key: str, dest: Path) -> None:
     _run(["cp", f"{BUCKET}/{key}", str(dest)], timeout=900)
 
 
+# 古い月のファイルは名前や列の名前が違うことがあるので、列の名前を揃える
+_ALIASES = {"code": "Code", "symbol": "Code", "ticker": "Code", "securitycode": "Code", "銘柄コード": "Code",
+            "time": "Time", "datetime": "Time", "timestamp": "Time", "date_time": "Time", "時刻": "Time",
+            "o": "O", "open": "O", "h": "H", "high": "H", "l": "L", "low": "L", "c": "C", "close": "C",
+            "vo": "Vo", "volume": "Vo", "vol": "Vo", "va": "Va", "value": "Va", "turnovervalue": "Va", "turnover": "Va"}
+
+
+def _norm_time(t: str) -> str:
+    """'09:00' '09:00:00' '0900' '2024-07-25 09:00:00' '2024-07-25T09:00' などを 'HH:MM' にする。"""
+    t = (t or "").strip()
+    if " " in t or "T" in t:
+        t = t.replace("T", " ").split(" ")[-1]
+    t = t.split("+")[0]
+    if ":" in t:
+        hh, mm = t.split(":")[:2]
+        return f"{int(hh):02d}:{int(mm[:2]):02d}"
+    if t.isdigit() and len(t) in (3, 4, 6):
+        t = t.zfill(4 if len(t) <= 4 else 6)
+        return f"{t[:2]}:{t[2:4]}"
+    return t
+
+
+def _norm_row(r: dict) -> dict | None:
+    out = {}
+    for k, v in r.items():
+        if k is None:
+            continue
+        key = _ALIASES.get(k.strip().lstrip("\ufeff").lower().replace(" ", ""), k.strip())
+        out.setdefault(key, v)
+    if not out.get("Code") or not out.get("Time"):
+        return None
+    out["Code"] = out["Code"].strip()
+    try:
+        out["Time"] = _norm_time(out["Time"])
+    except ValueError:
+        return None
+    return out
+
+
+def _day_keys(day: str) -> list[str]:
+    """その日のフォルダの中にあるファイル（いつもの名前で無いときに使う）。"""
+    from .s3data import ls
+    base = f"minute_bars/dt={day}/"
+    keys = []
+    for line in ls(base):
+        name = line.split()[-1]
+        if line.strip().startswith("PRE"):
+            keys += [base + name + x.split()[-1] for x in ls(base + name) if not x.strip().startswith("PRE")]
+        else:
+            keys.append(base + name)
+    return [k for k in keys if k.endswith((".csv", ".csv.gz", ".gz", ".txt", ".parquet"))]
+
+
+def _day_rows(d: Path, day: str):
+    """その日の1分足を S3 から取ってきて、1行ずつ（列の名前を揃えて）返す。"""
+    std = f"minute_bars/dt={day}/equities_bars_minute_{day.replace('-', '')}.csv.gz"
+    try:
+        tmp = d / "tmp" / f"minute_{day}.csv.gz"
+        _download(std, tmp)
+        files = [tmp]
+    except RuntimeError as e:
+        if "404" not in str(e) and "does not exist" not in str(e):
+            raise
+        keys = _day_keys(day)
+        if not keys:
+            raise RuntimeError(f"{day} のフォルダにファイルがありません")
+        files = []
+        for n, key in enumerate(keys):
+            tmp = d / "tmp" / f"minute_{day}_{n}_{key.rsplit('/', 1)[-1]}"
+            _download(key, tmp)
+            files.append(tmp)
+    try:
+        for path in files:
+            with open(path, "rb") as fb:
+                magic = fb.read(4)
+            if magic == b"PAR1":
+                raise RuntimeError(f"{day} のファイルは Parquet 形式で、今は読めません（{path.name}）")
+            opener = gzip.open if magic[:2] == b"\x1f\x8b" else open
+            with opener(path, "rt", encoding="utf-8-sig", newline="") as f:
+                for r in csv.DictReader(f):
+                    r = _norm_row(r)
+                    if r is not None:
+                        yield r
+    finally:
+        for path in files:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
 OLD_TOP = 500                  # 前の版は上位500銘柄までしか保存していなかった
 
 
@@ -68,20 +159,24 @@ def minute_day(data_dir, day: str, top: int = 50) -> dict[str, list[Bar]]:
     cache = d / "minute" / f"{day}.csv.gz"
     top_path = d / "top" / f"{day}.txt"
     if not cache.exists() or not top_path.exists():
-        tmp = d / "tmp" / f"minute_{day}.csv.gz"
-        _download(f"minute_bars/dt={day}/equities_bars_minute_{day.replace('-', '')}.csv.gz", tmp)
         rows: dict = defaultdict(list)
         value: dict = defaultdict(float)
-        with gzip.open(tmp, "rt", encoding="utf-8", newline="") as f:
-            for r in csv.DictReader(f):
-                if len(r["Code"]) == 5 and r["Code"][4] != "0":
-                    continue          # 優先株など（5桁目が0でないもの）は、4桁にすると普通株と重なるので使わない
-                code = r["Code"][:4]
-                rows[code].append(r)
-                try:
-                    value[code] += float(r["Va"] or 0)
-                except ValueError:
-                    pass
+        for r in _day_rows(d, day):
+            if len(r["Code"]) == 5 and r["Code"][4] != "0":
+                continue          # 優先株など（5桁目が0でないもの）は、4桁にすると普通株と重なるので使わない
+            code = r["Code"][:4]
+            rows[code].append(r)
+            try:
+                value[code] += float(r["Va"]) if r.get("Va") not in (None, "") else float(r["C"]) * float(r["Vo"])
+            except (ValueError, TypeError):
+                pass
+        times = sorted({r["Time"] for rs in rows.values() for r in rs})
+        if times and times[-1] <= "06:30":
+            # 時刻が日本時間でなく世界標準時（9:00 → 00:00）で書かれているファイル。9時間ずらす
+            for rs in rows.values():
+                for r in rs:
+                    hh, mm = r["Time"].split(":")
+                    r["Time"] = f"{int(hh) + 9:02d}:{mm}"
         ranked = [c for c, _ in sorted(value.items(), key=lambda x: -x[1]) if not _is_etf(c)]
         top_path.parent.mkdir(parents=True, exist_ok=True)
         top_path.write_text("\n".join(ranked), encoding="utf-8")
@@ -92,8 +187,7 @@ def minute_day(data_dir, day: str, top: int = 50) -> dict[str, list[Bar]]:
             w.writerow(["Code", "Time", "O", "H", "L", "C", "Vo"])
             for code in sorted(keep):
                 for r in rows.get(code, []):
-                    w.writerow([code, r["Time"], r["O"], r["H"], r["L"], r["C"], r["Vo"]])
-        os.remove(tmp)
+                    w.writerow([code, r["Time"], r.get("O"), r.get("H"), r.get("L"), r.get("C"), r.get("Vo")])
     want = set(top_symbols(data_dir, day)[:top]) | {INDEX_PROXY, TOPIX_PROXY} if top else None
     out: dict = defaultdict(list)
     y, m, dd = (int(x) for x in day.split("-"))
