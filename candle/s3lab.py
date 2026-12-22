@@ -98,32 +98,43 @@ def _day_keys(day: str) -> list[str]:
     return [k for k in keys if k.endswith((".csv", ".csv.gz", ".gz", ".txt", ".parquet"))]
 
 
-def _day_rows(d: Path, day: str):
-    """その日の1分足を S3 から取ってきて、1行ずつ（列の名前を揃えて）返す。"""
+def day_files(d: Path, day: str) -> list[Path]:
+    """その日の1分足のファイルを S3 から取ってくる（いつもの名前が無ければフォルダの中のファイル）。使い終わったら消すこと。"""
     std = f"minute_bars/dt={day}/equities_bars_minute_{day.replace('-', '')}.csv.gz"
     try:
         tmp = d / "tmp" / f"minute_{day}.csv.gz"
         _download(std, tmp)
-        files = [tmp]
+        return [tmp]
     except RuntimeError as e:
         if "404" not in str(e) and "does not exist" not in str(e):
             raise
-        keys = _day_keys(day)
-        if not keys:
-            raise RuntimeError(f"{day} のフォルダにファイルがありません")
-        files = []
-        for n, key in enumerate(keys):
-            tmp = d / "tmp" / f"minute_{day}_{n}_{key.rsplit('/', 1)[-1]}"
-            _download(key, tmp)
-            files.append(tmp)
+    keys = _day_keys(day)
+    if not keys:
+        raise RuntimeError(f"{day} のフォルダにファイルがありません")
+    files = []
+    for n, key in enumerate(keys):
+        tmp = d / "tmp" / f"minute_{day}_{n}_{key.rsplit('/', 1)[-1]}"
+        _download(key, tmp)
+        files.append(tmp)
+    return files
+
+
+def open_text(path: Path, day: str = ""):
+    """gzip でも普通の文字でも開く。Parquet は読めない。"""
+    with open(path, "rb") as fb:
+        magic = fb.read(4)
+    if magic == b"PAR1":
+        raise RuntimeError(f"{day} のファイルは Parquet 形式で、今は読めません（{path.name}）")
+    opener = gzip.open if magic[:2] == b"\x1f\x8b" else open
+    return opener(path, "rt", encoding="utf-8-sig", newline="")
+
+
+def _day_rows(d: Path, day: str):
+    """その日の1分足を S3 から取ってきて、1行ずつ（列の名前を揃えて）返す。"""
+    files = day_files(d, day)
     try:
         for path in files:
-            with open(path, "rb") as fb:
-                magic = fb.read(4)
-            if magic == b"PAR1":
-                raise RuntimeError(f"{day} のファイルは Parquet 形式で、今は読めません（{path.name}）")
-            opener = gzip.open if magic[:2] == b"\x1f\x8b" else open
-            with opener(path, "rt", encoding="utf-8-sig", newline="") as f:
+            with open_text(path, day) as f:
                 for r in csv.DictReader(f):
                     r = _norm_row(r)
                     if r is not None:

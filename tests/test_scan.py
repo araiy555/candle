@@ -1,0 +1,47 @@
+import gzip
+import random
+from pathlib import Path
+
+from candle import scan
+
+
+def _write(path: Path, day: str, seed: int):
+    rnd = random.Random(seed)
+    with gzip.open(path, "wt", encoding="utf-8") as f:
+        f.write("Date,Code,Time,O,H,L,C,Vo,Va\n")
+        for k in range(80):
+            code = f"{3000 + k}0"
+            px = 1000.0
+            for m in list(range(540, 691)) + list(range(750, 931)):
+                # 直前5分に上げた銘柄ほど、その後も上げる（わざと入れた規則性）
+                step = rnd.gauss(0, 1)
+                px = max(1.0, px + step)
+                f.write(f"{day},{code},{m // 60:02d}:{m % 60:02d},{px},{px + 1},{px - 1},{px},100000,{px * 100000}\n")
+        for m in range(540, 931):
+            f.write(f"{day},13210,{m // 60:02d}:{m % 60:02d},40000,40000,40000,40000,10,400000\n")
+
+
+def test_scan_runs_end_to_end(tmp_path, monkeypatch):
+    days = [f"2025-01-{d:02d}" for d in range(1, 26)]
+    monkeypatch.setattr(scan, "available_days", lambda kind="minute": days)
+
+    def fake_files(d, day):
+        p = Path(d) / "tmp" / f"{day}.csv.gz"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        _write(p, day, days.index(day))
+        return [p]
+    monkeypatch.setattr(scan, "day_files", fake_files)
+
+    class C:
+        data_dir = tmp_path
+    out = scan.run(C(), {})
+    assert "error" not in out, out
+    assert out["days"] == 24 and out["stocks"] == 80
+    names = {r["feature"] for r in out["rows"]}
+    assert {"r5", "r30", "gap", "prev", "vwap"} <= names
+    r = out["rows"][0]
+    assert len(r["quint"]) == 5 and r["spread"]["n"] >= 20
+    # 2回目はダウンロードしない
+    monkeypatch.setattr(scan, "day_files", lambda d, day: (_ for _ in ()).throw(AssertionError("downloaded")))
+    again = scan.run(C(), {})
+    assert again["rows"] == out["rows"]
