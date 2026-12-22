@@ -267,6 +267,11 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <section><h2 id="scTitle"></h2><div id="scNote" class="mut" style="margin-bottom:6px"></div>
 <div class="scroll" style="max-height:none"><table id="scTable"></table></div>
 <div class="mut" style="margin-top:6px">「組1〜組5」は、特徴が小さい順に銘柄を5つに分けた組の、その後の値動きと全銘柄の平均との差（%）。「差」は組5−組1。t値は日ごとの差の平均をばらつきで割ったもので、大きさが3以上なら偶然では出にくい目安です。平均との差なので、そのまま買っても地合いが下がれば損をします。</div></section>
+<section><h2>だめだった規則性を、自動で調べ直した結果</h2>
+<div class="mut" style="margin-bottom:6px">全体では候補にならなかったものを、「前場だけ・後場だけ・売買代金が大きい半分だけ・小さい半分だけ」に分けて調べ直しました。条件をつけると調べる数が増えて偶然が混ざりやすいので、ここでは t値の大きさが<span id="scCondT"></span>以上で、前半も後半も同じ向きのものだけを「条件つきの候補」にします。</div>
+<div class="scroll" style="max-height:none"><table id="scCond"></table></div>
+<h3 style="margin:12px 0 4px">なぜだめだったか（t値が大きい順に15個）</h3>
+<div class="scroll" style="max-height:none"><table id="scDiag"></table></div></section>
 <section><h2>参考：時刻ごとの全銘柄の平均の値動き（地合いの時間帯のくせ）</h2><div class="scroll" style="max-height:none"><table id="scTod"></table></div></section>
 </div></div>
 <div id="tab-pred" hidden>
@@ -629,6 +634,10 @@ const P=x=>x==null?'—':`<span class="${cls(x)}">${(x>=0?'+':'')+x.toFixed(3)}%
 const J=x=>x.strong?(x.over_cost?'<b class="pos">確かめる候補（費用より大きい）</b>':'<b>確かめる候補（費用より小さい）</b>'):x.same?'同じ向き（t値が小さい）':'✕';
 $('scTable').innerHTML='<tr><th class="l">特徴</th><th>先</th><th>組1（小）</th><th>組2</th><th>組3</th><th>組4</th><th>組5（大）</th><th>差（組5−組1）</th><th>前半の差</th><th>後半の差</th><th class="l">判定</th></tr>'+
 r.rows.map(x=>`<tr><td class="l" style="white-space:normal;min-width:180px">${esc(x.name)}</td><td>${esc(x.hname)}</td>${x.quint.map((q,k)=>`<td${k+1===x.best?' style="font-weight:bold"':''}>${P(q)}</td>`).join('')}<td>${S(x.spread)}</td><td>${S(x.first)}</td><td>${S(x.second)}</td><td class="l">${J(x)}</td></tr>`).join('');
+$('scCondT').textContent=r.cond_t||3.5;const cs=r.conditional||[];
+$('scCond').innerHTML=cs.length?'<tr><th class="l">特徴</th><th>先</th><th class="l">条件</th><th>差（組5−組1）</th><th>前半</th><th>後半</th></tr>'+cs.map(c=>`<tr><td class="l">${esc(c.name)}</td><td>${esc(c.hname)}</td><td class="l"><b>${esc(c.cond)}</b></td><td>${S(c.all)}</td><td>${S(c.first)}</td><td>${S(c.second)}</td></tr>`).join(''):'<tr><td class="l">条件をつけても残ったものはありませんでした</td></tr>';
+const cc=c=>`${esc(c.name)} ${c.all.avg==null?'—':(c.all.avg>=0?'+':'')+c.all.avg.toFixed(3)+'%'}（t ${c.all.t??'—'}${c.same?'・前後半同じ向き':'・前後半で逆'}）`;
+$('scDiag').innerHTML='<tr><th class="l">特徴</th><th>先</th><th>差</th><th class="l">だめだった理由</th><th class="l">条件をつけて調べ直した結果</th></tr>'+(r.diag||[]).map(x=>`<tr><td class="l" style="white-space:normal;min-width:160px">${esc(x.name)}</td><td>${esc(x.hname)}</td><td>${S(x.spread)}</td><td class="l" style="white-space:normal;min-width:260px">${x.reasons.map(esc).join('<br>')}</td><td class="l" style="white-space:normal;min-width:260px">${x.conds.map(cc).join('<br>')}</td></tr>`).join('');
 $('scTod').innerHTML='<tr><th>時刻</th><th>先</th><th>平均</th><th>前半</th><th>後半</th><th class="l">前半・後半</th></tr>'+r.tod.map(x=>`<tr><td>${x.time}</td><td>${esc(x.hname)}</td><td>${S(x.all)}</td><td>${S(x.first)}</td><td>${S(x.second)}</td><td class="l">${x.same?'同じ向き':'✕'}</td></tr>`).join('')}
 $('ssPast').onchange=e=>show('seasonal',e.target.value);
 $('runSs').onclick=()=>run('seasonal',{},$('ssStatus'));

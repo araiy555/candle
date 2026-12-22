@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .s3lab import INDEX_PROXY, _is_etf, available_days, day_files, open_text, s3_dir
 
-VERSION = 1
+VERSION = 2
 MIN_VALUE = 3e8                    # 前の日の売買代金 3億円以上
 TIMES = [h * 60 + m for h, m in [(9, 15), (9, 30), (9, 45), (10, 0), (10, 15), (10, 30), (10, 45), (11, 0), (11, 15),
                                  (12, 45), (13, 0), (13, 15), (13, 30), (13, 45), (14, 0), (14, 15), (14, 30), (14, 45)]]
@@ -40,6 +40,8 @@ FEATURES = (
     ("price", "株価の高さ"),
 )
 Q = 5
+# だめだったときに、どの場面で崩れたかを見るための分け方（日の中で分けて、それぞれで5つの組を作る）
+SUBS = (("am", "前場だけ"), ("pm", "後場だけ"), ("big", "売買代金が大きい半分だけ"), ("small", "売買代金が小さい半分だけ"))
 
 
 def _session(last: int) -> list[int]:
@@ -146,7 +148,8 @@ def day_stats(value: dict, lastc: dict, bars: dict, prev_state: dict) -> tuple[d
     last = 930 if last > 900 else 900            # 2024年11月4日までは15:00が大引け
     sess = _session(last)
     pos_of = {m: k for k, m in enumerate(sess)}
-    acc = {fk: {hk: [[0.0] * Q, 0] for hk, _ in HORIZONS} for fk, _ in FEATURES}
+    acc = {sub: {fk: {hk: [[0.0] * Q, 0] for hk, _ in HORIZONS} for fk, _ in FEATURES}
+           for sub in ("all",) + tuple(k for k, _ in SUBS)}
     tod = {}
     ser, opens, closes = {}, {}, {}
     for code, bm in stocks.items():
@@ -170,27 +173,38 @@ def day_stats(value: dict, lastc: dict, bars: dict, prev_state: dict) -> tuple[d
             fut = {"f5": c[i + 5] / c[i] - 1 if i + 5 < len(c) and c[i + 5] else None,
                    "f30": c[i + 30] / c[i] - 1 if i + 30 < len(c) and c[i + 30] else None,
                    "fc": closes[code] / c[i] - 1}
-            rows.append((features_at(i, s, opens[code], prev_state.get(code)), fut))
+            pv = (prev_state.get(code) or {}).get("value") or 0
+            rows.append((features_at(i, s, opens[code], prev_state.get(code)), fut, pv))
         if len(rows) < 50:
             continue
         for hk, _ in HORIZONS:
             vals = [r[1][hk] for r in rows if r[1][hk] is not None]
             if vals:
                 tod.setdefault(str(t), {})[hk] = sum(vals) / len(vals) * 100
-        for fk, _ in FEATURES:
-            for hk, _ in HORIZONS:
-                pts = [(r[0].get(fk), r[1][hk]) for r in rows if r[0].get(fk) is not None and r[1][hk] is not None]
-                if len(pts) < 50:
-                    continue
-                pts.sort(key=lambda x: x[0])
-                mean = sum(y for _, y in pts) / len(pts)
-                n = len(pts)
-                a = acc[fk][hk]
-                for q in range(Q):
-                    part = pts[q * n // Q:(q + 1) * n // Q]
-                    a[0][q] += (sum(y for _, y in part) / len(part) - mean) * 100
-                a[1] += 1
-    stats = {fk: {hk: [x / a[1] for x in a[0]] for hk, a in hs.items() if a[1]} for fk, hs in acc.items()}
+        med = sorted(r[2] for r in rows)[len(rows) // 2]
+        groups = {"all": rows, "am" if t < 720 else "pm": rows,
+                  "big": [r for r in rows if r[2] >= med], "small": [r for r in rows if r[2] < med]}
+        for sub, rs in groups.items():
+            for fk, _ in FEATURES:
+                for hk, _ in HORIZONS:
+                    pts = [(r[0].get(fk), r[1][hk]) for r in rs if r[0].get(fk) is not None and r[1][hk] is not None]
+                    if len(pts) < 50:
+                        continue
+                    pts.sort(key=lambda x: x[0])
+                    mean = sum(y for _, y in pts) / len(pts)
+                    n = len(pts)
+                    a = acc[sub][fk][hk]
+                    for q in range(Q):
+                        part = pts[q * n // Q:(q + 1) * n // Q]
+                        a[0][q] += (sum(y for _, y in part) / len(part) - mean) * 100
+                    a[1] += 1
+
+    def done(a):
+        return {fk: {hk: [x / v[1] for x in v[0]] for hk, v in hs.items() if v[1]} for fk, hs in a.items()}
+    stats = done(acc["all"])
+    subs = {k: done(acc[k]) for k, _ in SUBS}
+    mb = bars.get(INDEX_PROXY) or {}
+    mkt = mb[max(mb)][3] / mb[min(mb)][0] - 1 if mb and mb[min(mb)][0] else None
     prev_close = {k: v["close"] for k, v in prev_state.items()}
     state = {}
     for code, vv in value.items():
@@ -199,7 +213,7 @@ def day_stats(value: dict, lastc: dict, bars: dict, prev_state: dict) -> tuple[d
         cl = lastc.get(code)
         state[code] = dict(value=vv, close=cl,
                            ret=cl / prev_close[code] - 1 if cl and prev_close.get(code) else None)
-    return dict(stats=stats, tod=tod, n=len(ser)), state
+    return dict(stats=stats, subs=subs, mkt=mkt, tod=tod, n=len(ser)), state
 
 
 def _stat(xs: list[float]) -> dict:
@@ -235,6 +249,7 @@ def analyze(days: dict, cost: float = 0.1) -> dict:
                              second=second, best=best + 1, best_avg=best_s, same=same, strong=strong,
                              over_cost=strong and quint[best] > cost))
     rows.sort(key=lambda r: -abs(r["spread"]["t"] or 0))
+    diag, conditional = diagnose(days, order, mid, rows)
     tod = []
     for t in TIMES:
         for hk, hname in HORIZONS:
@@ -248,7 +263,66 @@ def analyze(days: dict, cost: float = 0.1) -> dict:
             tod.append(dict(time=f"{t // 60}:{t % 60:02d}", horizon=hk, hname=hname, all=a, first=f1, second=f2,
                             same=f1["avg"] is not None and f2["avg"] is not None and f1["avg"] * f2["avg"] > 0))
     return dict(rows=rows, tod=tod, half=[order[0] if order else "", mid, order[-1] if order else ""],
-                days=len(order), tests=len(rows))
+                days=len(order), tests=len(rows), diag=diag, conditional=conditional, cond_t=COND_T)
+
+
+COND_T = 3.5        # 条件をつけて調べ直すと数が増えるので、偶然を避けるため条件つきはさらに厳しく
+
+
+def _quarter(d: str) -> str:
+    return f"{d[:4]}年{(int(d[5:7]) - 1) // 3 * 3 + 1}〜{(int(d[5:7]) - 1) // 3 * 3 + 3}月"
+
+
+def _check(pts: list, mid: str) -> dict:
+    """pts = [(日付, 差)]。全体・前半・後半と、前半も後半も同じ向きで |t| が COND_T 以上か。"""
+    a = _stat([x for _, x in pts])
+    f1 = _stat([x for d, x in pts if d < mid])
+    f2 = _stat([x for d, x in pts if d >= mid])
+    same = f1["avg"] is not None and f2["avg"] is not None and f1["avg"] * f2["avg"] > 0
+    return dict(all=a, first=f1, second=f2, same=same, strong=same and a["t"] is not None and abs(a["t"]) >= COND_T)
+
+
+def diagnose(days: dict, order: list, mid: str, rows: list) -> tuple[list, list]:
+    """だめだった規則性を、どこで崩れたか分解し、条件（前場・後場・大きい株・小さい株）をつければ残るかを調べ直す。"""
+    diag, conditional = [], []
+    for r in rows:
+        if r["strong"]:
+            continue
+        fk, hk = r["feature"], r["horizon"]
+        per = [(d, days[d]["stats"][fk][hk]) for d in order if days[d]["stats"].get(fk, {}).get(hk)]
+        sp = [(d, x[Q - 1] - x[0]) for d, x in per]
+        sign = 1 if (r["spread"]["avg"] or 0) >= 0 else -1
+        reasons = []
+        f1, f2 = r["first"]["avg"], r["second"]["avg"]
+        if f1 is not None and f2 is not None and f1 * f2 < 0:
+            reasons.append(f"前半と後半で向きが逆（前半 {f1:+.3f}%・後半 {f2:+.3f}%）")
+        elif r["spread"]["t"] is not None:
+            reasons.append(f"向きは同じだが、差が小さく偶然と区別できない（t {r['spread']['t']}）")
+        qs: dict = {}
+        for d, x in sp:
+            qs.setdefault(_quarter(d), []).append(x)
+        flips = [f"{q} {sum(v) / len(v):+.3f}%" for q, v in qs.items() if len(v) >= 10 and sum(v) / len(v) * sign < 0]
+        if flips:
+            reasons.append(f"逆になった時期 {len(flips)}/{len(qs)}：" + "、".join(flips[:6]))
+        conds = []
+        for sub, sname in SUBS:
+            pts = [(d, days[d].get("subs", {}).get(sub, {}).get(fk, {}).get(hk)) for d in order]
+            pts = [(d, x[Q - 1] - x[0]) for d, x in pts if x]
+            if len(pts) < 20:
+                continue
+            c = _check(pts, mid)
+            conds.append(dict(c, name=sname))
+            if c["strong"]:
+                conditional.append(dict(c, feature=fk, name=r["name"], horizon=hk, hname=r["hname"], cond=sname))
+        mk = {d: days[d].get("mkt") for d in order}
+        up = _stat([x for d, x in sp if (mk.get(d) or 0) > 0])
+        down = _stat([x for d, x in sp if mk.get(d) is not None and mk[d] <= 0])
+        if up["avg"] is not None and down["avg"] is not None and up["avg"] * down["avg"] < 0:
+            reasons.append(f"地合いで向きが変わる（上げた日 {up['avg']:+.3f}%・下げた日 {down['avg']:+.3f}%）")
+        diag.append(dict(feature=fk, name=r["name"], horizon=hk, hname=r["hname"], spread=r["spread"],
+                         reasons=reasons, conds=conds, up=up, down=down))
+    conditional.sort(key=lambda c: -abs(c["all"]["t"] or 0))
+    return diag[:15], conditional
 
 
 def run(cfg, p: dict, progress=lambda m: None) -> dict:

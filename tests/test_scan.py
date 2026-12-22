@@ -39,6 +39,8 @@ def test_scan_runs_end_to_end(tmp_path, monkeypatch):
     assert out["days"] == 24 and out["stocks"] == 80
     names = {r["feature"] for r in out["rows"]}
     assert {"r5", "r30", "gap", "prev", "vwap"} <= names
+    assert out["diag"] and out["diag"][0]["reasons"] and {c["name"] for c in out["diag"][0]["conds"]} >= {"前場だけ", "後場だけ"}
+    assert isinstance(out["conditional"], list)
     r = out["rows"][0]
     assert len(r["quint"]) == 5 and r["spread"]["n"] >= 20
     # 2回目はダウンロードしない

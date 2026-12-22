@@ -31,6 +31,8 @@ def candidates(kind: str, r: dict) -> list[str]:
                 side = f"組{x.get('best')}がいちばん良い"
                 out.append(f"{x['name']}→{x['hname']}：差 {s['avg']:+.3f}%（t {s['t']}・{side}"
                            f"{'・費用より大きい' if x.get('over_cost') else ''}）")
+        for c in r.get("conditional", []):
+            out.append(f"{c['name']}→{c['hname']}（条件つき：{c['cond']}）：差 {c['all']['avg']:+.3f}%（t {c['all']['t']}）")
     elif kind == "reversal":
         for x in r.get("rows", []):
             a, b = x.get("avg_first"), x.get("avg_second")
