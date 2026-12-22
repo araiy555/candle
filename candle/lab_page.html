@@ -19,6 +19,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 [hidden]{display:none!important}a.mini{font-size:12px;border:1px solid var(--line);border-radius:4px;padding:0 5px;text-decoration:none}
 </style></head><body>
 <header><h1>検証</h1><a href="/">← 管理画面</a>
+<div id="autoBox" class="mut" style="margin:4px 0 8px"></div>
 <span class="tabs"><button data-tab="sim" class="on">シミュレーション</button> <button data-tab="bsim">板のシミュレーション</button> <button data-tab="day" hidden>デイトレの手法（まとめて）</button> <button data-tab="tdnet">適時開示（中長期）</button> <button data-tab="bread">板読み</button> <button data-tab="algo">アルゴの予想</button> <button data-tab="combo">組み合わせ予想</button> <button data-tab="prob">確率予測</button> <button data-tab="pred">予測の記録</button> <button data-tab="board">板の形</button> <button data-tab="turtle">タートルズ</button> <button data-tab="reversal">反転</button> <button data-tab="seasonal">季節性</button> <button data-tab="scan">規則性さがし</button></span>
 <span class="mut">計算は別のプロセスで行うので、テスト注文・本番の自動売買は遅くなりません</span></header>
 <main>
@@ -612,6 +613,13 @@ $('dlTable').innerHTML='<tr><th class="l">条件</th><th>全体（回数・勝�
 r.rows.map((x,i)=>`<tr><td class="l" style="white-space:normal;min-width:220px">${i===0?'<b>'+esc(x.name)+'</b>':esc(x.name)}</td><td>${half(x.all,i?b.all:null)}</td><td class="${cls(x.all.avg)}">${A(x.all.avg)}</td><td>${x.all.pf==null?'—':x.all.pf.toFixed(2)}</td><td class="neg">${x.all.max_dd==null?'—':'-'+yen(x.all.max_dd).replace('+','')}</td><td>${half(x.first,i?b.first:null)}</td><td>${half(x.second,i?b.second:null)}</td><td class="l">${cand(x,i)}</td></tr>`).join('');
 const ms=[...new Set(r.rows.flatMap(x=>Object.keys(x.months||{})))].sort();
 $('dlMonths').innerHTML='<tr><th class="l">月</th>'+r.rows.map(x=>`<th style="white-space:normal;min-width:90px">${esc(x.name)}</th>`).join('')+'</tr>'+ms.map(m=>`<tr><td class="l">${m}</td>`+r.rows.map(x=>{const v=(x.months||{})[m];return `<td class="${cls(v)}">${v==null?'—':yen(v)}</td>`}).join('')+'</tr>').join('')}
+async function loadAuto(){let a;try{a=await (await fetch('/api/lab/auto')).json()}catch(e){return}if(!a||a.off){$('autoBox').textContent='';return}
+const R=a.results||{};const parts=Object.values(R).map(x=>x.error?`${esc(x.name)}：失敗`:`${esc(x.name)}：確かめる候補 ${x.candidates.length}件`);
+let t=`<b>自動検証</b>（平日15:45すぎに毎日1回。売買のルールは変えません）　`+(a.running?`いま計算中：${esc(a.running)}`+(a.waiting.length?`（このあと ${a.waiting.map(esc).join('・')}）`:''):a.finished?`前回 ${a.finished}　`+parts.join('　'):'まだ回っていません');
+if(a.new&&a.new.length)t+=`<br>新しく候補になった：${a.new.map(esc).join('／')}`;if(a.gone&&a.gone.length)t+=`<br>候補から外れた：${a.gone.map(esc).join('／')}`;
+const c=Object.values(R).flatMap(x=>(x.candidates||[]).map(y=>`${esc(x.name)}｜${esc(y)}`));if(c.length)t+=`<details><summary>候補の一覧（${c.length}件）</summary>${c.join('<br>')}</details>`;
+$('autoBox').innerHTML=t}
+loadAuto();setInterval(loadAuto,60000);
 $('scPast').onchange=e=>show('scan',e.target.value);
 $('runSc').onclick=()=>run('scan',{from:$('scFrom').value.trim(),to:$('scTo').value.trim(),cost:+$('scCost').value},$('scStatus'));
 function showSc(r){if(r.error){$('scStatus').textContent=r.error;return}$('scResult').hidden=false;

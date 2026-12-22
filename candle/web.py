@@ -561,6 +561,9 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                 dd = data_dir or "data"
                 if u.path == "/api/lab/status":
                     res = lab.status(dd)
+                elif u.path == "/api/lab/auto":
+                    au = getattr(app, "autolab", None) if app else None
+                    res = au.status() if au else dict(off=True)
                 elif u.path == "/api/lab/results":
                     res = lab.results(dd, q.get("kind") if q.get("kind") in (
                         "tdnet", "board", "sim", "boardsim", "boardread", "algoread", "combo", "pretrain", "prob") else "day")

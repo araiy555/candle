@@ -1,0 +1,145 @@
+"""自動検証：何も言わなくても、毎日の引けのあとに検証を順番に回して、結果を残す（研究専用。売買のルールは変えない）。
+
+- 平日の 15:45 を過ぎたら（candle がそのとき動いていなければ、その日に起動したとき）1日1回
+- 規則性さがし → 反転 → 季節性 の順に、検証画面と同じ計算を別プロセスで回す
+  （規則性さがしは、読んだ日を保存してあるので、2回目からは新しい日の分だけ読む）
+- 終わったら「確かめる候補」をまとめて、前の回と比べ（新しく候補になった・外れた）、通知する
+- 自分で検証を回している間は待つ。結果は検証画面の「前の結果」と、data/lab/auto.json に残る
+"""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+START = "15:45"
+JOBS = (("scan", "規則性さがし", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
+
+
+def candidates(kind: str, r: dict) -> list[str]:
+    """結果から「確かめる候補」を短い文字で取り出す。"""
+    if not r or r.get("error"):
+        return []
+    out = []
+    if kind == "scan":
+        for x in r.get("rows", []):
+            if x.get("strong"):
+                s = x["spread"]
+                side = f"組{x.get('best')}がいちばん良い"
+                out.append(f"{x['name']}→{x['hname']}：差 {s['avg']:+.3f}%（t {s['t']}・{side}"
+                           f"{'・費用より大きい' if x.get('over_cost') else ''}）")
+    elif kind == "reversal":
+        for x in r.get("rows", []):
+            a, b = x.get("avg_first"), x.get("avg_second")
+            if a is not None and b is not None and a > 0 and b > 0:
+                out.append(f"{x.get('look_name')}・{x.get('k')}銘柄・{x.get('hold')}日持つ：1回 前半 {a:+.3f}% 後半 {b:+.3f}%")
+    elif kind == "seasonal":
+        for x in r.get("rows", []):
+            if x.get("strong"):
+                out.append(f"{x.get('name')}（t {(x.get('all') or {}).get('t')}）")
+    return out
+
+
+class AutoLab:
+    def __init__(self, data_dir, notify=None):
+        self.data_dir = Path(data_dir)
+        self.notify = notify
+        self.path = self.data_dir / "lab" / "auto.json"
+        self.state = self._load()
+        self.queue: list = []
+        self.current: dict | None = None
+        self._next_check = 0.0
+
+    def _load(self) -> dict:
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self.state, ensure_ascii=False, indent=1), encoding="utf-8")
+        except OSError:
+            log.exception("自動検証の記録を保存できませんでした")
+
+    def status(self) -> dict:
+        return dict(last=self.state.get("last"), finished=self.state.get("finished"),
+                    running=self.current["name"] if self.current else None,
+                    waiting=[n for _, n, _ in self.queue], results=self.state.get("results", {}),
+                    new=self.state.get("new", []), gone=self.state.get("gone", []))
+
+    def on_clock(self, now: datetime) -> None:
+        ts = now.timestamp()
+        if ts < self._next_check:
+            return
+        self._next_check = ts + 20
+        from . import lab
+        today = now.strftime("%Y-%m-%d")
+        if not self.queue and self.current is None:
+            if now.weekday() >= 5 or now.strftime("%H:%M") < START or self.state.get("last") == today:
+                return
+            self.queue = list(JOBS)
+            self.state["last"] = today
+            self.state["run"] = {}
+            self._save()
+            log.info("自動検証を始めます")
+        st = lab.status(self.data_dir)
+        if st.get("running"):
+            return                                  # 自分のもの・手で押したもの、どちらでも終わるまで待つ
+        if self.current is not None:
+            self._collect(self.current, st)
+            self.current = None
+        if self.queue:
+            kind, name, params = self.queue.pop(0)
+            res = lab.start(self.data_dir, kind, dict(params, auto=True))
+            if res.get("ok"):
+                self.current = dict(kind=kind, name=name, id=res["id"])
+            else:
+                self.queue.insert(0, (kind, name, params))
+            return
+        self._finish(now)
+
+    def _collect(self, job: dict, st: dict) -> None:
+        from . import lab
+        p = lab.lab_dir(self.data_dir) / f"{job['id']}.result.json"
+        try:
+            r = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            r = dict(error=(st.get("error") or "結果がありません")[-300:])
+        self.state.setdefault("run", {})[job["kind"]] = dict(
+            name=job["name"], id=job["id"], title=r.get("title", ""), error=r.get("error"),
+            candidates=candidates(job["kind"], r))
+        self._save()
+
+    def _finish(self, now: datetime) -> None:
+        run = self.state.pop("run", None)
+        if run is None:
+            return
+        old = {c for x in self.state.get("results", {}).values() for c in x.get("candidates", [])}
+        old_keys = {c.split("：")[0].split("（")[0] for c in old}
+        new_all = [c for x in run.values() for c in x.get("candidates", [])]
+        new_keys = {c.split("：")[0].split("（")[0] for c in new_all}
+        self.state.update(results=run, finished=now.strftime("%Y-%m-%d %H:%M"),
+                          new=sorted(k for k in new_keys - old_keys), gone=sorted(k for k in old_keys - new_keys))
+        self._save()
+        lines = []
+        for x in run.values():
+            if x.get("error"):
+                lines.append(f"{x['name']}：失敗（{x['error'][:80]}）")
+            else:
+                lines.append(f"{x['name']}：確かめる候補 {len(x['candidates'])}件")
+        if self.state["new"]:
+            lines.append("新しく候補になった：" + "／".join(self.state["new"][:5]))
+        if self.state["gone"]:
+            lines.append("候補から外れた：" + "／".join(self.state["gone"][:5]))
+        msg = "\n".join(lines)
+        log.info("自動検証が終わりました\n%s", msg)
+        if self.notify:
+            try:
+                self.notify("自動検証が終わりました", msg)
+            except Exception:
+                log.exception("自動検証の通知を送れませんでした")

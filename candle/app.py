@@ -46,6 +46,8 @@ class App:
         self.kull = None                # クラマギ式の候補探し（公開データを使うときだけ）
         self.tdnet = None               # 適時開示のチェック（中長期の補助）
         self.companies = None           # 会社のデータ（PER・開示など。1日1回）
+        from .autolab import AutoLab
+        self.autolab = AutoLab(cfg.data_dir, notify)   # 引けのあとに検証を自動で回す（研究専用）
 
     # --- 受信側（collector）から呼ばれる ---------------------------------------
     def setup(self, store) -> None:
@@ -76,6 +78,10 @@ class App:
         self.engine.buying_power, self.engine.buying_power_note = self.wallet
         self.engine.cash_power, self.engine.cash_power_note = self.cash_wallet
         self.engine.on_clock(now)
+        try:
+            self.autolab.on_clock(now)
+        except Exception:
+            log.exception("自動検証でエラーが発生しました")
 
     def set_market(self, symbols, labels, problems) -> None:
         self.engine.market.set_sources(symbols, labels, problems)
