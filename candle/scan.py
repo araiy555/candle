@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .s3lab import INDEX_PROXY, _is_etf, available_days, day_files, open_text, s3_dir
 
-VERSION = 2
+VERSION = 3
 MIN_VALUE = 3e8                    # 前の日の売買代金 3億円以上
 TIMES = [h * 60 + m for h, m in [(9, 15), (9, 30), (9, 45), (10, 0), (10, 15), (10, 30), (10, 45), (11, 0), (11, 15),
                                  (12, 45), (13, 0), (13, 15), (13, 30), (13, 45), (14, 0), (14, 15), (14, 30), (14, 45)]]
@@ -203,6 +203,8 @@ def day_stats(value: dict, lastc: dict, bars: dict, prev_state: dict) -> tuple[d
         return {fk: {hk: [x / v[1] for x in v[0]] for hk, v in hs.items() if v[1]} for fk, hs in a.items()}
     stats = done(acc["all"])
     subs = {k: done(acc[k]) for k, _ in SUBS}
+    gaps = [opens[c] / prev_state[c]["close"] - 1 for c in ser if prev_state.get(c, {}).get("close")]
+    ocs = [closes[c] / opens[c] - 1 for c in ser if opens.get(c)]
     mb = bars.get(INDEX_PROXY) or {}
     mkt = mb[max(mb)][3] / mb[min(mb)][0] - 1 if mb and mb[min(mb)][0] else None
     prev_close = {k: v["close"] for k, v in prev_state.items()}
@@ -213,7 +215,9 @@ def day_stats(value: dict, lastc: dict, bars: dict, prev_state: dict) -> tuple[d
         cl = lastc.get(code)
         state[code] = dict(value=vv, close=cl,
                            ret=cl / prev_close[code] - 1 if cl and prev_close.get(code) else None)
-    return dict(stats=stats, subs=subs, mkt=mkt, tod=tod, n=len(ser)), state
+    return dict(stats=stats, subs=subs, mkt=mkt, tod=tod, n=len(ser),
+                gap_avg=sum(gaps) / len(gaps) * 100 if gaps else None,
+                oc_avg=sum(ocs) / len(ocs) * 100 if ocs else None), state
 
 
 def _stat(xs: list[float]) -> dict:
@@ -371,6 +375,95 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     if len(out) < 20:
         return dict(title="規則性さがし", error="計算できた日が足りません：" + "／".join(failed[:5]))
     res = analyze(out, cost)
+    try:
+        from . import macro
+        data, mfail = macro.load_all(cfg.data_dir, progress)
+        progress("株以外のデータとの関係を調べています")
+        mf = macro.features(sorted(out), data)
+        res.update(macro_test(out, mf, res["half"][1], res["rows"]), macro_failed=mfail)
+    except Exception as e:
+        res.update(macro_error=f"株以外のデータを使えませんでした：{e}")
     res.update(title=f"規則性さがし {min(out)}〜{max(out)}（{len(out)}日）", failed=failed[:20], cost=cost,
                min_value=MIN_VALUE, stocks=round(sum(x.get("n", 0) for x in out.values()) / len(out)))
     return res
+
+
+def _welch(a: list[float], b: list[float]) -> float | None:
+    if len(a) < 5 or len(b) < 5:
+        return None
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    va = sum((x - ma) ** 2 for x in a) / (len(a) - 1)
+    vb = sum((x - mb) ** 2 for x in b) / (len(b) - 1)
+    se = math.sqrt(va / len(a) + vb / len(b))
+    return round((ma - mb) / se, 2) if se > 0 else None
+
+
+TARGETS = (("gap", "全銘柄の朝の窓（平均）"), ("oc", "全銘柄の寄り→引け（平均）"),
+           ("t915", "全銘柄の9:15→引け（平均）"), ("mkt", "1321の寄り→引け"))
+
+
+def _targets(x: dict) -> dict:
+    return dict(gap=x.get("gap_avg"), oc=x.get("oc_avg"), t915=(x.get("tod", {}).get("555") or {}).get("fc"),
+                mkt=x["mkt"] * 100 if x.get("mkt") is not None else None)
+
+
+def macro_test(days: dict, mf: dict, mid: str, rows: list) -> dict:
+    """株以外のデータ（前の夜までの値）で、その日の日本株全体の動きと、規則性の効き方が変わるか。"""
+    from .macro import KEY, NAMES
+    order = sorted(days)
+    keys = sorted({k for d in order for k in mf.get(d, {})})
+    out = []
+    for xk in keys:
+        xs = [(d, mf[d][xk]) for d in order if mf.get(d, {}).get(xk) is not None]
+        if len(xs) < 20:
+            continue
+        binary = xk.startswith("cal_")
+        if binary:
+            hi = {d for d, x in xs if x >= 0.5}
+            lo = {d for d, x in xs if x < 0.5}
+            hname, lname = "その日", "それ以外"
+        else:
+            srt = sorted(xs, key=lambda p: p[1])
+            n3 = len(srt) // 3
+            lo = {d for d, _ in srt[:n3]}
+            hi = {d for d, _ in srt[-n3:]}
+            hname, lname = "大きい3分の1", "小さい3分の1"
+        if len(hi) < 5 or len(lo) < 5:
+            continue
+        for tk, tname in TARGETS:
+            y = {d: _targets(days[d])[tk] for d in order}
+            a = [y[d] for d in hi if y.get(d) is not None]
+            b = [y[d] for d in lo if y.get(d) is not None]
+            if len(a) < 5 or len(b) < 5:
+                continue
+            diff = sum(a) / len(a) - sum(b) / len(b)
+            t = _welch(a, b)
+            halves = []
+            for part in (lambda d: d < mid, lambda d: d >= mid):
+                pa = [y[d] for d in hi if part(d) and y.get(d) is not None]
+                pb = [y[d] for d in lo if part(d) and y.get(d) is not None]
+                halves.append(round(sum(pa) / len(pa) - sum(pb) / len(pb), 4) if len(pa) >= 3 and len(pb) >= 3 else None)
+            same = halves[0] is not None and halves[1] is not None and halves[0] * halves[1] > 0
+            out.append(dict(x=xk, xname=NAMES.get(xk, xk), target=tk, tname=tname, hname=hname, lname=lname,
+                            hi=round(sum(a) / len(a), 4), lo=round(sum(b) / len(b), 4), diff=round(diff, 4), t=t,
+                            n=[len(a), len(b)], first=halves[0], second=halves[1], same=same,
+                            strong=same and t is not None and abs(t) >= 3, tradable=tk != "gap"))
+    out.sort(key=lambda r: -abs(r["t"] or 0))
+    # 海外が大きく動いた翌日だけ、株ごとの規則性が強くなるか
+    inter = []
+    for xk in KEY:
+        xs = [(d, abs(mf[d][xk])) for d in order if mf.get(d, {}).get(xk) is not None]
+        if len(xs) < 20:
+            continue
+        srt = sorted(xs, key=lambda p: p[1])
+        big = {d for d, _ in srt[-(len(srt) // 3):]}
+        for r in rows:
+            fk, hk = r["feature"], r["horizon"]
+            pts = [(d, days[d]["stats"][fk][hk]) for d in order if days[d]["stats"].get(fk, {}).get(hk)]
+            sp = [(d, x[Q - 1] - x[0]) for d, x in pts]
+            c = _check([(d, x) for d, x in sp if d in big], mid)
+            if c["strong"] and not r["strong"]:
+                inter.append(dict(c, feature=fk, name=r["name"], hname=r["hname"], x=xk,
+                                  cond=f"{NAMES.get(xk, xk)}が大きく動いた翌日だけ"))
+    inter.sort(key=lambda c: -abs(c["all"]["t"] or 0))
+    return dict(macro=out, macro_inter=inter)

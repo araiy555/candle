@@ -272,6 +272,12 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div class="scroll" style="max-height:none"><table id="scCond"></table></div>
 <h3 style="margin:12px 0 4px">なぜだめだったか（t値が大きい順に15個）</h3>
 <div class="scroll" style="max-height:none"><table id="scDiag"></table></div></section>
+<section><h2>株以外のデータ（海外の株・先物・金利・為替・商品・カレンダー）との関係</h2>
+<div class="mut" style="margin-bottom:6px">Yahooの日足で、<b>前の夜までに分かっている値</b>だけを使います（先読みしない）。日を値の大きさで3つに分け、大きい3分の1の日と小さい3分の1の日で、その日の日本株全体の動きを比べます（SQや月末などは「その日」と「それ以外」）。t値の大きさが3以上で前半も後半も同じ向きのものを「確かめる候補」にします。</div>
+<div id="scMacroNote" class="mut"></div>
+<div class="scroll"><table id="scMacro"></table></div>
+<h3 style="margin:12px 0 4px">海外が大きく動いた翌日だけ、株ごとの規則性が残るもの（t値3.5以上）</h3>
+<div class="scroll" style="max-height:none"><table id="scInter"></table></div></section>
 <section><h2>参考：時刻ごとの全銘柄の平均の値動き（地合いの時間帯のくせ）</h2><div class="scroll" style="max-height:none"><table id="scTod"></table></div></section>
 </div></div>
 <div id="tab-pred" hidden>
@@ -638,6 +644,9 @@ $('scCondT').textContent=r.cond_t||3.5;const cs=r.conditional||[];
 $('scCond').innerHTML=cs.length?'<tr><th class="l">特徴</th><th>先</th><th class="l">条件</th><th>差（組5−組1）</th><th>前半</th><th>後半</th></tr>'+cs.map(c=>`<tr><td class="l">${esc(c.name)}</td><td>${esc(c.hname)}</td><td class="l"><b>${esc(c.cond)}</b></td><td>${S(c.all)}</td><td>${S(c.first)}</td><td>${S(c.second)}</td></tr>`).join(''):'<tr><td class="l">条件をつけても残ったものはありませんでした</td></tr>';
 const cc=c=>`${esc(c.name)} ${c.all.avg==null?'—':(c.all.avg>=0?'+':'')+c.all.avg.toFixed(3)+'%'}（t ${c.all.t??'—'}${c.same?'・前後半同じ向き':'・前後半で逆'}）`;
 $('scDiag').innerHTML='<tr><th class="l">特徴</th><th>先</th><th>差</th><th class="l">だめだった理由</th><th class="l">条件をつけて調べ直した結果</th></tr>'+(r.diag||[]).map(x=>`<tr><td class="l" style="white-space:normal;min-width:160px">${esc(x.name)}</td><td>${esc(x.hname)}</td><td>${S(x.spread)}</td><td class="l" style="white-space:normal;min-width:260px">${x.reasons.map(esc).join('<br>')}</td><td class="l" style="white-space:normal;min-width:260px">${x.conds.map(cc).join('<br>')}</td></tr>`).join('');
+$('scMacroNote').innerHTML=r.macro_error?esc(r.macro_error):((r.macro_failed||[]).length?'取れなかったデータ：'+r.macro_failed.map(esc).join('／'):'');
+const M=r.macro||[];$('scMacro').innerHTML=M.length?'<tr><th class="l">データ</th><th class="l">日本株のどこを見るか</th><th>大きい日（その日）</th><th>小さい日（それ以外）</th><th>差</th><th>t値</th><th>前半の差</th><th>後半の差</th><th class="l">判定</th></tr>'+M.map(m=>`<tr><td class="l">${esc(m.xname)}</td><td class="l">${esc(m.tname)}</td><td>${P(m.hi)}</td><td>${P(m.lo)}</td><td>${P(m.diff)}</td><td>${m.t??'—'}</td><td>${P(m.first)}</td><td>${P(m.second)}</td><td class="l">${m.strong&&m.tradable===false?'関係あり（寄り付きの値段に入るので、買っても取れない）':m.strong?'<b class="pos">確かめる候補</b>':m.same?'同じ向き（t値が小さい）':'✕'}</td></tr>`).join(''):'<tr><td class="l">まだありません</td></tr>';
+const I=r.macro_inter||[];$('scInter').innerHTML=I.length?'<tr><th class="l">特徴</th><th>先</th><th class="l">条件</th><th>差（組5−組1）</th><th>前半</th><th>後半</th></tr>'+I.map(c=>`<tr><td class="l">${esc(c.name)}</td><td>${esc(c.hname)}</td><td class="l"><b>${esc(c.cond)}</b></td><td>${S(c.all)}</td><td>${S(c.first)}</td><td>${S(c.second)}</td></tr>`).join(''):'<tr><td class="l">ありませんでした</td></tr>';
 $('scTod').innerHTML='<tr><th>時刻</th><th>先</th><th>平均</th><th>前半</th><th>後半</th><th class="l">前半・後半</th></tr>'+r.tod.map(x=>`<tr><td>${x.time}</td><td>${esc(x.hname)}</td><td>${S(x.all)}</td><td>${S(x.first)}</td><td>${S(x.second)}</td><td class="l">${x.same?'同じ向き':'✕'}</td></tr>`).join('')}
 $('ssPast').onchange=e=>show('seasonal',e.target.value);
 $('runSs').onclick=()=>run('seasonal',{},$('ssStatus'));

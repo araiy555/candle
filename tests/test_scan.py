@@ -32,9 +32,19 @@ def test_scan_runs_end_to_end(tmp_path, monkeypatch):
         return [p]
     monkeypatch.setattr(scan, "day_files", fake_files)
 
+    from candle import macro
+    import random as _r
+    rr = _r.Random(5)
+    fake = {"^GSPC": [(f"2024-12-{d:02d}", 100.0) for d in range(20, 32)] + [(dd, 100 + rr.random()) for dd in days],
+            "JPY=X": [(dd, 150 + rr.random()) for dd in ["2024-12-30", "2024-12-31"] + days]}
+    monkeypatch.setattr(macro, "load_all", lambda d, progress=None: (fake, ["銅"]))
+
     class C:
         data_dir = tmp_path
     out = scan.run(C(), {})
+    assert "macro_error" not in out, out.get("macro_error")
+    assert out["macro"] and out["macro_failed"] == ["銅"] and isinstance(out["macro_inter"], list)
+    assert {m["target"] for m in out["macro"]} >= {"gap", "oc", "mkt"}
     assert "error" not in out, out
     assert out["days"] == 24 and out["stocks"] == 80
     names = {r["feature"] for r in out["rows"]}
