@@ -36,3 +36,11 @@ def test_parse_keeps_index_without_volume_and_clean_drops_glitch():
     bars = [("a", 100.0, None), ("b", 1.0, None), ("c", 101.0, None), ("d", 102.0, None)]
     out, notes = seasonal.clean(bars)
     assert [x[0] for x in out] == ["a", "c", "d"] and notes
+
+
+def test_quarterly_bars_are_not_daily():
+    from candle.seasonal import daily
+    q = [(f"{1965 + k // 4}-{(k % 4) * 3 + 1:02d}-01", 1000.0) for k in range(169)]
+    assert not daily(q)
+    d = [(f"2025-01-{k:02d}", 1.0) for k in range(1, 31)] + [(f"2025-02-{k:02d}", 1.0) for k in range(1, 28)]
+    assert daily(d)

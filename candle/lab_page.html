@@ -635,7 +635,7 @@ r.rows.map((x,i)=>`<tr><td class="l" style="white-space:normal;min-width:220px">
 const ms=[...new Set(r.rows.flatMap(x=>Object.keys(x.months||{})))].sort();
 $('dlMonths').innerHTML='<tr><th class="l">月</th>'+r.rows.map(x=>`<th style="white-space:normal;min-width:90px">${esc(x.name)}</th>`).join('')+'</tr>'+ms.map(m=>`<tr><td class="l">${m}</td>`+r.rows.map(x=>{const v=(x.months||{})[m];return `<td class="${cls(v)}">${v==null?'—':yen(v)}</td>`}).join('')+'</tr>').join('')}
 async function loadAuto(){let a;try{a=await (await fetch('/api/lab/auto')).json()}catch(e){return}if(!a||a.off){$('autoBox').textContent='';return}
-const R=a.results||{};const parts=Object.values(R).map(x=>x.error?`${esc(x.name)}：失敗`:`${esc(x.name)}：確かめる候補 ${x.candidates.length}件`);
+const R=a.results||{};const parts=Object.values(R).map(x=>x.error?`${esc(x.name)}：<span class="neg">失敗</span><span class="mut" style="font-size:11px">（${esc(x.error.trim().split('\n').pop().slice(0,120))}）</span>`:`${esc(x.name)}：確かめる候補 ${x.candidates.length}件`);
 const btn=a.running?'':` <button id="autoRun" class="main" style="padding:2px 10px">今すぐ全部回す</button>`;
 let t=`<b>自動検証</b>（平日15:45すぎに毎日1回。売買のルールは変えません）　`+(a.running?`いま計算中：${esc(a.running)}`+(a.waiting.length?`（このあと ${a.waiting.map(esc).join('・')}）`:''):a.finished?`前回 ${a.finished}　`+parts.join('　'):'まだ回っていません');
 if(a.new&&a.new.length)t+=`<br>新しく候補になった：${a.new.map(esc).join('／')}`;if(a.gone&&a.gone.length)t+=`<br>候補から外れた：${a.gone.map(esc).join('／')}`;

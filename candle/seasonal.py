@@ -22,10 +22,22 @@ URL = "https://query1.finance.yahoo.com/v8/finance/chart/{code}"
 def fetch(symbol: str = SYMBOL) -> list[tuple]:
     """Yahoo の日足 [(日付, 終値, 出来高 or None)]（古い順・全期間）。"""
     import requests
-    r = requests.get(URL.format(code=symbol), params={"interval": "1d", "range": "max"},
+    r = requests.get(URL.format(code=symbol), params={"interval": "1d", "period1": -2208994789, "period2": int(time.time()) + 86400},
                      headers={"User-Agent": "Mozilla/5.0"}, timeout=60)
     r.raise_for_status()
-    return parse(r.json())
+    bars = parse(r.json())
+    if not daily(bars):
+        raise RuntimeError(f"Yahooから日足ではないデータが返りました（{len(bars)}本）")
+    return bars
+
+
+def daily(bars: list) -> bool:
+    """日足か（Yahoo は条件によって月足や3か月足を返すことがある）。日付の間の真ん中の値が5日以下なら日足。"""
+    if len(bars) < 30:
+        return False
+    from datetime import date as _d
+    gaps = sorted((_d.fromisoformat(bars[k][0]) - _d.fromisoformat(bars[k - 1][0])).days for k in range(1, len(bars)))
+    return gaps[len(gaps) // 2] <= 5
 
 
 def parse(payload: dict) -> list[tuple]:
@@ -49,7 +61,9 @@ def load(data_dir, progress=lambda m: None) -> list[tuple]:
     p.parent.mkdir(parents=True, exist_ok=True)
     try:
         if time.time() - p.stat().st_mtime < 86400:
-            return [tuple(x) for x in json.loads(p.read_text(encoding="utf-8"))]
+            cached = [tuple(x) for x in json.loads(p.read_text(encoding="utf-8"))]
+            if daily(cached):
+                return cached
     except (OSError, ValueError):
         pass
     progress("Yahooから日経平均の日足（1965年から）を取っています")

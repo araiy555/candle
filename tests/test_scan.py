@@ -57,3 +57,12 @@ def test_scan_runs_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(scan, "day_files", lambda d, day: (_ for _ in ()).throw(AssertionError("downloaded")))
     again = scan.run(C(), {})
     assert again["rows"] == out["rows"]
+
+
+def test_features_when_the_stock_opened_late():
+    """寄りが遅く、直前30分に値段の無い分が多い銘柄でも止まらない（0で割らない）。"""
+    sess = scan._session(930)
+    c = [None] * 40 + [100.0] * (len(sess) - 40)
+    s = (c, [0.0] * len(sess), [0.0] * len(sess), list(c), list(c), [x is not None for x in c])
+    f = scan.features_at(45, s, 100.0, None)
+    assert "vola" not in f and f["price"] > 0

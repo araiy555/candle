@@ -50,10 +50,14 @@ def parse(payload: dict) -> list[tuple]:
 
 def fetch(code: str) -> list[tuple]:
     import requests
-    r = requests.get(URL.format(code=code), params={"interval": "1d", "range": "10y"},
+    r = requests.get(URL.format(code=code), params={"interval": "1d", "period1": int(time.time()) - 10 * 366 * 86400, "period2": int(time.time()) + 86400},
                      headers={"User-Agent": "Mozilla/5.0"}, timeout=60)
     r.raise_for_status()
-    return parse(r.json())
+    from .seasonal import daily
+    bars = parse(r.json())
+    if bars and not daily(bars):
+        raise RuntimeError(f"日足ではないデータが返りました（{len(bars)}本）")
+    return bars
 
 
 def load_all(data_dir, progress=lambda m: None) -> tuple[dict, list[str]]:
@@ -65,8 +69,11 @@ def load_all(data_dir, progress=lambda m: None) -> tuple[dict, list[str]]:
         p = d / (code.replace("^", "_").replace("=", "_").replace(".", "_") + ".json")
         try:
             if time.time() - p.stat().st_mtime < 20 * 3600:
-                out[code] = [tuple(x) for x in json.loads(p.read_text(encoding="utf-8"))]
-                continue
+                from .seasonal import daily
+                cached = [tuple(x) for x in json.loads(p.read_text(encoding="utf-8"))]
+                if daily(cached):
+                    out[code] = cached
+                    continue
         except (OSError, ValueError):
             pass
         progress(f"株以外のデータを取っています {name}（{n}/{len(SERIES)}）")

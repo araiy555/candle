@@ -132,8 +132,8 @@ def features_at(i: int, s, open_px: float, prev: dict | None) -> dict:
     f["pos"] = (px - low) / (h - low) if h > low else None
     tva = sum(va[:i + 1])
     f["vwap"] = px / (tva / tv) - 1 if tv > 0 else None
-    if i >= 30:
-        rs = [c[k] / c[k - 1] - 1 for k in range(i - 29, i + 1) if c[k - 1]]
+    rs = [c[k] / c[k - 1] - 1 for k in range(i - 29, i + 1) if c[k - 1] and c[k]] if i >= 30 else []
+    if len(rs) >= 10:                     # 寄りが遅かった銘柄は、30分の中に値段の無い分がある
         mu = sum(rs) / len(rs)
         f["vola"] = math.sqrt(sum((x - mu) ** 2 for x in rs) / len(rs))
         f["up30"] = sum(1 for x in rs if x > 0) / len(rs)
