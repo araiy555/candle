@@ -16,7 +16,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 START = "15:45"
-JOBS = (("scan", "規則性さがし", {}), ("fundamental", "信用残と決算", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
+JOBS = (("scan", "規則性さがし", {}), ("fundamental", "信用残と決算", {}), ("blend", "組み合わせ売買", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
 
 
 def candidates(kind: str, r: dict) -> list[str]:
@@ -47,6 +47,11 @@ def candidates(kind: str, r: dict) -> list[str]:
             if x.get("strong"):
                 s = x["spread"]
                 out.append(f"{x['name']}→{x['hname']}（条件つき：{x['regime']}のときだけ）：差 {s['avg']:+.3f}%（t {s['t']}）")
+    elif kind == "blend":
+        for x in r.get("rows", []):
+            h = x.get("hedged") or {}
+            if (h.get("first") or 0) > 0 and (h.get("second") or 0) > 0:
+                out.append(f"{x['name']}（市場の上げ下げを引いて 前半 {h['first']:+,}円・後半 {h['second']:+,}円）")
     elif kind == "reversal":
         for x in r.get("rows", []):
             a, b = x.get("avg_first"), x.get("avg_second")
