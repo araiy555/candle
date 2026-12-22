@@ -43,6 +43,10 @@ def candidates(kind: str, r: dict) -> list[str]:
             if x.get("strong"):
                 s = x["spread"]
                 out.append(f"{x['name']}→{x['hname']}：差 {s['avg']:+.3f}%（t {s['t']}・組{x.get('best')}がいちばん良い）")
+        for x in r.get("by_regime", []):
+            if x.get("strong"):
+                s = x["spread"]
+                out.append(f"{x['name']}→{x['hname']}（条件つき：{x['regime']}のときだけ）：差 {s['avg']:+.3f}%（t {s['t']}）")
     elif kind == "reversal":
         for x in r.get("rows", []):
             a, b = x.get("avg_first"), x.get("avg_second")

@@ -39,6 +39,9 @@ def test_scan_runs_end_to_end(tmp_path, monkeypatch):
             "JPY=X": [(dd, 150 + rr.random()) for dd in ["2024-12-30", "2024-12-31"] + days]}
     monkeypatch.setattr(macro, "load_all", lambda d, progress=None: (fake, ["銅"]))
 
+    from candle import hmm
+    monkeypatch.setattr(hmm, "load", lambda d, progress=None: ({}, {}))
+
     class C:
         data_dir = tmp_path
     out = scan.run(C(), {})

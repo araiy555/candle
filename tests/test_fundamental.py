@@ -38,6 +38,9 @@ def test_runs_with_margin_and_earnings(tmp_path, monkeypatch):
     monkeypatch.setattr(fundamental, "load_all", lambda dd, progress=None: (cal, data, [], {}))
     monkeypatch.setattr(fundamental, "sync_files", lambda dd, progress=None: folder)
 
+    from candle import hmm
+    monkeypatch.setattr(hmm, "load", lambda d, progress=None: ({}, {}))
+
     class C:
         data_dir = tmp_path
     out = fundamental.run(C(), {})

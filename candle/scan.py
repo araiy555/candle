@@ -380,6 +380,15 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         data, mfail = macro.load_all(cfg.data_dir, progress)
         progress("株以外のデータとの関係を調べています")
         mf = macro.features(sorted(out), data)
+        try:
+            from . import hmm
+            reg, hinfo = hmm.load(cfg.data_dir, progress)
+            for d in mf:
+                if d in reg:
+                    mf[d]["hmm"] = float(reg[d])
+            res.update(hmm=hinfo)
+        except Exception as e:
+            res.update(hmm_error=f"隠れマルコフモデルを使えませんでした：{e}")
         res.update(macro_test(out, mf, res["half"][1], res["rows"]), macro_failed=mfail)
     except Exception as e:
         res.update(macro_error=f"株以外のデータを使えませんでした：{e}")
@@ -417,7 +426,7 @@ def macro_test(days: dict, mf: dict, mid: str, rows: list) -> dict:
         xs = [(d, mf[d][xk]) for d in order if mf.get(d, {}).get(xk) is not None]
         if len(xs) < 20:
             continue
-        binary = xk.startswith("cal_")
+        binary = xk.startswith("cal_") or xk == "hmm"
         if binary:
             hi = {d for d, x in xs if x >= 0.5}
             lo = {d for d, x in xs if x < 0.5}
@@ -444,7 +453,7 @@ def macro_test(days: dict, mf: dict, mid: str, rows: list) -> dict:
                 pb = [y[d] for d in lo if part(d) and y.get(d) is not None]
                 halves.append(round(sum(pa) / len(pa) - sum(pb) / len(pb), 4) if len(pa) >= 3 and len(pb) >= 3 else None)
             same = halves[0] is not None and halves[1] is not None and halves[0] * halves[1] > 0
-            out.append(dict(x=xk, xname=NAMES.get(xk, xk), target=tk, tname=tname, hname=hname, lname=lname,
+            out.append(dict(x=xk, xname=NAMES.get(xk, "荒れた相場の日（隠れマルコフモデル）" if xk == "hmm" else xk), target=tk, tname=tname, hname=hname, lname=lname,
                             hi=round(sum(a) / len(a), 4), lo=round(sum(b) / len(b), 4), diff=round(diff, 4), t=t,
                             n=[len(a), len(b)], first=halves[0], second=halves[1], same=same,
                             strong=same and t is not None and abs(t) >= 3, tradable=tk != "gap"))
@@ -465,5 +474,18 @@ def macro_test(days: dict, mf: dict, mid: str, rows: list) -> dict:
             if c["strong"] and not r["strong"]:
                 inter.append(dict(c, feature=fk, name=r["name"], hname=r["hname"], x=xk,
                                   cond=f"{NAMES.get(xk, xk)}が大きく動いた翌日だけ"))
+    # 隠れマルコフモデルの状態ごとに、株ごとの規則性が残るか
+    from .hmm import NAMES as HN
+    for st, sname in enumerate(HN):
+        sel = {d for d in order if mf.get(d, {}).get("hmm") == float(st)}
+        if len(sel) < 20:
+            continue
+        for r in rows:
+            fk, hk = r["feature"], r["horizon"]
+            pts = [(d, days[d]["stats"][fk][hk]) for d in order if d in sel and days[d]["stats"].get(fk, {}).get(hk)]
+            c = _check([(d, x[Q - 1] - x[0]) for d, x in pts], mid)
+            if c["strong"] and not r["strong"]:
+                inter.append(dict(c, feature=fk, name=r["name"], hname=r["hname"], x="hmm",
+                                  cond=f"{sname}のときだけ（隠れマルコフモデル）"))
     inter.sort(key=lambda c: -abs(c["all"]["t"] or 0))
     return dict(macro=out, macro_inter=inter)

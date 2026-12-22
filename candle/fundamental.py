@@ -130,7 +130,7 @@ def _stat(xs: list[float]) -> dict:
     return dict(n=n, avg=round(mu, 4), t=round(mu / (sd / math.sqrt(n)), 2) if sd > 0 else None)
 
 
-def _summarize(groups: dict, mid: str, feats, unit: str) -> list:
+def _summarize(groups: dict, mid: str, feats, unit: str, thr: float = 3.0) -> list:
     """groups[(特徴, 先)][期間] = 組ごとの差。期間ごとの組5−組1 で t値を出す。"""
     rows = []
     for fk, fname in feats:
@@ -146,7 +146,7 @@ def _summarize(groups: dict, mid: str, feats, unit: str) -> list:
             same = f1["avg"] is not None and f2["avg"] is not None and f1["avg"] * f2["avg"] > 0
             rows.append(dict(feature=fk, name=fname, hold=h, hname=hname, unit=unit, quint=quint, spread=a,
                              first=f1, second=f2, same=same, best=max(range(Q), key=lambda i: quint[i]) + 1,
-                             strong=same and a["t"] is not None and abs(a["t"]) >= 3))
+                             strong=same and a["t"] is not None and abs(a["t"]) >= thr))
     rows.sort(key=lambda r: -abs(r["spread"]["t"] or 0))
     return rows
 
@@ -162,6 +162,11 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         return dict(title="信用残と決算", error=f"S3から信用残と決算を取れませんでした：{e}")
     n = len(cal)
     mid = cal[n // 2]
+    try:
+        from . import hmm
+        reg, hinfo = hmm.load(cfg.data_dir, progress)
+    except Exception as e:
+        reg, hinfo = {}, dict(error=str(e)[:200])
     # 日ごとの全銘柄（売買代金1億円以上）の平均の値動き（地合いを引くため）
     progress("全銘柄の平均の値動きを計算しています")
     liquid = defaultdict(set)
@@ -188,6 +193,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 mkt[h][i] = sum(xs) / len(xs)
     eg: dict = defaultdict(lambda: defaultdict(list))
     mg: dict = defaultdict(lambda: defaultdict(list))
+    egr: dict = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))      # 相場の状態ごと
+    mgr: dict = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     n_events = n_weeks = n_files = 0
     names = sorted(data)
     for j, s in enumerate(names, 1):
@@ -219,6 +226,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 for fk, _ in EARN_FEATS:
                     if f.get(fk) is not None:
                         eg[(fk, h)][month].append((f[fk], y, m))
+                        if cal[i] in reg:
+                            egr[reg[cal[i]]][(fk, h)][month].append((f[fk], y, m))
         rows = margin_rows(mr) if mr else []
         for k in range(1, len(rows)):
             d0, lv, sv = rows[k]
@@ -243,19 +252,32 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 for fk, _ in MARGIN_FEATS:
                     if f.get(fk) is not None:
                         mg[(fk, h)][cal[i]].append((f[fk], y, m))
+                        if cal[i] in reg:
+                            mgr[reg[cal[i]]][(fk, h)][cal[i]].append((f[fk], y, m))
     if not n_files:
         return dict(title="信用残と決算", error="信用残・決算のファイルが1つも読めませんでした（S3の場所が違うかもしれません）")
     progress("まとめています")
     eq = {key: {k: q for k, v in per.items() if (q := _quintile(v))} for key, per in eg.items()}
     # 信用残は週ごとにまとめる（同じ週の別の日に使える銘柄も同じ週として扱う）
-    mw: dict = defaultdict(lambda: defaultdict(list))
-    for key, per in mg.items():
-        for d, v in per.items():
-            y, wk, _ = date.fromisoformat(d).isocalendar()
-            mw[key][f"{y}-W{wk:02d}"] += v
+    def weekly(src):
+        mw: dict = defaultdict(lambda: defaultdict(list))
+        for key, per in src.items():
+            for d, v in per.items():
+                y, wk, _ = date.fromisoformat(d).isocalendar()
+                mw[key][f"{y}-W{wk:02d}"] += v
+        return {key: {k: q for k, v in per.items() if (q := _quintile(v))} for key, per in mw.items()}
     midw = "{}-W{:02d}".format(*date.fromisoformat(mid).isocalendar()[:2])
-    mq = {key: {k: q for k, v in per.items() if (q := _quintile(v))} for key, per in mw.items()}
+    mq = weekly(mg)
     earn = _summarize(eq, mid[:7], EARN_FEATS, "月")
     marg = _summarize(mq, midw, MARGIN_FEATS, "週")
-    return dict(title=f"信用残と決算 {cal[0]}〜{cal[-1]}", earnings=earn, margin=marg, half=[cal[0], mid, cal[-1]],
+    from .hmm import NAMES as HN
+    by_reg = []
+    for st, sname in enumerate(HN):
+        e2 = {key: {k: q for k, v in per.items() if (q := _quintile(v))} for key, per in egr[st].items()}
+        for kind, rows in (("決算", _summarize(e2, mid[:7], EARN_FEATS, "月", 3.5)),
+                           ("信用残", _summarize(weekly(mgr[st]), midw, MARGIN_FEATS, "週", 3.5))):
+            for r in rows:
+                by_reg.append(dict(r, regime=sname, kind=kind))
+    by_reg.sort(key=lambda r: -abs(r["spread"]["t"] or 0))
+    return dict(title=f"信用残と決算 {cal[0]}〜{cal[-1]}", earnings=earn, margin=marg, by_regime=by_reg, hmm=hinfo, half=[cal[0], mid, cal[-1]],
                 files=n_files, events=n_events, weeks=n_weeks, summary=dict(n=n_files))
