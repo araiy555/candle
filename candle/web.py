@@ -709,6 +709,15 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                 from .predict import adopt
                 res = adopt(data_dir or "data")
                 return self._send(json.dumps(res, ensure_ascii=False).encode("utf-8"), "application/json")
+            if self.path == "/api/lab/auto/run":
+                au = getattr(app, "autolab", None) if app else None
+                if au is None:
+                    res = {"ok": False, "message": "自動検証は、candle を start.bat で起動したときだけ使えます"}
+                else:
+                    from datetime import datetime as _dt
+                    from .bars import JST as _JST
+                    res = au.run_now(_dt.now(_JST))
+                return self._send(json.dumps(res, ensure_ascii=False).encode("utf-8"), "application/json")
             if self.path == "/api/lab/run":
                 from . import lab
                 try:

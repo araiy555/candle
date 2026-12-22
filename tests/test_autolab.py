@@ -46,3 +46,15 @@ def test_waits_while_another_lab_job_runs(tmp_path, monkeypatch):
     a = autolab.AutoLab(tmp_path)
     a.on_clock(datetime(2026, 12, 22, 16, 0, tzinfo=JST))
     assert started == []
+
+
+def test_run_now_button_starts_all_jobs_any_time(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(lab, "start", lambda d, k, p, config=None: started.append(k) or dict(ok=True, id="z_" + k))
+    monkeypatch.setattr(lab, "status", lambda d: dict(running=False))
+    a = autolab.AutoLab(tmp_path)
+    now = datetime(2026, 12, 22, 10, 0, tzinfo=JST)
+    assert a.run_now(now)["ok"]
+    a.on_clock(now)
+    assert started == ["scan"]
+    assert not a.run_now(now)["ok"]                 # 回っている間は二重に始めない

@@ -84,6 +84,18 @@ class AutoLab:
                     waiting=[n for _, n, _ in self.queue], results=self.state.get("results", {}),
                     new=self.state.get("new", []), gone=self.state.get("gone", []))
 
+    def run_now(self, now: datetime) -> dict:
+        """検証画面のボタンから：今すぐ全部を順番に回す（時刻と曜日は見ない）。"""
+        if self.queue or self.current is not None:
+            return dict(ok=False, message="自動検証はもう回っています")
+        self.queue = list(JOBS)
+        self.state["last"] = now.strftime("%Y-%m-%d")
+        self.state["run"] = {}
+        self._save()
+        self._next_check = 0
+        log.info("自動検証を今すぐ始めます（ボタン）")
+        return dict(ok=True)
+
     def on_clock(self, now: datetime) -> None:
         ts = now.timestamp()
         if ts < self._next_check:
