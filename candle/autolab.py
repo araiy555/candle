@@ -16,7 +16,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 START = "15:45"
-JOBS = (("scan", "規則性さがし", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
+JOBS = (("scan", "規則性さがし", {}), ("fundamental", "信用残と決算", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
 
 
 def candidates(kind: str, r: dict) -> list[str]:
@@ -38,6 +38,11 @@ def candidates(kind: str, r: dict) -> list[str]:
             out.append(f"{c['name']}→{c['hname']}（条件つき：{c['cond']}）：差 {c['all']['avg']:+.3f}%（t {c['all']['t']}）")
         for c in r.get("conditional", []):
             out.append(f"{c['name']}→{c['hname']}（条件つき：{c['cond']}）：差 {c['all']['avg']:+.3f}%（t {c['all']['t']}）")
+    elif kind == "fundamental":
+        for x in r.get("earnings", []) + r.get("margin", []):
+            if x.get("strong"):
+                s = x["spread"]
+                out.append(f"{x['name']}→{x['hname']}：差 {s['avg']:+.3f}%（t {s['t']}・組{x.get('best')}がいちばん良い）")
     elif kind == "reversal":
         for x in r.get("rows", []):
             a, b = x.get("avg_first"), x.get("avg_second")
