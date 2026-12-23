@@ -5,12 +5,14 @@
 - モデルの数字（状態ごとの平均・ばらつき・移り変わりの確率）は、前半のデータだけで決める
 - 状態は前向きにだけ推定する（その日の引けまでの値動きだけを使い、あとの日は使わない）
 - 「どの状態で持つか」も前半の成績だけで決める（前半で、ほかの日より次の日が上がりやすかった状態。差の t が2以上）
-- やり方は2つ：前半だけで1回当てはめる／毎年、その前の約10年で当てはめ直す（相場の性格が変わっても追いつくため）。後半はそのまま当てはめた本当の試し
+- やり方は3つ：前半だけで1回当てはめる／毎年、その前の約10年で当てはめ直す（相場の性格が変わっても追いつくため）／
+  日経平均に加えて、アメリカの株・ドル円・VIX も同時に見る（Yahoo から取れる約10年分。D の日の状態には D より前の日付の値だけを使う）。後半はそのまま当てはめた本当の試し
 - 売買は「その日の引けで状態を見て、引けで買う（または売る）、次の日の引けまで持つ」とする（1321の引けの売買を想定）
 """
 from __future__ import annotations
 
 import math
+from datetime import date
 
 from .hmm import fit, filtered
 
@@ -87,12 +89,58 @@ def _states_yearly(rets, k, iters, window=WINDOW):
     return state, p
 
 
-def study(bars: list[tuple], k: int, cost: float = COST, iters: int = 60, mode: str = "once") -> dict:
+MULTI = (("^GSPC", "アメリカの株（S&P500）"), ("JPY=X", "ドル円"), ("^VIX", "VIX（恐怖指数）"))
+
+
+def _macro_obs(rets, macro: dict) -> list:
+    """日 D の引けで分かっている、株以外のデータ（D より前の日付の日足の変化）。足りない日は None。"""
+    cols = []
+    for code, _n in MULTI:
+        bars = macro.get(code) or []
+        ds = [b[0] for b in bars]
+        col, j = [], 0
+        for d, _r in rets:
+            while j < len(ds) and ds[j] < d:
+                j += 1
+            k = j - 1
+            if k < 1 or (date.fromisoformat(d) - date.fromisoformat(ds[k])).days > 5:
+                col.append(None)
+                continue
+            c0, c1 = bars[k - 1][1], bars[k][1]
+            col.append(c1 - c0 if code == "^VIX" else (math.log(c1 / c0) if c0 > 0 and c1 > 0 else None))
+        cols.append(col)
+    return [None if any(c[t] is None for c in cols) else [c[t] for c in cols] for t in range(len(rets))]
+
+
+def _states_multi(rets, k, iters, macro):
+    """日経平均の値動き＋株以外のデータを同時に見る。前半だけで当てはめる。"""
+    from .hmm import filteredv, fitv, scale, scaler
+    mo = _macro_obs(rets, macro)
+    idx = [t for t in range(len(rets)) if mo[t] is not None]
+    if len(idx) < 500:
+        raise RuntimeError("株以外のデータが足りません（Yahooから取れなかった）")
+    xs = [[rets[t][1]] + mo[t] for t in idx]
+    half = len(idx) // 2
+    sc = scaler(xs[:half])
+    pv = fitv(scale(xs[:half], sc), k=k, iters=iters)
+    st = filteredv(scale(xs, sc), pv)
+    state = [None] * len(rets)
+    for t, s_ in zip(idx, st):
+        state[t] = s_
+    m0, s0 = sc[0][0], sc[1][0]
+    p = dict(mu=[v[0] * s0 + m0 for v in pv["mu"]], var=[v[0] * s0 * s0 for v in pv["var"]], a=pv["a"])
+    return state, p
+
+
+def study(bars: list[tuple], k: int, cost: float = COST, iters: int = 60, mode: str = "once", macro: dict | None = None) -> dict:
     """bars = [(日付, 終値, ...)]。k 個の状態で当てはめて、前半・後半の成績を出す。
     mode="once"：前半だけで1回当てはめる。mode="yearly"：毎年、前の約10年で当てはめ直す。"""
     rets = [(bars[i][0], math.log(bars[i][1] / bars[i - 1][1])) for i in range(1, len(bars)) if bars[i - 1][1] > 0]
     n = len(rets)
-    if mode == "yearly":
+    if mode == "multi":
+        state, p = _states_multi(rets, k, iters, macro or {})
+        start = next(i for i in range(n) if state[i] is not None)
+    elif mode == "yearly":
         state, p = _states_yearly(rets, k, iters)
         start = next(i for i in range(n) if state[i] is not None)
     else:
@@ -148,9 +196,19 @@ def run(cfg, params: dict, progress=lambda m: None) -> dict:
     if len(bars) < 2000:
         return dict(error=f"日経平均の日足が足りません（{len(bars)}日）")
     out = []
-    for mode in ("once", "yearly"):
+    macro, mfail = {}, []
+    try:
+        from . import macro as mc
+        macro, mfail = mc.load_all(cfg.data_dir, progress)
+    except Exception as e:
+        mfail = [str(e)]
+    errors = []
+    for mode in ("once", "yearly", "multi"):
         for k in KS:
-            progress(f"隠れマルコフ：状態 {k} 個で当てはめています（{'前半で1回' if mode == 'once' else '毎年当てはめ直す'}）")
-            out.append(study(bars, k, cost, iters=60 if mode == "once" else 40, mode=mode))
-    return dict(title=f"隠れマルコフ 日経平均 {bars[0][0]}〜{bars[-1][0]}", results=out, cost=cost, notes=notes,
-                half=out[0]["half"], days=len(bars))
+            progress(f"隠れマルコフ：状態 {k} 個で当てはめています（{dict(once='前半で1回', yearly='毎年当てはめ直す', multi='株以外のデータも見る')[mode]}）")
+            try:
+                out.append(study(bars, k, cost, iters=60 if mode == "once" else 40, mode=mode, macro=macro))
+            except Exception as e:
+                errors.append(f"状態{k}個・{mode}：{e}")
+    return dict(title=f"隠れマルコフ 日経平均 {bars[0][0]}〜{bars[-1][0]}", results=out, cost=cost, notes=notes, errors=errors + mfail[:3],
+                half=out[0]["half"] if out else None, days=len(bars))

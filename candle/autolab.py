@@ -16,7 +16,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 START = "15:45"
-JOBS = (("hmmtest", "隠れマルコフ", {}), ("scan", "規則性さがし", {}), ("fundamental", "信用残と決算", {}), ("blend", "組み合わせ売買", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
+JOBS = (("hmmtest", "隠れマルコフ", {}), ("hmmmin", "隠れマルコフ（分足）", {}), ("scan", "規則性さがし", {}), ("fundamental", "信用残と決算", {}), ("blend", "組み合わせ売買", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
 
 
 def candidates(kind: str, r: dict) -> list[str]:
@@ -50,13 +50,24 @@ def candidates(kind: str, r: dict) -> list[str]:
     elif kind == "hmmtest":
         for x in r.get("results", []):
             h, b = x["strat"]["hold"], x["strat"]["bench"]
-            how = "毎年当てはめ直す" if x.get("mode") == "yearly" else "前半で1回"
+            how = dict(yearly="毎年当てはめ直す", multi="株以外のデータも見る").get(x.get("mode"), "前半で1回")
             if x.get("beat"):
                 out.append(f"状態{x['k']}個（{how}）・{'と'.join(x['hold_states'])}のときだけ持つ：シャープ 前半 {h['first']['sharpe']}（持ち続け {b['first']['sharpe']}）・後半 {h['second']['sharpe']}（持ち続け {b['second']['sharpe']}）")
             for s in x["rows"]:
                 f, g = s["first"].get("ex") or {}, s["second"].get("ex") or {}
                 if s["same"] and abs(f.get("t") or 0) >= 3 and abs(g.get("t") or 0) >= 3:
                     out.append(f"状態{x['k']}個（{how}）・{s['name']}→次の日、ほかの日との差：前半 {f['diff']:+.3f}%（t {f['t']}）・後半 {g['diff']:+.3f}%（t {g['t']}）")
+    elif kind == "hmmmin":
+        for x in r.get("results", []):
+            for st in x.get("strat", []):
+                f, g = st.get("first") or {}, st.get("second") or {}
+                if (f.get("net") or 0) > 0 and (g.get("net") or 0) > 0:
+                    out.append(f"分足・状態{x['k']}個・{st['rule']}→{st['hname']}：1回 前半 {f['avg']:+.4f}%・後半 {g['avg']:+.4f}%（費用を引いても両方プラス）")
+            for s in x.get("rows", []):
+                for key, hn in (("f5", "5分後"), ("f30", "30分後"), ("fc", "引け")):
+                    f, g = s[key]["first"], s[key]["second"]
+                    if f["t"] is not None and g["t"] is not None and abs(f["t"]) >= 3 and abs(g["t"]) >= 3 and (f["t"] > 0) == (g["t"] > 0):
+                        out.append(f"分足・状態{x['k']}個・{s['name']}→{hn}、ほかの時間との差：前半 {f['diff']:+.4f}%（t {f['t']}）・後半 {g['diff']:+.4f}%（t {g['t']}）")
     elif kind == "blend":
         for x in r.get("rows", []):
             h = x.get("hedged") or {}

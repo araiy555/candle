@@ -101,3 +101,91 @@ def load(data_dir, progress=lambda m: None) -> tuple[dict, dict]:
     progress("隠れマルコフモデルで相場の状態を推定しています")
     bars, _notes = clean(load_n225(data_dir, progress))
     return regimes(bars)
+
+
+# --- いくつものデータを同時に見る版（各データは独立したガウス分布とみなす） ------------------------
+def _logpdf_v(x, mu, var) -> float:
+    return sum(-(x[d] - mu[d]) ** 2 / (2 * var[d]) - 0.5 * math.log(2 * math.pi * var[d]) for d in range(len(x)))
+
+
+def scaler(xs: list[list[float]]) -> tuple[list[float], list[float]]:
+    """学習に使うデータの平均とばらつき（ほかの期間もこの数字でそろえる）。"""
+    n, dim = len(xs), len(xs[0])
+    m = [sum(x[d] for x in xs) / n for d in range(dim)]
+    s = [math.sqrt(sum((x[d] - m[d]) ** 2 for x in xs) / n) or 1.0 for d in range(dim)]
+    return m, s
+
+
+def scale(xs, sc):
+    m, s = sc
+    return [[(x[d] - m[d]) / s[d] for d in range(len(x))] for x in xs]
+
+
+def _emit(x, p, k):
+    lp = [_logpdf_v(x, p["mu"][j], p["var"][j]) for j in range(k)]
+    top = max(lp)
+    return [math.exp(v - top) for v in lp]          # 足して1にしなくてよい（あとで割る）
+
+
+def fitv(xs: list[list[float]], k: int = 3, iters: int = 40) -> dict:
+    """xs はそろえた（scale 済みの）データの並び。1番目の列のばらつきの小さい順に状態を並べる。"""
+    n, dim = len(xs), len(xs[0])
+    srt = sorted(range(n), key=lambda t: abs(xs[t][0]))
+    mu, var = [], []
+    for j in range(k):                               # 1番目の列の動きの大きさで分けて、最初の値にする
+        part = [xs[t] for t in srt[j * n // k:(j + 1) * n // k]] or xs
+        m = [sum(x[d] for x in part) / len(part) for d in range(dim)]
+        mu.append(m)
+        var.append([max(sum((x[d] - m[d]) ** 2 for x in part) / len(part), 1e-3) for d in range(dim)])
+    a = [[0.9 if i == j else 0.1 / (k - 1) for j in range(k)] for i in range(k)]
+    pi = [1.0 / k] * k
+    for _ in range(iters):
+        b = [_emit(x, dict(mu=mu, var=var), k) for x in xs]
+        alpha, c = [None] * n, [0.0] * n
+        w = [pi[j] * b[0][j] for j in range(k)]
+        c[0] = sum(w) or 1e-300
+        alpha[0] = [v / c[0] for v in w]
+        for t in range(1, n):
+            pr = alpha[t - 1]
+            w = [sum(pr[i] * a[i][j] for i in range(k)) * b[t][j] for j in range(k)]
+            c[t] = sum(w) or 1e-300
+            alpha[t] = [v / c[t] for v in w]
+        beta = [None] * n
+        beta[n - 1] = [1.0] * k
+        xi = [[0.0] * k for _ in range(k)]
+        for t in range(n - 2, -1, -1):
+            nb = [b[t + 1][j] * beta[t + 1][j] for j in range(k)]
+            beta[t] = [sum(a[i][j] * nb[j] for j in range(k)) / c[t + 1] for i in range(k)]
+            for i in range(k):
+                ai = alpha[t][i]
+                for j in range(k):
+                    xi[i][j] += ai * a[i][j] * nb[j] / c[t + 1]
+        gamma = []
+        for t in range(n):
+            g = [alpha[t][j] * beta[t][j] for j in range(k)]
+            s = sum(g) or 1e-300
+            gamma.append([v / s for v in g])
+        pi = gamma[0][:]
+        for i in range(k):
+            row = sum(xi[i]) or 1e-300
+            a[i] = [v / row for v in xi[i]]
+            wsum = sum(g[i] for g in gamma) or 1e-300
+            mu[i] = [sum(gamma[t][i] * xs[t][d] for t in range(n)) / wsum for d in range(dim)]
+            var[i] = [max(sum(gamma[t][i] * (xs[t][d] - mu[i][d]) ** 2 for t in range(n)) / wsum, 1e-3) for d in range(dim)]
+    order = sorted(range(k), key=lambda j: var[j][0])
+    return dict(mu=[mu[j] for j in order], var=[var[j] for j in order],
+                a=[[a[i][j] for j in order] for i in order], pi=[pi[j] for j in order])
+
+
+def filteredv(xs: list[list[float]], p: dict) -> list[int]:
+    """前向きの推定：t 番目の状態は xs[0..t] だけで決める。いちばん確率の高い状態の番号を返す。"""
+    k = len(p["mu"])
+    out, prev = [], p["pi"]
+    for t, x in enumerate(xs):
+        pred = [sum(prev[i] * p["a"][i][j] for i in range(k)) for j in range(k)] if t else prev
+        e = _emit(x, p, k)
+        w = [pred[j] * e[j] for j in range(k)]
+        s = sum(w) or 1e-300
+        prev = [v / s for v in w]
+        out.append(max(range(k), key=lambda j: prev[j]))
+    return out
