@@ -301,10 +301,10 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 </div></div>
 <div id="tab-hmm" hidden>
 <section><h2>隠れマルコフ（シモンズのやり方：見えない相場の状態から、次の日の上げ下げの偏りをさがす・研究専用）</h2>
-<p class="mut" style="margin:0 0 8px">日経平均の毎日の値動き（1965年から）だけを見て、裏にある「相場の状態」を確率で推定します。状態の数は2・3・4個で試します。モデルの数字は<b>前半のデータだけで決めて</b>、状態はその日の引けまでの値動きだけで推定します（先読みしません）。状態ごとに「次の日に上がったか」を前半と後半に分けて数え、<b>前半ではっきり上がりやすかった状態（t が2以上）のときだけ持つ</b>やり方を、後半にそのまま当てはめます（後半が本当の試し）。売買はその日の引けで行い、次の日の引けまで持つ想定です。売買はしません。</p>
+<p class="mut" style="margin:0 0 8px">日経平均の毎日の値動き（1965年から）だけを見て、裏にある「相場の状態」を確率で推定します。状態の数は2・3・4個で試します。モデルの数字は<b>前半のデータだけで1回決める</b>やり方と、<b>毎年、その前の約10年で決め直す</b>やり方の2つで試します。状態はその日の引けまでの値動きだけで推定します（先読みしません）。状態ごとに「次の日に上がったか」を前半と後半に分けて数え、<b>前半で、ほかの日より次の日がはっきり上がりやすかった状態（差の t が2以上）のときだけ持つ</b>やり方を、後半にそのまま当てはめます（後半が本当の試し）。売買はその日の引けで行い、次の日の引けまで持つ想定です。売買はしません。</p>
 <div class="form"><label>1回の売買の費用（%） <input id="hmCost" type="number" value="0.1" step="0.05" style="width:60px"></label><button class="main" id="runHm">分析する</button><span id="hmStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="hmPast"></select></label></div></section>
 <div id="hmResult" hidden><section><h2 id="hmTitle"></h2><div id="hmNote" class="mut" style="margin-bottom:6px"></div><div id="hmBody"></div>
-<div class="mut" style="margin-top:6px">「次の日」＝その状態と推定した日の、次の日の値動きの平均。「上がった割合」が50%より大きければ上がりやすい。t が3以上（-3以下）で、前半と後半が同じ向きなら、偶然ではなさそう。「シャープ」＝値動きの割に増えたか（大きいほど良い）。持ち続けより大きければ、状態を見る意味がある。</div></section></div></div>
+<div class="mut" style="margin-top:6px">「次の日」＝その状態と推定した日の、次の日の値動きの平均。「ほかの日との差」＝その状態の次の日が、ほかの状態の次の日よりどれだけ上がったか（相場全体が上げていた分は消える）。差の t が3以上（-3以下）で、前半と後半が同じ向きなら、偶然ではなさそう。「シャープ」＝値動きの割に増えたか（大きいほど良い）。持ち続けより大きければ、状態を見る意味がある。</div></section></div></div>
 <div id="tab-pred" hidden>
 <section><h2>配信で予測して、照合して、改善する</h2>
 <p class="mut" style="margin:0 0 8px">candle を動かしている間、<b>① 配信</b>（板・歩み値・値段・先物・監視銘柄）から、30秒おきに各銘柄の<b>② 10秒後・1分後・5分後の値動きを予測</b>し、<b>③ 保存</b>して、時間がたったら<b>④ 実際の値動きと照合</b>します。<b>⑤</b> たまったデータで学習し直したモデルを、学習に使っていない直近の日で今のモデルと比べ、良ければ切り替えます（切り替えはボタンで）。<br>
@@ -661,10 +661,10 @@ $('hmPast').onchange=e=>show('hmmtest',e.target.value);
 $('runHm').onclick=()=>run('hmmtest',{cost:+$('hmCost').value},$('hmStatus'));
 function showHm(r){if(r.error){$('hmStatus').textContent=r.error;return}$('hmResult').hidden=false;
 $('hmTitle').textContent=`${r.title}（${r.finished} 計算）`;
-$('hmNote').textContent=`前半：${r.half[0]}〜${r.half[1]}の前の日（モデルを決めた期間）　後半：${r.half[1]}〜${r.half[2]}（本当の試し）　費用 ${r.cost}%`;
-const S=x=>x.avg==null?'—':`<span class="${cls(x.avg)}">${x.avg>=0?'+':''}${x.avg}%</span>（上がった ${x.up}%・t ${x.t}・${x.n}日）`;
+$('hmNote').textContent=`後半が本当の試し　費用 ${r.cost}%`;
+const S=x=>x.avg==null?'—':`${x.avg>=0?'+':''}${x.avg}%（上がった ${x.up}%・${x.n}日）<br>ほかの日との差 ${x.ex&&x.ex.diff!=null?`<span class="${cls(x.ex.diff)}">${x.ex.diff>=0?'+':''}${x.ex.diff}%</span>（t ${x.ex.t}）`:'—'}`;
 const P=x=>`${x.total>=0?'+':''}${x.total}%（年 ${x.cagr??'—'}%・シャープ ${x.sharpe??'—'}・いちばん減った幅 ${x.dd}%）`;
-$('hmBody').innerHTML=r.results.map(x=>{const st=x.strat;return `<h3 style="margin:12px 0 4px">状態 ${x.k} 個 ${x.beat?'<b class="pos">前半も後半も持ち続けより良い</b>':'✕ 持ち続けに勝てない'}</h3>
+$('hmBody').innerHTML=r.results.map(x=>{const st=x.strat;return `<h3 style="margin:12px 0 4px">状態 ${x.k} 個（${x.mode==='yearly'?'毎年、前の約10年で当てはめ直す':'前半だけで1回当てはめる'}） ${x.beat?'<b class="pos">前半も後半も持ち続けより良い</b>':'✕ 持ち続けに勝てない'}</h3><div class="mut">前半 ${x.half[0]}〜${x.half[1]}の前の日　後半 ${x.half[1]}〜${x.half[2]}</div>
 <div class="scroll" style="max-height:none"><table><tr><th class="l">状態</th><th>ふだんの1日の動き</th><th>続きやすさ</th><th class="l">次の日 前半</th><th class="l">次の日 後半</th><th class="l">向き</th></tr>`+
 x.rows.map(s=>`<tr><td class="l">${esc(s.name)}</td><td>平均 ${s.daily_avg}%・ばらつき ${s.daily_sd}%</td><td>${Math.round(s.stay*100)}%</td><td class="l">${S(s.first)}</td><td class="l">${S(s.second)}</td><td class="l">${s.same?'前半と同じ':'✕ 逆'}</td></tr>`).join('')+
 `</table><table style="margin-top:6px"><tr><th class="l">やり方</th><th>持っていた日</th><th class="l">前半</th><th class="l">後半</th></tr>

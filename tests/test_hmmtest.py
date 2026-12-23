@@ -12,7 +12,7 @@ def _bars():
     for _ in range(4000):
         if random.random() < 0.02:
             st = 1 - st
-        p *= math.exp(random.gauss(0.001 if st == 0 else -0.001, 0.008 if st == 0 else 0.02))
+        p *= math.exp(random.gauss(0.002 if st == 0 else -0.004, 0.008 if st == 0 else 0.02))
         out.append((d.isoformat(), p))
         d += timedelta(days=1)
     return out
@@ -28,3 +28,11 @@ def test_study_finds_states_and_reports_both_halves():
     # 落ち着いた状態は上げ・荒れた状態は下げで作ったので、落ち着いた相場だけ持つはず
     assert r["hold_states"] == ["落ち着いた相場"]
     assert isinstance(candidates("hmmtest", dict(results=[r])), list)
+
+
+def test_yearly_refit_uses_only_past_years():
+    bars = _bars()
+    r = study(bars, 2, iters=10, mode="yearly")
+    assert r["mode"] == "yearly"
+    assert r["half"][0][:4] > bars[0][0][:4]          # 最初の約10年は当てはめに使うだけ
+    assert r["strat"]["hold"]["second"]["total"] is not None

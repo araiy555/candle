@@ -50,12 +50,13 @@ def candidates(kind: str, r: dict) -> list[str]:
     elif kind == "hmmtest":
         for x in r.get("results", []):
             h, b = x["strat"]["hold"], x["strat"]["bench"]
+            how = "毎年当てはめ直す" if x.get("mode") == "yearly" else "前半で1回"
             if x.get("beat"):
-                out.append(f"状態{x['k']}個・{'と'.join(x['hold_states'])}のときだけ持つ：シャープ 前半 {h['first']['sharpe']}（持ち続け {b['first']['sharpe']}）・後半 {h['second']['sharpe']}（持ち続け {b['second']['sharpe']}）")
+                out.append(f"状態{x['k']}個（{how}）・{'と'.join(x['hold_states'])}のときだけ持つ：シャープ 前半 {h['first']['sharpe']}（持ち続け {b['first']['sharpe']}）・後半 {h['second']['sharpe']}（持ち続け {b['second']['sharpe']}）")
             for s in x["rows"]:
-                f, g = s["first"], s["second"]
-                if s["same"] and abs(f["t"] or 0) >= 3 and abs(g["t"] or 0) >= 3:
-                    out.append(f"状態{x['k']}個・{s['name']}→次の日：前半 {f['avg']:+.3f}%（t {f['t']}）・後半 {g['avg']:+.3f}%（t {g['t']}）")
+                f, g = s["first"].get("ex") or {}, s["second"].get("ex") or {}
+                if s["same"] and abs(f.get("t") or 0) >= 3 and abs(g.get("t") or 0) >= 3:
+                    out.append(f"状態{x['k']}個（{how}）・{s['name']}→次の日、ほかの日との差：前半 {f['diff']:+.3f}%（t {f['t']}）・後半 {g['diff']:+.3f}%（t {g['t']}）")
     elif kind == "blend":
         for x in r.get("rows", []):
             h = x.get("hedged") or {}
