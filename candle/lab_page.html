@@ -310,7 +310,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <p class="mut" style="margin:0 0 8px">S3の分足で、1321（日経225）の<b>5分ごとの値動き・出来高（前の20日の同じ時間とくらべて）・日経とTOPIXの差</b>を同時に見て、相場の状態を推定します。状態の数は2・3・4個。モデルは<b>前半の日だけで決めて</b>、状態はその5分足が終わった時点までのデータだけで推定します。状態ごとに5分後・30分後・引けまでの値動きが、ほかの時間とくらべて偏るかを調べ、前半ではっきり偏った状態（差の t が2以上）で売買したらどうなるかを後半で試します。t は日ごとにまとめて計算します（同じ日の5分足は似ているので）。売買はしません。</p>
 <div class="form"><label>1回の売買の費用（%） <input id="hnCost" type="number" value="0.1" step="0.05" style="width:60px"></label><button class="main" id="runHn">分析する</button><span id="hnStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="hnPast"></select></label></div></section>
 <div id="hnResult" hidden><section><h2 id="hnTitle"></h2><div id="hnNote" class="mut" style="margin-bottom:6px"></div><div id="hnBody"></div>
-<div class="mut" style="margin-top:6px">「ほかの時間との差」＝その状態の5分足のあとの値動きが、同じ日のほかの5分足のあとより、どれだけ上がったか（日ごとの差の平均）。t が3以上（-3以下）で前半と後半が同じ向きなら、偶然ではなさそう。「1回」は費用を引く前、「費用を引いて」は1回の売買の費用を引いたもの。</div></section></div></div>
+<div class="mut" style="margin-top:6px">「ほかの時間との差」＝その状態の5分足のあとの値動きが、同じ日のほかの5分足のあとより、どれだけ上がったか（日ごとの差の平均）。t が3以上（-3以下）で前半と後半が同じ向きなら、偶然ではなさそう。「時間帯をそろえて」＝ほかの日も含めた同じ時刻の5分足のあとと比べた差（その状態が朝に多いだけ、などを消したもの）。「そのあとの平均」＝その状態のあと実際に動いた平均。「1回」は費用を引く前、「費用を引いて」は1回の売買の費用を引いたもの。</div></section></div></div>
 <div id="tab-pred" hidden>
 <section><h2>配信で予測して、照合して、改善する</h2>
 <p class="mut" style="margin:0 0 8px">candle を動かしている間、<b>① 配信</b>（板・歩み値・値段・先物・監視銘柄）から、30秒おきに各銘柄の<b>② 10秒後・1分後・5分後の値動きを予測</b>し、<b>③ 保存</b>して、時間がたったら<b>④ 実際の値動きと照合</b>します。<b>⑤</b> たまったデータで学習し直したモデルを、学習に使っていない直近の日で今のモデルと比べ、良ければ切り替えます（切り替えはボタンで）。<br>
@@ -668,7 +668,7 @@ $('runHn').onclick=()=>run('hmmmin',{cost:+$('hnCost').value},$('hnStatus'));
 function showHn(r){if(r.error){$('hnStatus').textContent=r.error;return}$('hnResult').hidden=false;
 $('hnTitle').textContent=`${r.title}（${r.finished} 計算）`;
 const x0=r.results[0];$('hnNote').textContent=`前半 ${x0.half[0]}〜${x0.half[1]}の前の日　後半 ${x0.half[1]}〜${x0.half[2]}（本当の試し）　${r.days}日・5分足 ${x0.bars}本　費用 ${r.cost}%`;
-const D=x=>x.diff==null?'—':`<span class="${cls(x.diff)}">${x.diff>=0?'+':''}${x.diff}%</span>（t ${x.t}）`;
+const D=x=>x.diff==null?'—':`<span class="${cls(x.diff)}">${x.diff>=0?'+':''}${x.diff}%</span>（t ${x.t}）`+(x.slot&&x.slot.diff!=null?`<br><span class="mut">時間帯をそろえて ${x.slot.diff>=0?'+':''}${x.slot.diff}%（t ${x.slot.t}）・そのあとの平均 ${x.avg>=0?'+':''}${x.avg}%</span>`:'');
 const T=x=>!x?'—':x.n?`${x.n}回・勝率 ${x.win}%・1回 ${x.avg>=0?'+':''}${x.avg}%・費用を引いて <span class="${cls(x.net)}">${x.net>=0?'+':''}${x.net}%</span>`:'0回';
 $('hnBody').innerHTML=r.results.map(x=>`<h3 style="margin:12px 0 4px">状態 ${x.k} 個</h3><div class="scroll" style="max-height:none"><table>
 <tr><th class="l">状態</th><th>時間の割合</th><th>続きやすさ</th><th>ふだんの5分の値動き・出来高・日経−TOPIX</th><th class="l">5分後 前半／後半</th><th class="l">30分後 前半／後半</th><th class="l">引け 前半／後半</th></tr>`+

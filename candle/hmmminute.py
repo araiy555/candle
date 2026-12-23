@@ -113,6 +113,28 @@ def _day_diff(info, state, j, key, days: set):
                 avg=round(sum(ins) / len(ins) * 100, 4) if ins else None)
 
 
+def _slot_diff(info, state, j, key, days: set):
+    """時間帯をそろえた差：その状態の5分足のあとの値動き − ほかの日も含めた同じ時間帯の平均。日ごとにまとめた平均と t。
+    （朝と午後では引けまでの長さが違うので、状態が朝に多いだけで差が出ることがある。それを消す）"""
+    ki = ("f5", "f30", "fc").index(key)
+    base: dict = {}
+    for d, n, *f in info:
+        if d in days and f[ki] is not None:
+            b = base.setdefault(n, [0.0, 0])
+            b[0] += f[ki]
+            b[1] += 1
+    per: dict = {}
+    for (d, n, *f), s in zip(info, state):
+        if d in days and s == j and f[ki] is not None:
+            per.setdefault(d, []).append(f[ki] - base[n][0] / base[n][1])
+    xs = [sum(v) / len(v) for v in per.values()]
+    if len(xs) < 5:
+        return dict(diff=None, t=None)
+    m = sum(xs) / len(xs)
+    sd = math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) or 1e-12
+    return dict(diff=round(m * 100, 4), t=round(m / (sd / math.sqrt(len(xs))), 2))
+
+
 def _trades(info, state, side: dict, key, days: set, cost: float) -> dict:
     """その状態になった5分足の終わりに、side の向きで入り、key の時間だけ持つ。重ならないように、持っている間は入らない。"""
     hold = dict(f5=1, f30=6, fc=10 ** 6)[key]
@@ -153,6 +175,8 @@ def study(obs, info, k: int, cost: float, iters: int = 30) -> dict:
         r["look"][2] = round(r["look"][2] * 100, 4)
         for key, _hn, _h in HORIZONS:
             r[key] = dict(first=_day_diff(info, state, j, key, first), second=_day_diff(info, state, j, key, second))
+            r[key]["first"]["slot"] = _slot_diff(info, state, j, key, first)
+            r[key]["second"]["slot"] = _slot_diff(info, state, j, key, second)
         rows.append(r)
     strat = []
     for key, hname, _h in HORIZONS:

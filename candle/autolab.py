@@ -67,7 +67,10 @@ def candidates(kind: str, r: dict) -> list[str]:
                 for key, hn in (("f5", "5分後"), ("f30", "30分後"), ("fc", "引け")):
                     f, g = s[key]["first"], s[key]["second"]
                     if f["t"] is not None and g["t"] is not None and abs(f["t"]) >= 3 and abs(g["t"]) >= 3 and (f["t"] > 0) == (g["t"] > 0):
-                        out.append(f"分足・状態{x['k']}個・{s['name']}→{hn}、ほかの時間との差：前半 {f['diff']:+.4f}%（t {f['t']}）・後半 {g['diff']:+.4f}%（t {g['t']}）")
+                        fs, gs = f.get("slot") or {}, g.get("slot") or {}
+                        tail = (f"・時間帯をそろえて 前半 {fs['diff']:+.4f}%（t {fs['t']}）・後半 {gs['diff']:+.4f}%（t {gs['t']}）"
+                                if fs.get("t") is not None and gs.get("t") is not None else "")
+                        out.append(f"分足・状態{x['k']}個・{s['name']}→{hn}、ほかの時間との差：前半 {f['diff']:+.4f}%（t {f['t']}）・後半 {g['diff']:+.4f}%（t {g['t']}）{tail}")
     elif kind == "blend":
         for x in r.get("rows", []):
             h = x.get("hedged") or {}
