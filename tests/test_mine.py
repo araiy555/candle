@@ -1,4 +1,4 @@
-from candle.mine import day_patterns, name_of, _stat
+from candle.mine import _add, _stat, day_patterns, daily_features, name_of
 
 
 def _bars(drop: bool):
@@ -14,11 +14,14 @@ def test_day_patterns_finds_rebound_and_names():
     data = {str(7000 + i): _bars(i % 2 == 0) for i in range(30)}
     data["1321"] = _bars(False)
     pats = day_patterns(data, {}, list(data)[:30])
-    k = "ropen|lo|600|fc|all|1|r"                       # 10:00 に寄りから下げている株を買って引けまで
+    k = "ropen|lo|600|fc|all|r"                         # 10:00 に寄りから下げている株を買って引けまで
     assert k in pats and pats[k][1] > 0 and pats[k][2] == pats[k][0]
-    assert "10:00" in name_of(k) and "買い" in name_of(k)
-    s = _stat([pats[k]], 0.1)
-    assert s["n"] == pats[k][0] and s["win"] == 100.0
+    full = "ropen|lo|600|fc|all|1|r"
+    assert "10:00" in name_of(full) and "買い" in name_of(full)
+    buy, sell = [0, 0.0, 0, 0, 0.0, 0.0], [0, 0.0, 0, 0, 0.0, 0.0]
+    _add(buy, pats[k], 1, 0.1)
+    _add(sell, pats[k], -1, 0.1)
+    assert _stat(buy, 0.1)["win"] == 100.0 and _stat(sell, 0.1)["win"] == 0.0 and _stat(sell, 0.1)["avg"] < 0
 
 
 def test_hedged_patterns_remove_the_market():
@@ -32,6 +35,21 @@ def test_hedged_patterns_remove_the_market():
 def test_hmm_state_is_a_condition():
     data = {str(7000 + i): _bars(i % 2 == 0) for i in range(30)}
     data["1321"] = _bars(False)
-    pats = day_patterns(data, {}, list(data)[:30], {600: "rough"})
-    assert "ropen|lo|600|fc|rough|1|r" in pats and "ropen|lo|630|fc|rough|1|r" not in pats
+    pats = day_patterns(data, {}, list(data)[:30], {600: "rough"}, None, "ndn")
+    assert "ropen|lo|600|fc|rough|r" in pats and "ropen|lo|630|fc|rough|r" not in pats
+    assert "ropen|lo|600|fc|ndn|r" in pats
     assert "荒れた相場" in name_of("ropen|lo|600|fc|rough|1|r")
+
+
+def test_daily_features_use_only_the_days_before():
+    from array import array
+    n = 300
+    c = array("d", [100.0 + k for k in range(n)])
+    data = {"7203": (c, c, array("d", [1e9] * n))}
+    cal_idx = {f"d{k:03d}": k for k in range(n)}
+    earn = {"7203": [(250, 0.3)]}
+    marg = {"7203": [(200, 2.5, 4.0), (260, 3.0, 5.0)]}
+    f = daily_features(cal_idx, data, earn, marg, "d252", ["7203"])["7203"]
+    assert abs(f["d5"] - (351 / 346 - 1)) < 1e-12          # 前の日（251）までだけ
+    assert f["esurp"] == 0.3 and f["mlong"] == 2.5          # 260 の信用残はまだ使えない
+    assert daily_features(cal_idx, data, earn, marg, "d260", ["7203"])["7203"]["esurp"] is None
