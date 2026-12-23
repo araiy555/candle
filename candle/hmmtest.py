@@ -90,12 +90,14 @@ def _states_yearly(rets, k, iters, window=WINDOW):
 
 
 MULTI = (("^GSPC", "アメリカの株（S&P500）"), ("JPY=X", "ドル円"), ("^VIX", "VIX（恐怖指数）"))
+MULTI_ALL = MULTI + (("CL=F", "原油"), ("GC=F", "金"), ("HG=F", "銅"), ("^TNX", "米10年金利"))
+DIFF = ("^VIX", "^TNX")                  # 差で見るもの（それ以外は変化率）
 
 
-def _macro_obs(rets, macro: dict) -> list:
+def _macro_obs(rets, macro: dict, series=MULTI) -> list:
     """日 D の引けで分かっている、株以外のデータ（D より前の日付の日足の変化）。足りない日は None。"""
     cols = []
-    for code, _n in MULTI:
+    for code, _n in series:
         bars = macro.get(code) or []
         ds = [b[0] for b in bars]
         col, j = [], 0
@@ -107,15 +109,15 @@ def _macro_obs(rets, macro: dict) -> list:
                 col.append(None)
                 continue
             c0, c1 = bars[k - 1][1], bars[k][1]
-            col.append(c1 - c0 if code == "^VIX" else (math.log(c1 / c0) if c0 > 0 and c1 > 0 else None))
+            col.append(c1 - c0 if code in DIFF else (math.log(c1 / c0) if c0 > 0 and c1 > 0 else None))
         cols.append(col)
     return [None if any(c[t] is None for c in cols) else [c[t] for c in cols] for t in range(len(rets))]
 
 
-def _states_multi(rets, k, iters, macro):
+def _states_multi(rets, k, iters, macro, series=MULTI):
     """日経平均の値動き＋株以外のデータを同時に見る。前半だけで当てはめる。"""
     from .hmm import filteredv, fitv, scale, scaler
-    mo = _macro_obs(rets, macro)
+    mo = _macro_obs(rets, macro, series)
     idx = [t for t in range(len(rets)) if mo[t] is not None]
     if len(idx) < 500:
         raise RuntimeError("株以外のデータが足りません（Yahooから取れなかった）")
@@ -137,8 +139,8 @@ def study(bars: list[tuple], k: int, cost: float = COST, iters: int = 60, mode: 
     mode="once"：前半だけで1回当てはめる。mode="yearly"：毎年、前の約10年で当てはめ直す。"""
     rets = [(bars[i][0], math.log(bars[i][1] / bars[i - 1][1])) for i in range(1, len(bars)) if bars[i - 1][1] > 0]
     n = len(rets)
-    if mode == "multi":
-        state, p = _states_multi(rets, k, iters, macro or {})
+    if mode in ("multi", "multi_all"):
+        state, p = _states_multi(rets, k, iters, macro or {}, MULTI if mode == "multi" else MULTI_ALL)
         start = next(i for i in range(n) if state[i] is not None)
     elif mode == "yearly":
         state, p = _states_yearly(rets, k, iters)
@@ -183,7 +185,7 @@ def study(bars: list[tuple], k: int, cost: float = COST, iters: int = 60, mode: 
                         days=round(sum(1 for t in range(start, n - 1) if pos_of.get(state[t], 0) != 0) / (n - 1 - start) * 100, 1))
     sw = sum(1 for t in range(start + 1, n - 1) if hold.get(state[t], 0) != hold.get(state[t - 1], 0))
     beat = all((res["hold"][h]["sharpe"] or -9) > (res["bench"][h]["sharpe"] or -9) for h in ("first", "second"))
-    return dict(k=k, mode=mode, rows=rows, hold_states=[_name(j, k) for j in sorted(hold)], strat=res, switches=sw,
+    return dict(k=k, mode=mode, trans=[[round(v * 100, 1) for v in row] for row in p["a"]], rows=rows, hold_states=[_name(j, k) for j in sorted(hold)], strat=res, switches=sw,
                 beat=beat, half=[rets[start][0], rets[mid][0], rets[-1][0]])
 
 
@@ -203,9 +205,9 @@ def run(cfg, params: dict, progress=lambda m: None) -> dict:
     except Exception as e:
         mfail = [str(e)]
     errors = []
-    for mode in ("once", "yearly", "multi"):
+    for mode in ("once", "yearly", "multi", "multi_all"):
         for k in KS:
-            progress(f"隠れマルコフ：状態 {k} 個で当てはめています（{dict(once='前半で1回', yearly='毎年当てはめ直す', multi='株以外のデータも見る')[mode]}）")
+            progress(f"隠れマルコフ：状態 {k} 個で当てはめています（{dict(once='前半で1回', yearly='毎年当てはめ直す', multi='株以外のデータも見る', multi_all='商品・金利も見る')[mode]}）")
             try:
                 out.append(study(bars, k, cost, iters=60 if mode == "once" else 40, mode=mode, macro=macro))
             except Exception as e:

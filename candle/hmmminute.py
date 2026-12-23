@@ -193,7 +193,7 @@ def study(obs, info, k: int, cost: float, iters: int = 30) -> dict:
         rule = "・".join(f"{names[s]}で{'買い' if v > 0 else '売り'}" for s, v in sorted(side.items()))
         strat.append(dict(key=key, hname=hname, rule=rule, first=_trades(info, state, side, key, first, cost),
                           second=_trades(info, state, side, key, second, cost)))
-    return dict(k=k, rows=rows, strat=strat, half=[days[0], mid, days[-1]], days=len(days), bars=len(obs))
+    return dict(k=k, trans=[[round(v * 100, 1) for v in row] for row in p["a"]], rows=rows, strat=strat, half=[days[0], mid, days[-1]], days=len(days), bars=len(obs))
 
 
 def _names(k: int) -> list[str]:

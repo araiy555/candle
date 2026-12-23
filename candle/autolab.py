@@ -50,7 +50,7 @@ def candidates(kind: str, r: dict) -> list[str]:
     elif kind == "hmmtest":
         for x in r.get("results", []):
             h, b = x["strat"]["hold"], x["strat"]["bench"]
-            how = dict(yearly="毎年当てはめ直す", multi="株以外のデータも見る").get(x.get("mode"), "前半で1回")
+            how = dict(yearly="毎年当てはめ直す", multi="株以外のデータも見る", multi_all="商品・金利も見る").get(x.get("mode"), "前半で1回")
             if x.get("beat"):
                 out.append(f"状態{x['k']}個（{how}）・{'と'.join(x['hold_states'])}のときだけ持つ：シャープ 前半 {h['first']['sharpe']}（持ち続け {b['first']['sharpe']}）・後半 {h['second']['sharpe']}（持ち続け {b['second']['sharpe']}）")
             for s in x["rows"]:

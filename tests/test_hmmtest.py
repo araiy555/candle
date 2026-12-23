@@ -41,7 +41,9 @@ def test_yearly_refit_uses_only_past_years():
 def test_multi_uses_other_markets_known_before_the_day():
     bars = _bars()
     random.seed(9)
-    macro = {c: [(b[0], 100 + random.random()) for b in bars] for c in ("^GSPC", "JPY=X", "^VIX")}
+    macro = {c: [(b[0], 100 + random.random()) for b in bars] for c in ("^GSPC", "JPY=X", "^VIX", "CL=F", "GC=F", "HG=F", "^TNX")}
     r = study(bars, 2, iters=5, mode="multi", macro=macro)
     assert r["mode"] == "multi" and len(r["rows"]) == 2
     assert r["half"][0] > bars[0][0]                   # 最初の日は前の日の値が無いので使わない
+    r2 = study(bars, 2, iters=5, mode="multi_all", macro=macro)
+    assert r2["mode"] == "multi_all"

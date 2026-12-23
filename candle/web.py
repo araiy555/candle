@@ -380,7 +380,8 @@ async function hmmLive(){let h;try{h=await (await fetch('/api/hmm/live')).json()
     const nt=m.note&&m.note.fc;
     return `<div><span>状態 ${m.k} 個で見ると（${esc(m.since||'')}から）</span><b>${esc(m.state)} <span class="mut" style="font-size:13px">${m.prob}%</span></b><span>${nt?`調べた結果：このあと引けまで、ほかの時間より 前半 ${P(nt.first)}（t ${nt.first_t??'—'}）・後半 ${P(nt.second)}（t ${nt.second_t??'—'}）`:''}</span></div>`}).join('');
   box.innerHTML=`<h2>今の相場の状態（隠れマルコフ）　<span class="mut" style="font-weight:400;font-size:12px">${h.updated?esc(h.updated)+' の5分足まで':''}</span></h2><div class="kpis">${rows}</div>`+
-  `<div class="note" style="padding:8px 0 0">${h.note?esc(h.note)+'　':''}1321の5分ごとの値動き・出来高・日経とTOPIXの差から、今の相場の状態を確率で推定しています（モデルは ${h.trained?esc(h.trained[0])+'〜'+esc(h.trained[1]):''} のS3の分足で作成）。<b>表示と記録だけで、売買や地合いの判定には使っていません。</b>t が3以上で前半と後半が同じ向きなら、偶然ではなさそうな偏りです。</div>`}
+  `<div class="note" style="padding:8px 0 0">${h.note?esc(h.note)+'　':''}1321の5分ごとの値動き・出来高・日経とTOPIXの差から、今の相場の状態を確率で推定しています（モデルは ${h.trained?esc(h.trained[0])+'〜'+esc(h.trained[1]):''} のS3の分足で作成）。<b>表示と記録だけで、売買や地合いの判定には使っていません。</b>t が3以上で前半と後半が同じ向きなら、偶然ではなさそうな偏りです。</div>`+
+  (h.record&&h.record.days?`<details style="margin-top:6px"><summary class="mut">本番での記録（${h.record.days}日分）：その状態のあと引けまで実際にどう動いたか</summary>`+Object.entries(h.record.by_k).map(([k,rs])=>`<div class="note">状態 ${k} 個：`+rs.map(r=>`${esc(r.name)} ${r.n}回・平均 ${P(r.avg)}・上がった ${r.up}%`).join('　／　')+'</div>').join('')+'</details>':'')}
 load();setInterval(load,2000);setInterval(chart,5000);hmmLive();setInterval(hmmLive,20000);
 </script></body></html>"""
 

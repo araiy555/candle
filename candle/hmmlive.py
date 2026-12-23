@@ -135,6 +135,42 @@ class LiveHMM:
         except OSError:
             pass
 
+    def record(self) -> dict:
+        """これまでの本番の記録で、状態ごとに「そのあと引けまで」どれだけ動いたか（終わった日だけ）。
+        調べた結果（過去のS3の分足）が、本番でも同じように出ているかを確かめるため。"""
+        d = self.dir / "hmm_live"
+        out: dict = {}
+        days = 0
+        from datetime import datetime
+        from .bars import JST
+        today = datetime.now(JST).date().isoformat()          # 今日の分は、引けがまだなので数えない
+        for p in sorted(d.glob("*.jsonl")) if d.exists() else []:
+            if p.stem >= today:
+                continue
+            try:
+                recs = [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
+            except (OSError, ValueError):
+                continue
+            if not recs:
+                continue
+            days += 1
+            last = recs[-1]["price"]
+            for r in recs[:-1]:
+                fc = last / r["price"] - 1 if r.get("price") else None
+                if fc is None:
+                    continue
+                for k, v in r.get("states", {}).items():
+                    g = out.setdefault(k, {}).setdefault(v["state"], [0, 0.0, 0])
+                    g[0] += 1
+                    g[1] += fc
+                    g[2] += 1 if fc > 0 else 0
+        res = {}
+        for k, by in out.items():
+            names = (self.model or {}).get("models", {}).get(k, {}).get("names", [])
+            res[k] = [dict(name=names[j] if j < len(names) else str(j), n=g[0], avg=round(g[1] / g[0] * 100, 4),
+                           up=round(g[2] / g[0] * 100, 1)) for j, g in sorted(by.items(), key=lambda x: int(x[0]))]
+        return dict(days=days, by_k=res)
+
     # --- 画面へ ------------------------------------------------------------------------------
     def status(self) -> dict:
         self._load()
@@ -151,4 +187,4 @@ class LiveHMM:
                            since=(self.since.get(k) or (None, None))[1], note=note)
             out.append(row)
         return dict(ok=True, updated=self.updated, note=self.note, models=out, trained=self.model.get("days"),
-                    saved=self.model.get("saved"), recent=self.recent[-6:])
+                    saved=self.model.get("saved"), recent=self.recent[-6:], record=self.record())

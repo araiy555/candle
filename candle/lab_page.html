@@ -674,21 +674,22 @@ $('hnBody').innerHTML=r.results.map(x=>`<h3 style="margin:12px 0 4px">状態 ${x
 <tr><th class="l">状態</th><th>時間の割合</th><th>続きやすさ</th><th>ふだんの5分の値動き・出来高・日経−TOPIX</th><th class="l">5分後 前半／後半</th><th class="l">30分後 前半／後半</th><th class="l">引け 前半／後半</th></tr>`+
 x.rows.map(s=>`<tr><td class="l">${esc(s.name)}</td><td>${s.share}%</td><td>${Math.round(s.stay*100)}%</td><td>${s.look[0]}%・${s.look[1]}・${s.look[2]}%</td><td class="l">${D(s.f5.first)}<br>${D(s.f5.second)}</td><td class="l">${D(s.f30.first)}<br>${D(s.f30.second)}</td><td class="l">${D(s.fc.first)}<br>${D(s.fc.second)}</td></tr>`).join('')+
 `</table><table style="margin-top:6px"><tr><th class="l">持つ時間</th><th class="l">売買のルール（前半で決めた）</th><th class="l">前半</th><th class="l">後半</th><th class="l">判定</th></tr>`+
-x.strat.map(t=>`<tr><td class="l">${t.hname}</td><td class="l">${esc(t.rule)}</td><td class="l">${T(t.first)}</td><td class="l">${T(t.second)}</td><td class="l">${t.first&&t.second&&t.first.net>0&&t.second.net>0?'<b class="pos">費用を引いても前半も後半もプラス</b>':t.first&&t.second&&t.first.avg>0&&t.second.avg>0?'費用を引く前は前半も後半もプラス':'✕'}</td></tr>`).join('')+'</table></div>').join('')}
+x.strat.map(t=>`<tr><td class="l">${t.hname}</td><td class="l">${esc(t.rule)}</td><td class="l">${T(t.first)}</td><td class="l">${T(t.second)}</td><td class="l">${t.first&&t.second&&t.first.net>0&&t.second.net>0?'<b class="pos">費用を引いても前半も後半もプラス</b>':t.first&&t.second&&t.first.avg>0&&t.second.avg>0?'費用を引く前は前半も後半もプラス':'✕'}</td></tr>`).join('')+'</table>'+TR(x)+'</div>').join('')}
 $('hmPast').onchange=e=>show('hmmtest',e.target.value);
 $('runHm').onclick=()=>run('hmmtest',{cost:+$('hmCost').value},$('hmStatus'));
+const TR=x=>x.trans?`<details style="margin-top:6px"><summary class="mut">状態の移り変わりの確率（遷移確率）</summary><table><tr><th class="l">今の状態 ＼ 次の状態</th>${x.rows.map(s=>`<th>${esc(s.name)}</th>`).join('')}</tr>${x.trans.map((r,i)=>`<tr><td class="l">${esc(x.rows[i].name)}</td>${r.map(v=>`<td>${v}%</td>`).join('')}</tr>`).join('')}</table></details>`:'';
 function showHm(r){if(r.error){$('hmStatus').textContent=r.error;return}$('hmResult').hidden=false;
 $('hmTitle').textContent=`${r.title}（${r.finished} 計算）`;
 $('hmNote').textContent=`後半が本当の試し　費用 ${r.cost}%`+((r.errors||[]).length?`　うまくいかなかったもの：${r.errors.join('／')}`:'');
 const S=x=>x.avg==null?'—':`${x.avg>=0?'+':''}${x.avg}%（上がった ${x.up}%・${x.n}日）<br>ほかの日との差 ${x.ex&&x.ex.diff!=null?`<span class="${cls(x.ex.diff)}">${x.ex.diff>=0?'+':''}${x.ex.diff}%</span>（t ${x.ex.t}）`:'—'}`;
 const P=x=>`${x.total>=0?'+':''}${x.total}%（年 ${x.cagr??'—'}%・シャープ ${x.sharpe??'—'}・いちばん減った幅 ${x.dd}%）`;
-$('hmBody').innerHTML=r.results.map(x=>{const st=x.strat;return `<h3 style="margin:12px 0 4px">状態 ${x.k} 個（${x.mode==='yearly'?'毎年、前の約10年で当てはめ直す':x.mode==='multi'?'日経平均＋アメリカの株・ドル円・VIX を同時に見る（約10年）':'前半だけで1回当てはめる'}） ${x.beat?'<b class="pos">前半も後半も持ち続けより良い</b>':'✕ 持ち続けに勝てない'}</h3><div class="mut">前半 ${x.half[0]}〜${x.half[1]}の前の日　後半 ${x.half[1]}〜${x.half[2]}</div>
+$('hmBody').innerHTML=r.results.map(x=>{const st=x.strat;return `<h3 style="margin:12px 0 4px">状態 ${x.k} 個（${x.mode==='yearly'?'毎年、前の約10年で当てはめ直す':x.mode==='multi'?'日経平均＋アメリカの株・ドル円・VIX を同時に見る（約10年）':x.mode==='multi_all'?'日経平均＋アメリカの株・ドル円・VIX・原油・金・銅・米10年金利 を同時に見る（約10年）':'前半だけで1回当てはめる'}） ${x.beat?'<b class="pos">前半も後半も持ち続けより良い</b>':'✕ 持ち続けに勝てない'}</h3><div class="mut">前半 ${x.half[0]}〜${x.half[1]}の前の日　後半 ${x.half[1]}〜${x.half[2]}</div>
 <div class="scroll" style="max-height:none"><table><tr><th class="l">状態</th><th>ふだんの1日の動き</th><th>続きやすさ</th><th class="l">次の日 前半</th><th class="l">次の日 後半</th><th class="l">向き</th></tr>`+
 x.rows.map(s=>`<tr><td class="l">${esc(s.name)}</td><td>平均 ${s.daily_avg}%・ばらつき ${s.daily_sd}%</td><td>${Math.round(s.stay*100)}%</td><td class="l">${S(s.first)}</td><td class="l">${S(s.second)}</td><td class="l">${s.same?'前半と同じ':'✕ 逆'}</td></tr>`).join('')+
 `</table><table style="margin-top:6px"><tr><th class="l">やり方</th><th>持っていた日</th><th class="l">前半</th><th class="l">後半</th></tr>
 <tr><td class="l">${esc(x.hold_states.join('・')||'なし')}のときだけ持つ（売買 ${x.switches}回）</td><td>${st.hold.days}%</td><td class="l">${P(st.hold.first)}</td><td class="l">${P(st.hold.second)}</td></tr>
 <tr><td class="l">上がりやすい状態は買い・下がりやすい状態は売り</td><td>${st.ls.days}%</td><td class="l">${P(st.ls.first)}</td><td class="l">${P(st.ls.second)}</td></tr>
-<tr><td class="l">ずっと持ち続ける（比べる相手）</td><td>100%</td><td class="l">${P(st.bench.first)}</td><td class="l">${P(st.bench.second)}</td></tr></table></div>`}).join('')}
+<tr><td class="l">ずっと持ち続ける（比べる相手）</td><td>100%</td><td class="l">${P(st.bench.first)}</td><td class="l">${P(st.bench.second)}</td></tr></table>${TR(x)}</div>`}).join('')}
 $('blPast').onchange=e=>show('blend',e.target.value);
 $('runBl').onclick=()=>run('blend',{cost:+$('blCost').value},$('blStatus'));
 function showBl(r){if(r.error){$('blStatus').textContent=r.error;return}$('blResult').hidden=false;

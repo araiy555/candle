@@ -36,3 +36,16 @@ def test_live_state_from_5min_bars(tmp_path):
 
 def test_no_model_says_how_to_make_it(tmp_path):
     assert "隠れマルコフ（分足）" in LiveHMM(tmp_path).status()["note"]
+
+
+def test_record_counts_finished_days(tmp_path):
+    d = tmp_path / "lab" / "hmm_live"
+    d.mkdir(parents=True)
+    rows = [dict(time="09:10", price=100.0, states={"2": dict(state=1, prob=0.9)}),
+            dict(time="09:15", price=101.0, states={"2": dict(state=0, prob=0.8)}),
+            dict(time="15:25", price=102.0, states={"2": dict(state=0, prob=0.8)})]
+    (d / "2026-12-22.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    rec = LiveHMM(tmp_path).record()
+    assert rec["days"] == 1
+    by = {r["name"]: r for r in rec["by_k"]["2"]}
+    assert by["1"]["n"] == 1 and by["1"]["avg"] == 2.0 and by["1"]["up"] == 100.0
