@@ -106,8 +106,8 @@ def test_market_sources_resolves_future_and_handles_failure():
             return {"Symbol": "166120018", "SymbolName": "日経平均先物 26/12"}
 
     items, symbols, labels, problems = market_sources(Config(), Client())
-    assert items == [{"Symbol": "166120018", "Exchange": 2}, {"Symbol": "151", "Exchange": 1}]
-    assert symbols == {"166120018": "fut", "151": "topix"} and labels["fut"] == "日経平均先物 26/12"
+    assert items == [{"Symbol": "166120018", "Exchange": 2}, {"Symbol": "151", "Exchange": 1}, {"Symbol": "1321", "Exchange": 1}, {"Symbol": "1306", "Exchange": 1}]
+    assert symbols == {"166120018": "fut", "151": "topix", "1321": "hmm_nk", "1306": "hmm_tp"} and labels["fut"] == "日経平均先物 26/12"
     assert problems == {}
 
     class Broken:
@@ -115,9 +115,9 @@ def test_market_sources_resolves_future_and_handles_failure():
             raise RuntimeError("HTTP 400")
 
     items, symbols, _, problems = market_sources(Config(), Broken())
-    assert items == [{"Symbol": "151", "Exchange": 1}] and "fut" in problems
+    assert items == [{"Symbol": "151", "Exchange": 1}, {"Symbol": "1321", "Exchange": 1}, {"Symbol": "1306", "Exchange": 1}] and "fut" in problems
     items, _, _, problems = market_sources(Config(market_future="", market_topix=""), Broken())
-    assert items == [] and set(problems) == {"fut", "topix"}
+    assert items == [{"Symbol": "1321", "Exchange": 1}, {"Symbol": "1306", "Exchange": 1}] and set(problems) == {"fut", "topix"}
 
 
 def engine():

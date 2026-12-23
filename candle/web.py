@@ -64,6 +64,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 <main>
 <section id="health" style="padding:8px 12px;font-size:13px"></section>
 <section id="market"></section>
+<section id="hmmlive"></section>
 <section id="warn" hidden><h2>確認が必要です</h2><ul id="warnlist" style="margin:0;padding-left:20px"></ul></section>
 <section data-trade><div class="kpis" id="kpis"></div></section>
 <section><h2>設定</h2><div class="form">
@@ -372,7 +373,15 @@ function zoom(factor,px){if(!lastData||!geom)return;const all=lastData.bars.leng
     if(v!==zEnd){zEnd=v;draw(lastData)}});
   window.addEventListener('mouseup',()=>{drag=null;svg.style.cursor=''});
   $('zin').onclick=()=>zoom(0.6);$('zout').onclick=()=>zoom(1.6);$('zall').onclick=()=>{zN=null;zEnd=0;if(lastData)draw(lastData)}})();
-load();setInterval(load,2000);setInterval(chart,5000);
+async function hmmLive(){let h;try{h=await (await fetch('/api/hmm/live')).json()}catch(e){return}
+  const box=$('hmmlive');if(!h.ok){box.innerHTML=`<h2>今の相場の状態（隠れマルコフ）</h2><div class="note">${esc(h.note||'')}</div>`;return}
+  const P=v=>v==null?'—':`${v>=0?'+':''}${v}%`;
+  const rows=h.models.map(m=>{if(!m.state)return `<div><span>状態 ${m.k} 個で見ると</span><b class="mut" style="font-size:13px">まだ推定していません</b><span></span></div>`;
+    const nt=m.note&&m.note.fc;
+    return `<div><span>状態 ${m.k} 個で見ると（${esc(m.since||'')}から）</span><b>${esc(m.state)} <span class="mut" style="font-size:13px">${m.prob}%</span></b><span>${nt?`調べた結果：このあと引けまで、ほかの時間より 前半 ${P(nt.first)}（t ${nt.first_t??'—'}）・後半 ${P(nt.second)}（t ${nt.second_t??'—'}）`:''}</span></div>`}).join('');
+  box.innerHTML=`<h2>今の相場の状態（隠れマルコフ）　<span class="mut" style="font-weight:400;font-size:12px">${h.updated?esc(h.updated)+' の5分足まで':''}</span></h2><div class="kpis">${rows}</div>`+
+  `<div class="note" style="padding:8px 0 0">${h.note?esc(h.note)+'　':''}1321の5分ごとの値動き・出来高・日経とTOPIXの差から、今の相場の状態を確率で推定しています（モデルは ${h.trained?esc(h.trained[0])+'〜'+esc(h.trained[1]):''} のS3の分足で作成）。<b>表示と記録だけで、売買や地合いの判定には使っていません。</b>t が3以上で前半と後半が同じ向きなら、偶然ではなさそうな偏りです。</div>`}
+load();setInterval(load,2000);setInterval(chart,5000);hmmLive();setInterval(hmmLive,20000);
 </script></body></html>"""
 
 
@@ -665,6 +674,10 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                 from .kabuwin import show_chart
                 _, text = show_chart("0000", inspect=True)
                 self._send(text.encode("utf-8"), "text/plain; charset=utf-8")
+            elif self.path == "/api/hmm/live":
+                hl = getattr(app, "hmmlive", None) if app else None
+                res = hl.status() if hl else dict(ok=False, note="この起動のしかたでは使えません")
+                self._send(json.dumps(res, ensure_ascii=False).encode("utf-8"), "application/json")
             elif self.path == "/api/state":
                 eng = cur()
                 state = dict(eng.snapshot) if eng else {}

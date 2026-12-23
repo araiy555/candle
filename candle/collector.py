@@ -151,6 +151,12 @@ def market_sources(cfg: Config, client) -> tuple[list[dict], dict, dict, dict]:
         symbols[cfg.market_topix] = "topix"
     else:
         problems["topix"] = "設定で使わないことになっています"
+    # 今の相場の状態（隠れマルコフ・分足）を出すための 1321・1306。表示だけで、売買や地合いの判定には使わない
+    for sym, key, name in (("1321", "hmm_nk", "1321 日経225連動型"), ("1306", "hmm_tp", "1306 TOPIX連動型")):
+        if sym not in symbols:
+            items.append({"Symbol": sym, "Exchange": 1})
+            symbols[sym] = key
+            labels[key] = name
     return items, symbols, labels, problems
 
 

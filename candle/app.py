@@ -48,6 +48,8 @@ class App:
         self.companies = None           # 会社のデータ（PER・開示など。1日1回）
         from .autolab import AutoLab
         self.autolab = AutoLab(cfg.data_dir, notify)   # 引けのあとに検証を自動で回す（研究専用）
+        from .hmmlive import LiveHMM
+        self.hmmlive = LiveHMM(cfg.data_dir)           # 今の相場の状態（隠れマルコフ）を出す。表示だけ
 
     # --- 受信側（collector）から呼ばれる ---------------------------------------
     def setup(self, store) -> None:
@@ -55,6 +57,10 @@ class App:
         self.engine = self._build("watch", None)
 
     def on_bar(self, bar) -> None:
+        try:
+            self.hmmlive.on_bar(bar)
+        except Exception:
+            log.exception("隠れマルコフの状態の推定でエラーが発生しました")
         self.engine.on_bar(bar)
 
     def on_price(self, symbol, price, ts) -> None:

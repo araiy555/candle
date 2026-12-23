@@ -217,5 +217,45 @@ def run(cfg, params: dict, progress=lambda m: None) -> dict:
     for k in KS:
         progress(f"隠れマルコフ（分足）：状態 {k} 個で当てはめています（数分かかります）")
         out.append(study(obs, info, k, cost))
+    try:
+        save_live_model(cfg.data_dir, data, obs, out, progress)
+    except Exception as e:
+        out_err = f"画面に出すためのモデルを保存できませんでした：{e}"
+    else:
+        out_err = None
     return dict(title=f"隠れマルコフ（分足） {out[0]['half'][0]}〜{out[0]['half'][2]}", results=out, cost=cost,
-                obs=list(OBS), days=len(data))
+                obs=list(OBS), days=len(data), live_error=out_err)
+
+
+LIVE_MODEL = "hmm_live_model.json"
+
+
+def save_live_model(data_dir, data: dict, obs: list, results: list, progress=lambda m: None) -> None:
+    """candle を動かしている間に今の状態を出すためのモデル。全部の日で当てはめ直す（研究の前半・後半の試しとは別）。
+    状態ごとの「調べた結果」（後半の本当の試しの数字）も一緒に保存する。"""
+    import json
+    from datetime import datetime
+    from .bars import JST
+    days = sorted(data)
+    hist: dict = {}
+    for d in days[-VOL_DAYS:]:                       # 出来高をくらべる相手：最後の20日の同じ時間帯
+        for k, (_c, v) in data[d][0].items():
+            hist.setdefault(str(k), []).append(math.log(v + 1))
+    models = {}
+    for r in results:
+        k = r["k"]
+        progress(f"画面に出すためのモデルを作っています（状態 {k} 個）")
+        sc = scaler(obs)
+        p = fitv(scale(obs, sc), k=k, iters=30)
+        notes = []
+        for row in r["rows"]:
+            n = {}
+            for key, hn in (("f30", "30分後"), ("fc", "引けまで")):
+                g = row[key]["second"]
+                f = row[key]["first"]
+                n[key] = dict(hname=hn, first=f.get("diff"), first_t=f.get("t"), second=g.get("diff"), second_t=g.get("t"))
+            notes.append(dict(name=row["name"], **n))
+        models[str(k)] = dict(p=p, sc=sc, names=_names(k), notes=notes)
+    out = dict(saved=datetime.now(JST).strftime("%Y-%m-%d %H:%M"), days=[days[0], days[-1]], vol=hist, models=models, obs=list(OBS))
+    from .lab import lab_dir
+    lab_dir(data_dir).joinpath(LIVE_MODEL).write_text(json.dumps(out), encoding="utf-8")
