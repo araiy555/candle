@@ -69,3 +69,12 @@ def test_sector_relative_and_size_short():
     dfeat = {k: {"_sec": "A" if int(k) < 7015 else "B"} for k in bars}
     pats = day_patterns(bars, {}, [k for k in bars if k != "1321"], None, dfeat)
     assert any(k.startswith("sropen|") for k in pats)
+
+
+def test_calendar_tags():
+    from candle.mine import calendar_tags
+    days = ["2025-03-07", "2025-03-10", "2025-03-14", "2025-03-19", "2025-03-21", "2025-03-31", "2025-04-01"]
+    t = calendar_tags(days)
+    assert "nfp" in t["2025-03-10"] and "mon" in t["2025-03-10"]        # 3/7（第1金曜）の次の取引日
+    assert "fomc" in t["2025-03-21"]                                    # 3/19 の FOMC の次の取引日（この一覧では3/21）
+    assert "sqweek" in t["2025-03-10"] and "mend" in t["2025-03-31"] and "mstart" in t["2025-04-01"]

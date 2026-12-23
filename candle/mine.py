@@ -1,8 +1,9 @@
 """小さな偏りさがし（研究専用）：ルネサンス式。勝率51〜55%くらいの小さな偏りを何百種類も見つけて、全部まとめて回したら期待値はどうか。
 
 パターン ＝ 特徴（21種類）× 上位2割／下位2割 × 時刻（30分ごと9つ）× 持つ時間（30分・引けまで）× 向き（買い・売り）
-  × 相場（全部・日経が寄りから上げ／下げ・隠れマルコフの落ち着いた／荒れた・前の夜の日経先物が上げ／下げ）
-  × 市場の上げ下げ（そのまま／引いて＝同じ金額で全銘柄の平均を売っておく）→ 約21,000 パターン
+  × 相場（全部・日経が寄りから上げ／下げ・隠れマルコフの落ち着いた／荒れた・前の夜の日経先物が上げ／下げ・
+    SQの週・月末・月初・ゴトー日・月曜・金曜・FOMCの次の日・雇用統計の次の日）
+  × 市場の上げ下げ（そのまま／引いて＝同じ金額で全銘柄の平均を売っておく）→ 約50,000 パターン
 - 特徴：分足から10種類（直前の値動き・出来高・VWAP など）＋ 日足（5日・20日の値動き・25日平均・1年の高値）
   ＋ 決算（3日以内に発表した株の営業利益の前年比）＋ 信用残（買い残の重さ・信用倍率）
   ＋ 時価総額・空売り比率（売買内訳）・同じ業種の平均とくらべた値動き。どれも、その時点で分かっている値だけ
@@ -27,7 +28,7 @@ import math
 
 from .s3lab import INDEX_PROXY, _is_etf, available_days, minute_day, s3_dir
 
-VERSION = 6
+VERSION = 7
 MIN_VALUE = 3e8          # 前の日の売買代金が3億円以上の全銘柄（ETF は除く）
 CAPITAL = 1_000_000
 TIMES = [9 * 60 + 30, 10 * 60, 10 * 60 + 30, 11 * 60, 12 * 60 + 30, 13 * 60, 13 * 60 + 30, 14 * 60, 14 * 60 + 30]
@@ -48,6 +49,34 @@ MKTS = (("all", ""), ("up", "日経が寄りから上げている日"), ("dn", "
         ("calm", "隠れマルコフで「落ち着いた相場」のとき"), ("rough", "隠れマルコフで「荒れた相場」のとき"),
         ("nup", "前の夜に日経先物（CME）が0.5%以上上げた日"), ("ndn", "前の夜に日経先物（CME）が0.5%以上下げた日"))
 NIGHT_LINE = 0.005
+MKTS += (("sqweek", "SQの週"), ("mend", "月末の最後の取引日"), ("mstart", "月初の最初の取引日"), ("gotobi", "5・10日（ゴトー日）"),
+         ("mon", "月曜日"), ("fri", "金曜日"), ("fomc", "アメリカの金利の発表（FOMC）の次の取引日"),
+         ("nfp", "アメリカの雇用統計（毎月だいたい第1金曜）の次の取引日"))
+# FOMC の結果の発表日（アメリカの日付。発表は日本の翌朝なので、次の取引日に効く）
+FOMC = ("2024-07-31", "2024-09-18", "2024-11-07", "2024-12-18", "2025-01-29", "2025-03-19", "2025-05-07", "2025-06-18",
+        "2025-07-30", "2025-09-17", "2025-10-29", "2025-12-10", "2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17",
+        "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-09")
+
+
+def calendar_tags(days: list[str]) -> dict:
+    """{日付: [カレンダーの条件]}。日付だけで決まる（先読みにならない）。"""
+    import bisect
+    from datetime import date
+    from .macro import calendar
+    out = {d: [] for d in days}
+    for d in days:
+        c = calendar(d, days)
+        x = date.fromisoformat(d)
+        for k, tag in (("cal_sqweek", "sqweek"), ("cal_monthend", "mend"), ("cal_monthstart", "mstart"), ("cal_gotobi", "gotobi"),
+                       ("cal_monday", "mon"), ("cal_friday", "fri")):
+            if c.get(k):
+                out[d].append(tag)
+    for ev, tag in ([(f, "fomc") for f in FOMC] +
+                    [(d, "nfp") for d in days if date.fromisoformat(d).weekday() == 4 and int(d[8:]) <= 7]):
+        i = bisect.bisect_right(days, ev)              # その日より後の最初の取引日
+        if i < len(days):
+            out[days[i]].append(tag)
+    return out
 SIDES = ((1, "買い"), (-1, "売り"))
 MIN_N = 50
 MKT_LINE = 0.003            # 日経（1321）が寄りから ±0.3% 以上で「上げ」「下げ」
@@ -127,7 +156,7 @@ def features(bars: dict, t: int, prev_close, mkt30) -> dict | None:
 
 
 def day_patterns(data: dict, prev_close: dict, universe: list, hstate: dict | None = None,
-                 dfeat: dict | None = None, night: str | None = None) -> dict:
+                 dfeat: dict | None = None, night: str | None = None, cals: list | None = None) -> dict:
     """1日分。{パターンの番号（向きなし）: [回数, 合計, 上がった回数, 動かなかった回数]}（買いの向き・費用を引く前）。
     売りは、合計の符号を逆にして、上がった回数のかわりに下がった回数を使う（保存を半分にするため）。"""
     out: dict = {}
@@ -193,7 +222,7 @@ def day_patterns(data: dict, prev_close: dict, universe: list, hstate: dict | No
                         tot = sum(xs)
                         up = sum(1 for x in xs if x > 0)
                         zero = sum(1 for x in xs if x == 0)
-                        for mk in ("all", mkt, (hstate or {}).get(t), night):
+                        for mk in ("all", mkt, (hstate or {}).get(t), night, *(cals or ())):
                             if mk is None:
                                 continue
                             g = out.setdefault(f"{fk}|{bk}|{t}|{hk}|{mk}|{hedge}", [0, 0.0, 0, 0])
@@ -463,6 +492,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             notes += n3
         except Exception as e:
             notes.append(f"日足・決算・信用残を使えませんでした（{e}）")
+    cal_tags = calendar_tags(days)
     prev_close: dict = {}
     prev_top: list = []
     used = wanted = 0
@@ -479,7 +509,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 value, lastc, raw = read_all(cfg.data_dir, d, set(uni))
                 data = {c: {m: (b[0], b[3], b[4]) for m, b in bm.items()} for c, bm in raw.items()}
                 dfeat = daily_features(*tables[:4], d, uni, tables[4], tables[5]) if tables else {}
-                pats = day_patterns(data, prev_close, uni, hmm_states.get(d), dfeat, nights.get(d)) if uni else {}
+                pats = day_patterns(data, prev_close, uni, hmm_states.get(d), dfeat, nights.get(d), cal_tags.get(d)) if uni else {}
                 top = sorted((c for c, v in value.items() if v >= MIN_VALUE and not _is_etf(c)), key=lambda c: -value[c])
                 got = dict(v=VERSION, pats={k: [g[0], round(g[1], 6), g[2], g[3]] for k, g in pats.items()}, top=top,
                            closes={c: lastc[c] for c in top if c in lastc},
@@ -547,7 +577,12 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         per = [x[1] / x[0] for x in book_days]
         m = sum(per) / len(per)
         sd = math.sqrt(sum((x - m) ** 2 for x in per) / (len(per) - 1)) if len(per) > 1 else 0
-        book.update(net=round(bs / bn * 100, 4), win=round(sum(x[2] for x in book_days) / bn * 100, 1),
+        eq = peak = dd = 0.0
+        for x in per:
+            eq += x
+            peak = max(peak, eq)
+            dd = max(dd, peak - eq)
+        book.update(max_dd=round(dd * CAPITAL), worst_day=round(min(per) * CAPITAL), net=round(bs / bn * 100, 4), win=round(sum(x[2] for x in book_days) / bn * 100, 1),
                     per_day=round(bn / len(second), 1), plus_days=sum(1 for x in book_days if x[1] > 0), days=len(book_days),
                     t=round(m / (sd / math.sqrt(len(per))), 2) if sd else None,
                     # 100万円を、その日の売買全部に同じ金額ずつ分けたとき（同時に持つ分も含めて、資金は100万円まで）

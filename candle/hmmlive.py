@@ -183,8 +183,13 @@ class LiveHMM:
             if pr:
                 top = max(range(len(pr)), key=lambda j: pr[j])
                 note = next((x for x in m.get("notes", []) if x["name"] == m["names"][top]), None)
+                a = m["p"]["a"]
+                nxt = [sum(pr[i] * a[i][j] for i in range(len(pr))) for j in range(len(pr))]   # 次の5分の状態の確率
+                mu0, sd0 = m["sc"][0][0], m["sc"][1][0]
+                exp5 = sum(nxt[j] * (m["p"]["mu"][j][0] * sd0 + mu0) for j in range(len(pr)))  # 次の5分の値動きの期待値
                 row.update(state=m["names"][top], prob=round(pr[top] * 100), probs=[round(v * 100) for v in pr],
-                           since=(self.since.get(k) or (None, None))[1], note=note)
+                           since=(self.since.get(k) or (None, None))[1], note=note,
+                           next=[round(v * 100) for v in nxt], exp5=round(exp5 * 100, 4))
             out.append(row)
         return dict(ok=True, updated=self.updated, note=self.note, models=out, trained=self.model.get("days"),
                     saved=self.model.get("saved"), recent=self.recent[-6:], record=self.record())
