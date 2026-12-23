@@ -16,7 +16,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 START = "15:45"
-JOBS = (("scan", "規則性さがし", {}), ("fundamental", "信用残と決算", {}), ("blend", "組み合わせ売買", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
+JOBS = (("hmmtest", "隠れマルコフ", {}), ("scan", "規則性さがし", {}), ("fundamental", "信用残と決算", {}), ("blend", "組み合わせ売買", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
 
 
 def candidates(kind: str, r: dict) -> list[str]:
@@ -47,6 +47,15 @@ def candidates(kind: str, r: dict) -> list[str]:
             if x.get("strong"):
                 s = x["spread"]
                 out.append(f"{x['name']}→{x['hname']}（条件つき：{x['regime']}のときだけ）：差 {s['avg']:+.3f}%（t {s['t']}）")
+    elif kind == "hmmtest":
+        for x in r.get("results", []):
+            h, b = x["strat"]["hold"], x["strat"]["bench"]
+            if x.get("beat"):
+                out.append(f"状態{x['k']}個・{'と'.join(x['hold_states'])}のときだけ持つ：シャープ 前半 {h['first']['sharpe']}（持ち続け {b['first']['sharpe']}）・後半 {h['second']['sharpe']}（持ち続け {b['second']['sharpe']}）")
+            for s in x["rows"]:
+                f, g = s["first"], s["second"]
+                if s["same"] and abs(f["t"] or 0) >= 3 and abs(g["t"] or 0) >= 3:
+                    out.append(f"状態{x['k']}個・{s['name']}→次の日：前半 {f['avg']:+.3f}%（t {f['t']}）・後半 {g['avg']:+.3f}%（t {g['t']}）")
     elif kind == "blend":
         for x in r.get("rows", []):
             h = x.get("hedged") or {}

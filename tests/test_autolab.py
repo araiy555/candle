@@ -15,7 +15,7 @@ def test_runs_all_jobs_once_a_day_after_close(tmp_path, monkeypatch):
         rows = {"scan": [dict(strong=True, name="直前5分の値動き", hname="引け", best=5, over_cost=False,
                               spread=dict(avg=0.05, t=4.1))],
                 "reversal": [dict(look_name="前の日", k=5, hold=1, avg_first=0.1, avg_second=0.2)],
-                "seasonal": [], "fundamental": [], "blend": []}[kind]
+                "seasonal": [], "fundamental": [], "blend": [], "hmmtest": []}[kind]
         lab.lab_dir(data_dir).joinpath(f"{jid}.result.json").write_text(json.dumps(dict(title=kind, rows=rows)), encoding="utf-8")
         return dict(ok=True, id=jid)
     monkeypatch.setattr(lab, "start", fake_start)
@@ -28,13 +28,13 @@ def test_runs_all_jobs_once_a_day_after_close(tmp_path, monkeypatch):
         a.on_clock(datetime(2026, 12, 22, h, m, s, tzinfo=JST))
     tick(15, 0)
     assert started == []                       # 15:45 より前はしない
-    for k in range(10):
+    for k in range(12):
         tick(15, 46, k)
-    assert started == ["scan", "fundamental", "blend", "reversal", "seasonal"]
+    assert started == ["hmmtest", "scan", "fundamental", "blend", "reversal", "seasonal"]
     assert sent and "規則性さがし：確かめる候補 1件" in sent[0][1] and "反転：確かめる候補 1件" in sent[0][1]
     assert a.state["last"] == "2026-12-22" and a.state["new"]
     tick(16, 0)
-    assert started == ["scan", "fundamental", "blend", "reversal", "seasonal"]   # 同じ日は1回だけ
+    assert started == ["hmmtest", "scan", "fundamental", "blend", "reversal", "seasonal"]   # 同じ日は1回だけ
     st = json.loads((tmp_path / "lab" / "auto.json").read_text(encoding="utf-8"))
     assert st["results"]["scan"]["candidates"]
 
@@ -56,5 +56,5 @@ def test_run_now_button_starts_all_jobs_any_time(tmp_path, monkeypatch):
     now = datetime(2026, 12, 22, 10, 0, tzinfo=JST)
     assert a.run_now(now)["ok"]
     a.on_clock(now)
-    assert started == ["scan"]
+    assert started == ["hmmtest"]
     assert not a.run_now(now)["ok"]                 # 回っている間は二重に始めない
