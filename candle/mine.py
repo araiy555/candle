@@ -1,10 +1,11 @@
 """小さな偏りさがし（研究専用）：ルネサンス式。勝率51〜55%くらいの小さな偏りを何百種類も見つけて、全部まとめて回したら期待値はどうか。
 
-パターン ＝ 特徴（17種類）× 上位2割／下位2割 × 時刻（30分ごと9つ）× 持つ時間（30分・引けまで）× 向き（買い・売り）
+パターン ＝ 特徴（21種類）× 上位2割／下位2割 × 時刻（30分ごと9つ）× 持つ時間（30分・引けまで）× 向き（買い・売り）
   × 相場（全部・日経が寄りから上げ／下げ・隠れマルコフの落ち着いた／荒れた・前の夜の日経先物が上げ／下げ）
-  × 市場の上げ下げ（そのまま／引いて＝同じ金額で全銘柄の平均を売っておく）→ 約17,000 パターン
+  × 市場の上げ下げ（そのまま／引いて＝同じ金額で全銘柄の平均を売っておく）→ 約21,000 パターン
 - 特徴：分足から10種類（直前の値動き・出来高・VWAP など）＋ 日足（5日・20日の値動き・25日平均・1年の高値）
-  ＋ 決算（3日以内に発表した株の営業利益の前年比）＋ 信用残（買い残の重さ・信用倍率）。どれも、その時点で分かっている値だけ
+  ＋ 決算（3日以内に発表した株の営業利益の前年比）＋ 信用残（買い残の重さ・信用倍率）
+  ＋ 時価総額・空売り比率（売買内訳）・同じ業種の平均とくらべた値動き。どれも、その時点で分かっている値だけ
 - 相場の条件には、隠れマルコフで推定した状態も入れる（シモンズのやり方の①②を③につなぐ）
 - 先物は、S3 に2026年6月の分しか無いので、Yahoo の CME 日経先物（日足・約10年）で「前の夜」の動きを使う
 
@@ -26,7 +27,7 @@ import math
 
 from .s3lab import INDEX_PROXY, _is_etf, available_days, minute_day, s3_dir
 
-VERSION = 5
+VERSION = 6
 MIN_VALUE = 3e8          # 前の日の売買代金が3億円以上の全銘柄（ETF は除く）
 CAPITAL = 1_000_000
 TIMES = [9 * 60 + 30, 10 * 60, 10 * 60 + 30, 11 * 60, 12 * 60 + 30, 13 * 60, 13 * 60 + 30, 14 * 60, 14 * 60 + 30]
@@ -37,7 +38,10 @@ FEATURES = (("r5", "直前5分の値動き"), ("r30", "直前30分の値動き")
             # 日足・決算・信用残（前の日までに分かっている値）
             ("d5", "前の日までの5日の値動き"), ("d20", "前の日までの20日の値動き"), ("ma25", "25日平均からの離れ"),
             ("hi52", "1年の高値からの離れ"), ("esurp", "決算（3日以内に発表）の営業利益の前年比"),
-            ("mlong", "信用買い残の重さ（1日の出来高の何日分）"), ("mratio", "信用倍率（買い残÷売り残）"))
+            ("mlong", "信用買い残の重さ（1日の出来高の何日分）"), ("mratio", "信用倍率（買い残÷売り残）"),
+            # 銘柄の情報（stats.json・supply.json）と、同じ業種とのくらべ
+            ("size", "時価総額"), ("short", "空売り比率（売買内訳）"),
+            ("srel30", "直前30分の値動き（同じ業種の平均とくらべて）"), ("sropen", "寄り付きからの値動き（同じ業種の平均とくらべて）"))
 BUCKETS = (("hi", "上位2割"), ("lo", "下位2割"))
 HOLDS = (("f30", "30分持つ"), ("fc", "引けまで持つ"))
 MKTS = (("all", ""), ("up", "日経が寄りから上げている日"), ("dn", "日経が寄りから下げている日"),
@@ -157,6 +161,22 @@ def day_patterns(data: dict, prev_close: dict, universe: list, hstate: dict | No
             rows.append((f, later / c - 1, last / c - 1))
         if len(rows) < 20:
             continue
+        # 同じ業種（33業種）の平均とくらべた値動き（その業種に3銘柄以上あるときだけ）
+        sec: dict = {}
+        for r in rows:
+            g = r[0].get("_sec")
+            if g:
+                sec.setdefault(g, []).append(r[0])
+        for g, fs in sec.items():
+            if len(fs) < 3:
+                continue
+            for k, out_k in (("r30", "srel30"), ("ropen", "sropen")):
+                xs = [x[k] for x in fs if x.get(k) is not None]
+                if len(xs) >= 3:
+                    m = sum(xs) / len(xs)
+                    for x in fs:
+                        if x.get(k) is not None:
+                            x[out_k] = x[k] - m
         # 市場の上げ下げを引く用：その時刻の全銘柄の平均（同じ金額で平均を売っておく＝相場全体の動きに左右されない）
         avg = {1: sum(r[1] for r in rows) / len(rows), 2: sum(r[2] for r in rows) / len(rows)}
         for fi, (fk, _fn) in enumerate(FEATURES):
@@ -299,10 +319,55 @@ def daily_tables(data_dir, progress=lambda m: None) -> tuple:
                 out.append((i, lv / (vol / px), lv / sv if sv > 0 else None))
             if out:
                 marg[s] = out
-    return cal, data, earn, marg, notes
+    info, short = {}, {}
+    try:
+        more = sync_more(data_dir, progress)
+    except Exception as e:
+        more = None
+        notes.append(f"銘柄の情報・売買内訳を取れませんでした（{e}）")
+    if more is not None:
+        progress("銘柄の情報（業種・株数）と売買内訳（空売り）を読んでいます")
+        for s in data:
+            base = more / s
+            try:
+                st = json.loads((base / "stats.json").read_text(encoding="utf-8"))
+                cap, close = st.get("latest_market_cap"), st.get("latest_close")
+                info[s] = dict(sector=st.get("sector_33"),
+                               shares=cap / close if cap and close else None)   # 株数（時価総額÷株価）。株数はめったに変わらない
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+            try:
+                sp = json.loads((base / "supply.json").read_text(encoding="utf-8"))
+                rows = ((sp or {}).get("breakdown") or {}).get("rows") or []
+                out = []
+                for r in rows:
+                    d0, tot, sh = str(r.get("date") or "")[:10], r.get("sell_total"), r.get("sell_short")
+                    if not d0 or not tot or sh is None:
+                        continue
+                    i = bisect.bisect_right(cal, d0) + 1          # 安全のため、その日の2取引日あとから使う
+                    if i < len(cal):
+                        out.append((i, float(sh) / float(tot)))
+                if out:
+                    short[s] = sorted(out)
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+    return cal, data, earn, marg, notes, info, short
 
 
-def daily_features(cal_idx: dict, data: dict, earn: dict, marg: dict, day: str, codes) -> dict:
+def sync_more(data_dir, progress=lambda m: None):
+    """S3 の stocks-production/{銘柄}/ の stats.json（業種・時価総額）と supply.json（売買内訳）を取る。"""
+    from pathlib import Path
+    from .s3data import BUCKET, _run
+    dest = Path(data_dir) / "s3" / "stocks"
+    dest.mkdir(parents=True, exist_ok=True)
+    progress("S3から銘柄の情報と売買内訳のファイルを取っています（初回は数分〜十数分）")
+    _run(["sync", f"{BUCKET}/stocks-production/", str(dest), "--no-progress", "--exclude", "*",
+          "--include", "*/stats.json", "--include", "*/supply.json"], timeout=7200)
+    return dest
+
+
+def daily_features(cal_idx: dict, data: dict, earn: dict, marg: dict, day: str, codes,
+                   info: dict | None = None, short: dict | None = None) -> dict:
     """その日の朝に分かっている、銘柄ごとの日足・決算・信用残の特徴（前の日の引けまで）。"""
     i = cal_idx.get(day)
     if i is None or i < 30:
@@ -329,6 +394,14 @@ def daily_features(cal_idx: dict, data: dict, earn: dict, marg: dict, day: str, 
         mg = [m for m in marg.get(code, ()) if m[0] <= i]
         if mg:
             f["mlong"], f["mratio"] = mg[-1][1], mg[-1][2]
+        inf = (info or {}).get(code) or {}
+        if inf.get("shares"):
+            f["size"] = inf["shares"] * p
+        if inf.get("sector"):
+            f["_sec"] = inf["sector"]
+        sh = [v for j, v in (short or {}).get(code, ()) if j <= i]
+        if sh:
+            f["short"] = sh[-1]
         out[code] = f
     return out
 
@@ -385,8 +458,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         nights, n2 = night_moves(cfg.data_dir, days, progress)
         notes += [x for x in (n1, n2) if x]
         try:
-            cal, ddata, earn, marg, n3 = daily_tables(cfg.data_dir, progress)
-            tables = ({d: i for i, d in enumerate(cal)}, ddata, earn, marg)
+            cal, ddata, earn, marg, n3, info, short = daily_tables(cfg.data_dir, progress)
+            tables = ({d: i for i, d in enumerate(cal)}, ddata, earn, marg, info, short)
             notes += n3
         except Exception as e:
             notes.append(f"日足・決算・信用残を使えませんでした（{e}）")
@@ -405,7 +478,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 uni = prev_top
                 value, lastc, raw = read_all(cfg.data_dir, d, set(uni))
                 data = {c: {m: (b[0], b[3], b[4]) for m, b in bm.items()} for c, bm in raw.items()}
-                dfeat = daily_features(*tables[:4], d, uni) if tables else {}
+                dfeat = daily_features(*tables[:4], d, uni, tables[4], tables[5]) if tables else {}
                 pats = day_patterns(data, prev_close, uni, hmm_states.get(d), dfeat, nights.get(d)) if uni else {}
                 top = sorted((c for c, v in value.items() if v >= MIN_VALUE and not _is_etf(c)), key=lambda c: -value[c])
                 got = dict(v=VERSION, pats={k: [g[0], round(g[1], 6), g[2], g[3]] for k, g in pats.items()}, top=top,

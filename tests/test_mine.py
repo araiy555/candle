@@ -53,3 +53,19 @@ def test_daily_features_use_only_the_days_before():
     assert abs(f["d5"] - (351 / 346 - 1)) < 1e-12          # 前の日（251）までだけ
     assert f["esurp"] == 0.3 and f["mlong"] == 2.5          # 260 の信用残はまだ使えない
     assert daily_features(cal_idx, data, earn, marg, "d260", ["7203"])["7203"]["esurp"] is None
+
+
+def test_sector_relative_and_size_short():
+    from array import array
+    n = 300
+    c = array("d", [100.0] * n)
+    data = {"7203": (c, c, array("d", [1e9] * n))}
+    cal_idx = {f"d{k:03d}": k for k in range(n)}
+    f = daily_features(cal_idx, data, {}, {}, "d250", ["7203"], {"7203": dict(sector="輸送用機器", shares=1000.0)},
+                       {"7203": [(240, 0.4), (251, 0.5)]})["7203"]
+    assert f["size"] == 100000.0 and f["_sec"] == "輸送用機器" and f["short"] == 0.4
+    bars = {str(7000 + i): _bars(i % 2 == 0) for i in range(30)}
+    bars["1321"] = _bars(False)
+    dfeat = {k: {"_sec": "A" if int(k) < 7015 else "B"} for k in bars}
+    pats = day_patterns(bars, {}, [k for k in bars if k != "1321"], None, dfeat)
+    assert any(k.startswith("sropen|") for k in pats)
