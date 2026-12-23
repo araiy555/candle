@@ -14,8 +14,16 @@ def test_day_patterns_finds_rebound_and_names():
     data = {str(7000 + i): _bars(i % 2 == 0) for i in range(30)}
     data["1321"] = _bars(False)
     pats = day_patterns(data, {}, list(data)[:30])
-    k = "ropen|lo|600|fc|all|1"                       # 10:00 に寄りから下げている株を買って引けまで
+    k = "ropen|lo|600|fc|all|1|r"                       # 10:00 に寄りから下げている株を買って引けまで
     assert k in pats and pats[k][1] > 0 and pats[k][2] == pats[k][0]
     assert "10:00" in name_of(k) and "買い" in name_of(k)
     s = _stat([pats[k]], 0.1)
     assert s["n"] == pats[k][0] and s["win"] == 100.0
+
+
+def test_hedged_patterns_remove_the_market():
+    data = {str(7000 + i): _bars(False) for i in range(30)}
+    data["1321"] = _bars(False)
+    pats = day_patterns(data, {}, list(data)[:30])
+    assert any(k.endswith("|h") for k in pats)
+    assert "市場の上げ下げを引いて" in name_of("ropen|lo|600|fc|all|1|h")

@@ -321,8 +321,8 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div id="tab-hlive" hidden><section id="hmmlive"><h2>今の相場の状態（隠れマルコフ）</h2><div class="note">読み込んでいます</div></section></div>
 <div id="tab-mine" hidden>
 <section><h2>小さな偏りさがし（勝率51〜55%の小さな偏りを何百種類も見つけて、全部まとめて回す・研究専用）</h2>
-<p class="mut" style="margin:0 0 8px">ルネサンス式です。<b>特徴10種類 × 上位2割・下位2割 × 時刻（9:30〜14:30の30分ごと） × 持つ時間（30分・引けまで） × 買い・売り × 相場（全部・日経が上げている日・下げている日）</b>で、約2,000のパターンを作ります。銘柄は<b>前の日の売買代金の上位60銘柄</b>です（その日に動いた銘柄を後から選びません）。<b>前半の日だけで</b>「費用を引いても1回の平均がプラス・勝率51%以上・t が2以上・50回以上」のパターンを選び、<b>選んだものを全部まとめて後半に回します</b>（後半が本当の試し）。期待値で見ます。売買はしません。</p>
-<div class="form"><label>1回の売買の費用（%） <input id="miCost" type="number" value="0.1" step="0.05" style="width:60px"></label><button class="main" id="runMi">分析する</button><span id="miStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="miPast"></select></label></div></section>
+<p class="mut" style="margin:0 0 8px">ルネサンス式です。<b>特徴10種類 × 上位2割・下位2割 × 時刻（9:30〜14:30の30分ごと） × 持つ時間（30分・引けまで） × 買い・売り × 相場（全部・日経が上げている日・下げている日） × 市場の上げ下げをそのまま／引いて</b>で、約4,000のパターンを作ります。「市場の上げ下げを引いて」は、その株を買って、同じ金額で全銘柄の平均を売っておく（先物などで）ことにあたり、相場全体が上げたか下げたかに左右されません。銘柄は<b>前の日の売買代金の上位60銘柄</b>です（その日に動いた銘柄を後から選びません）。<b>前半の日だけで</b>「費用を引いても1回の平均がプラス・勝率51%以上・t が2以上・50回以上」のパターンを選び、<b>選んだものを全部まとめて後半に回します</b>（後半が本当の試し）。期待値で見ます。売買はしません。</p>
+<div class="form"><label>1回の売買の費用（%） <input id="miCost" type="number" value="0.05" step="0.05" style="width:60px"></label><button class="main" id="runMi">分析する</button><span id="miStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="miPast"></select></label></div></section>
 <div id="miResult" hidden><section><h2 id="miTitle"></h2><div id="miNote" style="margin-bottom:6px;line-height:1.8"></div>
 <div class="scroll" style="max-height:none"><table id="miTable"></table></div>
 <div class="mut" style="margin-top:6px">「1年」＝100万円を、そのパターンのその日の売買に同じ金額ずつ分けて、後半の成績のまま1年続けたときの円（費用を引いたあと）。前半で選んだパターンを、後半の期待値の大きい順に並べています（後半でだめだったものも隠さずに出します）。</div></section></div></div>
@@ -698,7 +698,7 @@ $('miTitle').textContent=`${r.title}（${r.finished} 計算）`;
 const Y=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v.toLocaleString()}円</span>`,Q=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v}%</span>`;
 const S=x=>x.n?`${x.n}回・勝率 ${x.win}%・1回 ${x.avg>=0?'+':''}${x.avg}%・費用を引いて ${Q(x.net)}（t ${x.t??'—'}）`:'0回';
 const b=r.book||{};
-$('miNote').innerHTML=`前半 ${r.half[0]}〜${r.half[1]}の前の日（選んだ期間）　後半 ${r.half[1]}〜${r.half[2]}（本当の試し）　${r.days}日・前の日の上位${r.top}銘柄（使えた割合 ${r.coverage??'—'}%）・パターン ${r.patterns}個・前半で選んだ ${r.picked}個・後半もプラス ${r.passed}個　費用 ${r.cost}%<br><b>選んだパターンを全部まとめて後半に回すと：</b>`+(b.n?`1日 ${b.per_day}回・勝率 ${b.win}%・1回 費用を引いて ${Q(b.net)}・プラスの日 ${b.plus_days}/${b.days}日（t ${b.t??'—'}）・100万円を毎日全部の売買に分けて、1日 ${Y(b.yen_day)}・1年 ${Y(b.yen_year)}`:'選んだパターンがありません');
+$('miNote').innerHTML=`前半 ${r.half[0]}〜${r.half[1]}の前の日（選んだ期間）　後半 ${r.half[1]}〜${r.half[2]}（本当の試し）　${r.days}日・前の日の上位${r.top}銘柄（使えた割合 ${r.coverage??'—'}%）・パターン ${r.patterns}個・前半で選んだ ${r.picked}個（偏りが全く無くても偶然選ばれる数の目安 ${r.chance??'—'}個）・後半もプラス ${r.passed}個${r.picked_hedged!=null?`（うち市場の上げ下げを引いたもの：選んだ ${r.picked_hedged}個・後半もプラス ${r.passed_hedged}個）`:''}　費用 ${r.cost}%<br><b>選んだパターンを全部まとめて後半に回すと：</b>`+(b.n?`1日 ${b.per_day}回・勝率 ${b.win}%・1回 費用を引いて ${Q(b.net)}・プラスの日 ${b.plus_days}/${b.days}日（t ${b.t??'—'}）・100万円を毎日全部の売買に分けて、1日 ${Y(b.yen_day)}・1年 ${Y(b.yen_year)}`:'選んだパターンがありません');
 $('miTable').innerHTML='<tr><th class="l">パターン</th><th class="l">前半（選んだ期間）</th><th class="l">後半（本当の試し）</th><th>1年</th><th class="l">判定</th></tr>'+
 r.rows.map(p=>`<tr><td class="l" style="white-space:normal;min-width:260px">${esc(p.name)}</td><td class="l">${S(p.first)}</td><td class="l">${S(p.second)}</td><td>${Y(p.yen_year)}</td><td class="l">${p.both?'<b class="pos">後半もプラス</b>':'✕'}</td></tr>`).join('')}
 $('haPast').onchange=e=>show('hmmall',e.target.value);
@@ -708,7 +708,7 @@ $('haTitle').textContent=`${r.title}（${r.finished} 計算）`;
 const Y=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v.toLocaleString()}円</span>`,Q=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v}%</span>`;
 const S=x=>x.n?`${x.n}回・勝率 ${x.win}%・1回 ${x.avg>=0?'+':''}${x.avg}%・費用を引いて ${Q(x.net)}`:'0回';
 const b=r.book||{};
-$('haNote').innerHTML=`前半 ${r.half[0]}〜${r.half[1]}の前の日（選んだ期間）　後半 ${r.half[1]}〜${r.half[2]}（本当の試し）　${r.symbols}銘柄・パターン ${r.patterns}個・前半で選んだ ${r.picked}個・後半もプラス ${r.passed}個　費用 ${r.cost}%<br><b>選んだパターンを全部まとめて後半に回すと：</b>${b.n?`${b.n}回（1年 ${b.per_year}回）・勝率 ${b.win}%・1回 費用を引いて ${Q(b.net)}・100万円で1年 ${Y(b.yen_year)}`:'選んだパターンがありません'}`;
+$('haNote').innerHTML=`前半 ${r.half[0]}〜${r.half[1]}の前の日（選んだ期間）　後半 ${r.half[1]}〜${r.half[2]}（本当の試し）　${r.symbols}銘柄・パターン ${r.patterns}個・前半で選んだ ${r.picked}個（偏りが全く無くても偶然選ばれる数の目安 ${r.chance??'—'}個）・後半もプラス ${r.passed}個${r.picked_hedged!=null?`（うち市場の上げ下げを引いたもの：選んだ ${r.picked_hedged}個・後半もプラス ${r.passed_hedged}個）`:''}　費用 ${r.cost}%<br><b>選んだパターンを全部まとめて後半に回すと：</b>${b.n?`${b.n}回（1年 ${b.per_year}回）・勝率 ${b.win}%・1回 費用を引いて ${Q(b.net)}・100万円で1年 ${Y(b.yen_year)}`:'選んだパターンがありません'}`;
 $('haTable').innerHTML='<tr><th class="l">銘柄</th><th class="l">パターン</th><th class="l">前半（選んだ期間）</th><th class="l">後半（本当の試し）</th><th>1年</th><th class="l">判定</th></tr>'+
 r.rows.map(p=>`<tr><td class="l">${esc(p.sym)}</td><td class="l">${esc(p.state)}で${p.side}・${p.hold}持つ</td><td class="l">${S(p.first)}</td><td class="l">${S(p.second)}</td><td>${Y(p.yen_year)}</td><td class="l">${p.both?'<b class="pos">後半もプラス</b>':'✕'}</td></tr>`).join('')}
 $('hnPast').onchange=e=>show('hmmmin',e.target.value);

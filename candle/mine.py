@@ -1,7 +1,7 @@
 """小さな偏りさがし（研究専用）：ルネサンス式。勝率51〜55%くらいの小さな偏りを何百種類も見つけて、全部まとめて回したら期待値はどうか。
 
 パターン ＝ 特徴（10種類）× 上位2割／下位2割 × 時刻（30分ごと9つ）× 持つ時間（30分・引けまで）× 向き（買い・売り）× 相場（全部・上げ・下げ）
-→ 10 × 2 × 9 × 2 × 2 × 3 ＝ 2,160 パターン
+  × 市場の上げ下げ（そのまま／引いて＝同じ金額で全銘柄の平均を売っておく）→ 約4,000 パターン
 
 1. 銘柄は「前の日の売買代金の上位 TOP 銘柄」（その日に動いた銘柄を後から選ばない）
 2. 各時刻で、その時刻までの1分足だけから特徴を計算し、銘柄の中で上位2割・下位2割に分ける
@@ -21,7 +21,7 @@ import math
 
 from .s3lab import INDEX_PROXY, _is_etf, available_days, minute_day, s3_dir
 
-VERSION = 1
+VERSION = 2
 TOP = 60
 CAPITAL = 1_000_000
 TIMES = [9 * 60 + 30, 10 * 60, 10 * 60 + 30, 11 * 60, 12 * 60 + 30, 13 * 60, 13 * 60 + 30, 14 * 60, 14 * 60 + 30]
@@ -141,6 +141,8 @@ def day_patterns(data: dict, prev_close: dict, universe: list) -> dict:
             rows.append((f, later / c - 1, last / c - 1))
         if len(rows) < 20:
             continue
+        # 市場の上げ下げを引く用：その時刻の全銘柄の平均（同じ金額で平均を売っておく＝相場全体の動きに左右されない）
+        avg = {1: sum(r[1] for r in rows) / len(rows), 2: sum(r[2] for r in rows) / len(rows)}
         for fi, (fk, _fn) in enumerate(FEATURES):
             vals = sorted((r[0][fk], k) for k, r in enumerate(rows) if r[0].get(fk) is not None)
             if len(vals) < 20:
@@ -149,17 +151,18 @@ def day_patterns(data: dict, prev_close: dict, universe: list) -> dict:
             groups = (("hi", [k for _v, k in vals[-q:]]), ("lo", [k for _v, k in vals[:q]]))
             for bk, ks in groups:
                 for hk, hi in (("f30", 1), ("fc", 2)):
-                    xs = [rows[k][hi] for k in ks]
-                    for mk in ("all", mkt):
-                        if mk is None:
-                            continue
-                        for side, _sn in SIDES:
-                            key = f"{fk}|{bk}|{t}|{hk}|{mk}|{side}"
-                            g = out.setdefault(key, [0, 0.0, 0])
-                            for x in xs:
-                                g[0] += 1
-                                g[1] += side * x
-                                g[2] += 1 if side * x > 0 else 0
+                    for hedge in ("r", "h"):
+                        xs = [rows[k][hi] - (avg[hi] if hedge == "h" else 0.0) for k in ks]
+                        for mk in ("all", mkt):
+                            if mk is None:
+                                continue
+                            for side, _sn in SIDES:
+                                key = f"{fk}|{bk}|{t}|{hk}|{mk}|{side}|{hedge}"
+                                g = out.setdefault(key, [0, 0.0, 0])
+                                for x in xs:
+                                    g[0] += 1
+                                    g[1] += side * x
+                                    g[2] += 1 if side * x > 0 else 0
     return out
 
 
@@ -180,14 +183,15 @@ def _stat(days: list, cost: float) -> dict:
 
 
 def name_of(key: str) -> str:
-    fk, bk, t, hk, mk, side = key.split("|")
+    fk, bk, t, hk, mk, side, *hd = key.split("|")
     fn = dict(FEATURES)[fk]
     s = f"{_hm(int(t))}に「{fn}」が{dict(BUCKETS)[bk]}の株を{dict(SIDES)[int(side)]}・{dict(HOLDS)[hk]}"
-    return s + (f"（{dict(MKTS)[mk]}だけ）" if mk != "all" else "")
+    s += f"（{dict(MKTS)[mk]}だけ）" if mk != "all" else ""
+    return s + ("［市場の上げ下げを引いて］" if hd and hd[0] == "h" else "")
 
 
 def run(cfg, p: dict, progress=lambda m: None) -> dict:
-    cost = float(p.get("cost", 0.1))
+    cost = float(p.get("cost", 0.05))
     progress("S3にある日付を調べています")
     days = available_days("minute")
     if len(days) < 60:
@@ -278,6 +282,9 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         g = [per_day[d][r["key"]] for d in second if r["key"] in per_day[d]]
         r["yen_year"] = round(sum(x[1] / x[0] - cost / 100 for x in g if x[0]) * CAPITAL / years) if g and years else None
     picked.sort(key=lambda r: -(r["yen_year"] if r["yen_year"] is not None else -1e18))
-    return dict(title=f"小さな偏りさがし {ds[0]}〜{ds[-1]}", cost=cost, patterns=len(rows), picked=len(picked),
+    hedged = [r for r in rows if r["key"].endswith("|h")]
+    chance = round(len(rows) * 0.025)                   # 偏りが全く無くても、t が2以上になるのは約2.5%
+    return dict(title=f"小さな偏りさがし {ds[0]}〜{ds[-1]}", cost=cost, patterns=len(rows), picked=len(picked), chance=chance,
+                picked_hedged=sum(1 for r in hedged if r["picked"]), passed_hedged=sum(1 for r in hedged if r["both"]),
                 passed=sum(1 for r in picked if r["both"]), book=book, rows=picked[:400], half=[ds[0], mid, ds[-1]],
                 days=len(ds), coverage=round(used / wanted * 100, 1) if wanted else None, top=TOP, capital=CAPITAL)
