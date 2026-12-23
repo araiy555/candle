@@ -19,8 +19,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 [hidden]{display:none!important}a.mini{font-size:12px;border:1px solid var(--line);border-radius:4px;padding:0 5px;text-decoration:none}
 </style></head><body>
 <header><h1>検証</h1><a href="/">← 管理画面</a>
-<div id="autoBox" class="mut" style="margin:4px 0 8px"></div>
-<span class="tabs"><button data-tab="sim" class="on">シミュレーション</button> <button data-tab="hlive">今の相場の状態</button> <button data-tab="bsim">板のシミュレーション</button> <button data-tab="day" hidden>デイトレの手法（まとめて）</button> <button data-tab="tdnet">適時開示（中長期）</button> <button data-tab="bread">板読み</button> <button data-tab="algo">アルゴの予想</button> <button data-tab="combo">組み合わせ予想</button> <button data-tab="prob">確率予測</button> <button data-tab="pred">予測の記録</button> <button data-tab="board">板の形</button> <button data-tab="turtle">タートルズ</button> <button data-tab="reversal">反転</button> <button data-tab="seasonal">季節性</button> <button data-tab="scan">規則性さがし</button> <button data-tab="fund">信用残と決算</button> <button data-tab="blend">組み合わせ売買</button> <button data-tab="hmm">隠れマルコフ</button> <button data-tab="hmmm">隠れマルコフ（分足）</button> <button data-tab="hmma">隠れマルコフ（たくさんの銘柄）</button></span>
+<span class="tabs"><button data-tab="sim" class="on">シミュレーション</button> <button data-tab="auto">自動検証</button> <button data-tab="hlive">今の相場の状態</button> <button data-tab="bsim">板のシミュレーション</button> <button data-tab="day" hidden>デイトレの手法（まとめて）</button> <button data-tab="tdnet">適時開示（中長期）</button> <button data-tab="bread">板読み</button> <button data-tab="algo">アルゴの予想</button> <button data-tab="combo">組み合わせ予想</button> <button data-tab="prob">確率予測</button> <button data-tab="pred">予測の記録</button> <button data-tab="board">板の形</button> <button data-tab="turtle">タートルズ</button> <button data-tab="reversal">反転</button> <button data-tab="seasonal">季節性</button> <button data-tab="scan">規則性さがし</button> <button data-tab="fund">信用残と決算</button> <button data-tab="blend">組み合わせ売買</button> <button data-tab="hmm">隠れマルコフ</button> <button data-tab="hmmm">隠れマルコフ（分足）</button> <button data-tab="hmma">隠れマルコフ（たくさんの銘柄）</button></span>
 <span class="mut">計算は別のプロセスで行うので、テスト注文・本番の自動売買は遅くなりません</span></header>
 <main>
 <div id="tab-sim">
@@ -318,6 +317,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div id="haResult" hidden><section><h2 id="haTitle"></h2><div id="haNote" style="margin-bottom:6px"></div>
 <div class="scroll" style="max-height:none"><table id="haTable"></table></div>
 <div class="mut" style="margin-top:6px">「1年」＝後半の成績のまま、1回100万円で売買したときの1年あたりの円（費用を引いたあと）。前半で選んだパターンだけを、期待値の大きい順に並べています（後半でだめだったものも、隠さずに出します）。</div></section></div></div>
+<div id="tab-auto" hidden><section id="autoBox"><h2>自動検証</h2><div class="mut">読み込んでいます</div></section></div>
 <div id="tab-hlive" hidden><section id="hmmlive"><h2>今の相場の状態（隠れマルコフ）</h2><div class="note">読み込んでいます</div></section></div>
 <div id="tab-pred" hidden>
 <section><h2>配信で予測して、照合して、改善する</h2>
@@ -359,7 +359,7 @@ const $=id=>document.getElementById(id);const esc=s=>String(s??'').replace(/[&<>
 const yen=v=>v==null?'—':(v>=0?'+':'')+Math.round(v).toLocaleString()+'円';const pct=(v,d=1)=>v==null?'—':(v>=0?'+':'')+(v*100).toFixed(d)+'%';
 const cls=v=>v==null?'':v>0?'pos':v<0?'neg':'';const wr=v=>v==null?'—':Math.round(v*100)+'%';
 let tab='sim',dayRes=null,tdRes=null,polling=null;
-document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));['hlive','sim','bsim','day','tdnet','board','bread','algo','combo','prob','pred','turtle','reversal','seasonal','scan','fund','blend','hmm','hmmm','hmma'].forEach(k=>$('tab-'+k).hidden=tab!==k);});
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));['auto','hlive','sim','bsim','day','tdnet','board','bread','algo','combo','prob','pred','turtle','reversal','seasonal','scan','fund','blend','hmm','hmmm','hmma'].forEach(k=>$('tab-'+k).hidden=tab!==k);});
 $('strategy').onchange=()=>{const d=$('strategy').value==='dip';$('dipopts').hidden=!d;$('twopts').hidden=d};
 function judge(n,pf,avg,unit){if(!n)return['取引がありません','var(--mut)'];if(n<30)return[`件数が${n}回と少ないので、まだ偶然かもしれません（30回以上で判断）`,'var(--warn)'];
 if(pf!=null&&pf>=1.3&&avg>0)return[`勝てそう：${n}回で1回あたり ${unit(avg)}、PF ${pf.toFixed(2)}`,'var(--good)'];
@@ -663,13 +663,16 @@ $('dlTable').innerHTML='<tr><th class="l">条件</th><th>全体（回数・勝�
 r.rows.map((x,i)=>`<tr><td class="l" style="white-space:normal;min-width:220px">${i===0?'<b>'+esc(x.name)+'</b>':esc(x.name)}</td><td>${half(x.all,i?b.all:null)}</td><td class="${cls(x.all.avg)}">${A(x.all.avg)}</td><td>${x.all.pf==null?'—':x.all.pf.toFixed(2)}</td><td class="neg">${x.all.max_dd==null?'—':'-'+yen(x.all.max_dd).replace('+','')}</td><td>${half(x.first,i?b.first:null)}</td><td>${half(x.second,i?b.second:null)}</td><td class="l">${cand(x,i)}</td></tr>`).join('');
 const ms=[...new Set(r.rows.flatMap(x=>Object.keys(x.months||{})))].sort();
 $('dlMonths').innerHTML='<tr><th class="l">月</th>'+r.rows.map(x=>`<th style="white-space:normal;min-width:90px">${esc(x.name)}</th>`).join('')+'</tr>'+ms.map(m=>`<tr><td class="l">${m}</td>`+r.rows.map(x=>{const v=(x.months||{})[m];return `<td class="${cls(v)}">${v==null?'—':yen(v)}</td>`}).join('')+'</tr>').join('')}
-async function loadAuto(){let a;try{a=await (await fetch('/api/lab/auto')).json()}catch(e){return}if(!a||a.off){$('autoBox').textContent='';return}
-const R=a.results||{};const parts=Object.values(R).map(x=>x.error?`${esc(x.name)}：<span class="neg">失敗</span><span class="mut" style="font-size:11px">（${esc(x.error.trim().split('\n').pop().slice(0,120))}）</span>`:`${esc(x.name)}：確かめる候補 ${x.candidates.length}件`);
+async function loadAuto(){let a;try{a=await (await fetch('/api/lab/auto')).json()}catch(e){return}const box=$('autoBox');if(!a||a.off){box.innerHTML='<h2>自動検証</h2><div class="mut">この起動のしかたでは使えません</div>';return}
+const R=a.results||{};
 const btn=a.running?'':` <button id="autoRun" class="main" style="padding:2px 10px">今すぐ全部回す</button>`;
-let t=`<b>自動検証</b>（平日15:45すぎに毎日1回。売買のルールは変えません）　`+(a.running?`いま計算中：${esc(a.running)}`+(a.waiting.length?`（このあと ${a.waiting.map(esc).join('・')}）`:''):a.finished?`前回 ${a.finished}　`+parts.join('　'):'まだ回っていません');
-if(a.new&&a.new.length)t+=`<br>新しく候補になった：${a.new.map(esc).join('／')}`;if(a.gone&&a.gone.length)t+=`<br>候補から外れた：${a.gone.map(esc).join('／')}`;
-const c=Object.values(R).flatMap(x=>(x.candidates||[]).map(y=>`${esc(x.name)}｜${esc(y)}`));if(c.length)t+=`<details><summary>候補の一覧（${c.length}件）</summary>${c.join('<br>')}</details>`;
-$('autoBox').innerHTML=t.replace('</b>','</b>'+btn);const ab=$('autoRun');if(ab)ab.onclick=async()=>{ab.disabled=true;const r=await (await fetch('/api/lab/auto/run',{method:'POST'})).json();if(!r.ok)alert(r.message);setTimeout(loadAuto,3000)}}
+let t=`<h2>自動検証${btn}</h2><div class="mut" style="margin-bottom:8px">平日15:45すぎに毎日1回、全部の検証を順番に回します。売買のルールは変えません。　`+(a.running?`<b>いま計算中：${esc(a.running)}</b>`+(a.waiting.length?`（このあと ${a.waiting.map(esc).join('・')}）`:''):a.finished?`前回 ${esc(a.finished)}`:'まだ回っていません')+'</div>';
+const rows=Object.values(R);
+if(rows.length)t+='<table><tr><th class="l">検証</th><th class="l">結果</th></tr>'+rows.map(x=>`<tr><td class="l">${esc(x.name)}</td><td class="l">${x.error?`<span class="neg">失敗</span> <span class="mut" style="font-size:12px">${esc(x.error.trim().split('\n').pop().slice(0,160))}</span>`:`確かめる候補 ${x.candidates.length}件`}</td></tr>`).join('')+'</table>';
+if(a.new&&a.new.length)t+=`<h3 style="margin:12px 0 4px">新しく候補になった（${a.new.length}件）</h3><ul style="margin:0;padding-left:20px">${a.new.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`;
+if(a.gone&&a.gone.length)t+=`<h3 style="margin:12px 0 4px">候補から外れた（${a.gone.length}件）</h3><ul style="margin:0;padding-left:20px">${a.gone.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`;
+for(const x of rows)if((x.candidates||[]).length)t+=`<details style="margin-top:8px"><summary>${esc(x.name)}の候補（${x.candidates.length}件）</summary><ul style="margin:4px 0;padding-left:20px">${x.candidates.map(y=>`<li>${esc(y)}</li>`).join('')}</ul></details>`;
+box.innerHTML=t;const ab=$('autoRun');if(ab)ab.onclick=async()=>{ab.disabled=true;const r=await (await fetch('/api/lab/auto/run',{method:'POST'})).json();if(!r.ok)alert(r.message);setTimeout(loadAuto,3000)}}
 loadAuto();setInterval(loadAuto,20000);
 async function hmmLive(){let h;try{h=await (await fetch('/api/hmm/live')).json()}catch(e){return}
   const box=$('hmmlive');if(!box)return;if(!h.ok){box.innerHTML=`<h2>今の相場の状態（隠れマルコフ）</h2><div class="note">${esc(h.note||'')}</div>`;return}
