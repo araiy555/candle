@@ -16,7 +16,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 START = "15:45"
-JOBS = (("hmmtest", "隠れマルコフ", {}), ("hmmmin", "隠れマルコフ（分足）", {}), ("hmmall", "隠れマルコフ（たくさんの銘柄）", {}), ("scan", "規則性さがし", {}), ("fundamental", "信用残と決算", {}), ("blend", "組み合わせ売買", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
+JOBS = (("mine", "小さな偏りさがし", {}), ("hmmtest", "隠れマルコフ", {}), ("hmmmin", "隠れマルコフ（分足）", {}), ("hmmall", "隠れマルコフ（たくさんの銘柄）", {}), ("scan", "規則性さがし", {}), ("fundamental", "信用残と決算", {}), ("blend", "組み合わせ売買", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
 
 
 def candidates(kind: str, r: dict) -> list[str]:
@@ -57,6 +57,15 @@ def candidates(kind: str, r: dict) -> list[str]:
                 f, g = s["first"].get("ex") or {}, s["second"].get("ex") or {}
                 if s["same"] and abs(f.get("t") or 0) >= 3 and abs(g.get("t") or 0) >= 3:
                     out.append(f"状態{x['k']}個（{how}）・{s['name']}→次の日、ほかの日との差：前半 {f['diff']:+.3f}%（t {f['t']}）・後半 {g['diff']:+.3f}%（t {g['t']}）")
+    elif kind == "mine":
+        b = r.get("book") or {}
+        if b.get("n"):
+            out.append(f"前半で選んだ{b['patterns']}パターンを全部まとめて後半に回すと：1日 {b['per_day']}回・勝率 {b['win']}%・1回 費用を引いて {b['net']:+.4f}%"
+                       f"・プラスの日 {b['plus_days']}/{b['days']}日・100万円で1年 {b.get('yen_year') or 0:+,}円")
+        for x in (r.get("rows") or [])[:20]:
+            if x.get("both"):
+                g = x["second"]
+                out.append(f"{x['name']}：後半 {g['n']}回・勝率 {g['win']}%・1回 費用を引いて {g['net']:+.4f}%（1年 {x['yen_year']:+,}円）")
     elif kind == "hmmall":
         b = r.get("book") or {}
         if (b.get("net") or 0) > 0:
