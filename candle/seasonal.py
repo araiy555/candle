@@ -15,6 +15,11 @@ from pathlib import Path
 
 from .bars import JST
 
+from datetime import timezone
+
+# Windows cannot convert timestamps before 1970 with fromtimestamp (Errno 22).
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
 SYMBOL = "^N225"
 URL = "https://query1.finance.yahoo.com/v8/finance/chart/{code}"
 
@@ -51,7 +56,7 @@ def parse(payload: dict) -> list[tuple]:
         if c is None or c <= 0:
             continue
         v = (q.get("volume") or [None] * (i + 1))[i]
-        d = datetime.fromtimestamp(ts, JST).strftime("%Y-%m-%d")
+        d = (EPOCH + timedelta(seconds=ts)).astimezone(JST).strftime("%Y-%m-%d")
         out[d] = (d, float(c), float(v) if v else None)
     return [out[d] for d in sorted(out)]
 

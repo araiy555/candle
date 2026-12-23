@@ -13,6 +13,11 @@ from pathlib import Path
 
 from .bars import JST
 
+from datetime import timezone
+
+# Windows cannot convert timestamps before 1970 with fromtimestamp (Errno 22).
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
 URL = "https://query1.finance.yahoo.com/v8/finance/chart/{code}"
 
 # (Yahooの番号, 名前, 種類)  ret=騰落率  diff=値の差（金利など）  vix=水準と差
@@ -43,7 +48,7 @@ def parse(payload: dict) -> list[tuple]:
         c = q["close"][i]
         if c is None:
             continue
-        d = datetime.fromtimestamp(ts, JST).strftime("%Y-%m-%d")
+        d = (EPOCH + timedelta(seconds=ts)).astimezone(JST).strftime("%Y-%m-%d")
         out[d] = (d, float(c))
     return [out[d] for d in sorted(out)]
 
