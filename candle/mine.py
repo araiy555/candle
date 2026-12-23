@@ -3,13 +3,13 @@
 パターン ＝ 特徴（10種類）× 上位2割／下位2割 × 時刻（30分ごと9つ）× 持つ時間（30分・引けまで）× 向き（買い・売り）× 相場（全部・上げ・下げ）
   × 市場の上げ下げ（そのまま／引いて＝同じ金額で全銘柄の平均を売っておく）→ 約4,000 パターン
 
-1. 銘柄は「前の日の売買代金の上位 TOP 銘柄」（その日に動いた銘柄を後から選ばない）
+1. 銘柄は「前の日の売買代金が3億円以上の全銘柄」（S3 の全銘柄の分足から。その日に動いた銘柄を後から選ばない）
 2. 各時刻で、その時刻までの1分足だけから特徴を計算し、銘柄の中で上位2割・下位2割に分ける
 3. 前半の日だけで「費用を引いても1回の平均がプラス・勝率51%以上・日ごとにまとめた t が2以上・50回以上」のパターンを選ぶ
 4. 選んだパターンを全部まとめて後半にそのまま回す（後半が本当の試し）。期待値（1回・1日・1年の円）で見る
 
 注意
-- 分足は、その日の売買代金の上位100銘柄しか保存していない。前の日の上位でも、その日に上位100から外れた銘柄は使えない（使えた割合を出す）
+- その日に取引の無かった銘柄は使えない（使えた割合を出す）
 - 同じ銘柄・同じ時刻に、いくつものパターンが重なることがある（そのまま1回ずつ数える。重なりの割合も出す）
 """
 from __future__ import annotations
@@ -21,8 +21,8 @@ import math
 
 from .s3lab import INDEX_PROXY, _is_etf, available_days, minute_day, s3_dir
 
-VERSION = 2
-TOP = 60
+VERSION = 3
+MIN_VALUE = 3e8          # 前の日の売買代金が3億円以上の全銘柄（ETF は除く）
 CAPITAL = 1_000_000
 TIMES = [9 * 60 + 30, 10 * 60, 10 * 60 + 30, 11 * 60, 12 * 60 + 30, 13 * 60, 13 * 60 + 30, 14 * 60, 14 * 60 + 30]
 FEATURES = (("r5", "直前5分の値動き"), ("r30", "直前30分の値動き"), ("r60", "直前60分の値動き"), ("ropen", "寄り付きからの値動き"),
@@ -213,17 +213,16 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             except (OSError, ValueError):
                 got = None
         if got is None:
-            progress(f"{d} を調べています（{i + 1}/{len(days)}日。初めての日は少し時間がかかります）")
+            progress(f"{d} を S3 から読んでいます（{i + 1}/{len(days)}日。全銘柄なので初めての日は1日1〜2分。"
+                     f"途中で止めても、読んだ日は次から速い）")
             try:
-                if not (s3_dir(cfg.data_dir) / "top" / f"{d}.txt").exists():
-                    minute_day(cfg.data_dir, d, 1)
-                top = [c for c in (s3_dir(cfg.data_dir) / "top" / f"{d}.txt").read_text(encoding="utf-8").split()
-                       if not _is_etf(c)][:TOP]
+                from .scan import read_day as read_all
                 uni = prev_top
-                data = read_day(cfg.data_dir, d, set(uni) | set(top) | {INDEX_PROXY})
+                value, lastc, raw = read_all(cfg.data_dir, d, set(uni))
+                data = {c: {m: (b[0], b[3], b[4]) for m, b in bm.items()} for c, bm in raw.items()}
                 pats = day_patterns(data, prev_close, uni) if uni else {}
-                closes = {c: bars[max(bars)][1] for c, bars in data.items() if bars}
-                got = dict(v=VERSION, pats=pats, top=top, closes=closes,
+                top = sorted((c for c, v in value.items() if v >= MIN_VALUE and not _is_etf(c)), key=lambda c: -value[c])
+                got = dict(v=VERSION, pats=pats, top=top, closes={c: lastc[c] for c in top if c in lastc},
                            used=sum(1 for c in uni if c in data), wanted=len(uni))
                 path.write_text(json.dumps(got, separators=(",", ":")), encoding="utf-8")
             except Exception as e:
@@ -287,4 +286,4 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     return dict(title=f"小さな偏りさがし {ds[0]}〜{ds[-1]}", cost=cost, patterns=len(rows), picked=len(picked), chance=chance,
                 picked_hedged=sum(1 for r in hedged if r["picked"]), passed_hedged=sum(1 for r in hedged if r["both"]),
                 passed=sum(1 for r in picked if r["both"]), book=book, rows=picked[:400], half=[ds[0], mid, ds[-1]],
-                days=len(ds), coverage=round(used / wanted * 100, 1) if wanted else None, top=TOP, capital=CAPITAL)
+                days=len(ds), coverage=round(used / wanted * 100, 1) if wanted else None, min_value=MIN_VALUE, capital=CAPITAL)
