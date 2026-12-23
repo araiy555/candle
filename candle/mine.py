@@ -314,7 +314,7 @@ def daily_tables(data_dir, progress=lambda m: None) -> tuple:
     from .reversal import load_all
     notes = []
     progress("日足（5年分）を読んでいます")
-    cal, data, _bench, _fixed = load_all(data_dir, progress)
+    cal, data, bench, _fixed = load_all(data_dir, progress)
     earn, marg = {}, {}
     try:
         folder = sync_files(data_dir, progress)
@@ -380,7 +380,7 @@ def daily_tables(data_dir, progress=lambda m: None) -> tuple:
                     short[s] = sorted(out)
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
-    return cal, data, earn, marg, notes, info, short
+    return cal, data, earn, marg, notes, info, short, bench
 
 
 def sync_more(data_dir, progress=lambda m: None):
@@ -487,7 +487,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         nights, n2 = night_moves(cfg.data_dir, days, progress)
         notes += [x for x in (n1, n2) if x]
         try:
-            cal, ddata, earn, marg, n3, info, short = daily_tables(cfg.data_dir, progress)
+            cal, ddata, earn, marg, n3, info, short, _bench = daily_tables(cfg.data_dir, progress)
             tables = ({d: i for i, d in enumerate(cal)}, ddata, earn, marg, info, short)
             notes += n3
         except Exception as e:

@@ -1,0 +1,43 @@
+import random
+import types
+from array import array
+
+import candle.minedaily as md
+
+
+def _fake(n=900, k=80, seed=1):
+    rnd = random.Random(seed)
+    cal = [f"{2018 + d // 336}-{1 + d // 28 % 12:02d}-{1 + d % 28:02d}" for d in range(n)]
+    data = {}
+    for s in range(k):
+        o, c, t = array("d"), array("d"), array("d")
+        p = 1000.0
+        for d in range(n):
+            prev = p
+            r = rnd.gauss(0, 0.02)
+            if d > 1 and c[d - 1] / c[d - 2] - 1 < -0.02:     # 前の日に大きく下げた株は次の日に戻る（埋めた偏り）
+                r += 0.01
+            o.append(prev)
+            p = prev * (1 + r)
+            c.append(p)
+            t.append(1e9)
+        data[str(7000 + s)] = (o, c, t)
+    bench = [(cal[d], 100, 100, 100, 100 * (1 + 0.001 * ((d * 7) % 5 - 2))) for d in range(n)]
+    return cal, data, {}, {}, [], {}, {}, bench
+
+
+def test_minedaily_finds_planted_edge(monkeypatch):
+    fake = _fake()
+    monkeypatch.setattr(md, "daily_tables", lambda dd, pr: fake)
+    monkeypatch.setattr(md, "night_moves", lambda dd, days, pr: ({}, ""))
+    r = md.run(types.SimpleNamespace(data_dir="x"), {}, lambda m: None)
+    assert "error" not in r, r
+    keys = {x["key"] for x in r["rows"] if x["both"]}
+    assert "d1|lo|1|all|1|r" in keys or "d1|lo|1|all|1|h" in keys
+    assert r["book"]["by_hold"] and r["chance"] > 0
+    assert "1日" in md.name_of("d1|lo|1|all|1|r") and "売り" in md.name_of("d1|hi|5|fomc|-1|h")
+
+
+def test_cost_adds_lending_for_shorts():
+    assert md._cost(20, 1, 0.05) == 0.05
+    assert md._cost(20, -1, 0.05) > 0.05 + 0.08

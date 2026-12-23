@@ -1,0 +1,283 @@
+"""小さな偏りさがし（何日も持つ）。研究専用。売買のルールは変えない。
+
+ルネサンス式の③を、日足（全銘柄・5年分）でやる：
+- 毎日、朝の時点で分かっている特徴で全銘柄を並べ、上位2割・下位2割を、寄り付きで買う（または売る）
+- 持つ日数：1日・5日・20日（その日数目の引けで閉じる）
+- 特徴：前の日の値動き・寄りのすき間・5/20/60日の値動き・25日平均からの離れ・1年の高値からの離れ・20日の荒さ・
+  出来高の増え方・決算（営業利益の前年比）・信用残（買い残の重さ・信用倍率）・空売り比率・時価総額・同じ業種とのくらべ
+- 相場の条件：全部・前の日に日経（1321）が上げ／下げ・前の夜の日経先物（CME）が上げ／下げ・
+  隠れマルコフ（1321の日足・状態2つ）の落ち着いた／荒れた・カレンダー（SQの週・月末・月初・ゴトー日・月曜・金曜・FOMC・雇用統計）
+- 市場の上げ下げをそのまま／引いて（同じ金額で全銘柄の平均を売っておく）
+- 前半で選び（回数50以上・費用を引いてプラス・勝率51%以上・t 2以上）、後半で本当に試し、選んだものを全部まとめて回す
+
+正直に数えるための決まり：
+- 持つ期間が重ならないように、5日なら5日ごと、20日なら20日ごとの日だけ入る（重なると t が大きく出すぎる）
+- 前半の売買は、前半のうちに閉じるものだけ
+- 費用：1回 cost%（手数料はゼロ・すべり分）。売りは貸株料（年1.15%）を持つ日数ぶん引く
+"""
+from __future__ import annotations
+
+import math
+
+from .mine import (CAPITAL, MIN_N, calendar_tags, daily_features, daily_tables, night_moves)
+from .mine import MKTS as _MINUTE_MKTS
+
+HOLDS = ((1, "1日（次の引けまで）"), (5, "5日"), (20, "20日"))
+LEND = 1.15              # 売りの貸株料（年 %）
+MIN_TV = 3e8             # 前の20日の平均売買代金が3億円以上
+WARM = 250
+FEATS = (("d1", "前の日の値動き"), ("gap", "寄り付きのすき間（前の日の終値から）"), ("d5", "5日の値動き"),
+         ("d20", "20日の値動き"), ("d60", "60日の値動き"), ("ma25", "25日平均からの離れ"), ("hi52", "1年の高値からの離れ"),
+         ("vol20", "20日の値動きの荒さ"), ("tvr", "前の日の売買代金（20日平均とくらべて）"),
+         ("esurp", "決算（3日以内に発表）の営業利益の前年比"), ("mlong", "信用買い残の重さ（1日の出来高の何日分）"),
+         ("mratio", "信用倍率（買い残÷売り残）"), ("short", "空売り比率（売買内訳）"), ("size", "時価総額"),
+         ("sd5", "5日の値動き（同じ業種の平均とくらべて）"), ("sd20", "20日の値動き（同じ業種の平均とくらべて）"))
+BUCKETS = (("hi", "上位2割"), ("lo", "下位2割"))
+MKTS = (("all", "どの日も"), ("nkup", "前の日に日経（1321）が上げた日"), ("nkdn", "前の日に日経（1321）が下げた日"),
+        ("calm", "隠れマルコフ（日足）で「落ち着いた相場」"), ("rough", "隠れマルコフ（日足）で「荒れた相場」")) + \
+    tuple(x for x in _MINUTE_MKTS if x[0] in ("nup", "ndn", "sqweek", "mend", "mstart", "gotobi", "mon", "fri", "fomc", "nfp"))
+
+
+def name_of(key: str) -> str:
+    fk, bk, h, mk, side, hd = key.split("|")
+    s = (f"「{dict(FEATS)[fk]}」が{dict(BUCKETS)[bk]}の株を、寄り付きで{'買い' if side == '1' else '売り'}・"
+         f"{dict(HOLDS)[int(h)]}持つ")
+    if mk != "all":
+        s += f"（{dict(MKTS)[mk]}）"
+    if hd == "h":
+        s += "・市場の上げ下げを引く"
+    return s
+
+
+def _cost(h: int, side: int, cost: float) -> float:
+    """1回の費用（%）。売りは貸株料を、持つ日数（暦の日数 ≒ 営業日×7/5）ぶん足す。"""
+    return cost + (LEND * h * 7 / 5 / 365 if side < 0 else 0.0)
+
+
+def bench_states(cal: list[str], bench: list, mid: str) -> tuple[dict, dict, str]:
+    """1321 の日足から、{日付: "nkup"/"nkdn"}（前の日の動き）と、隠れマルコフの状態 {日付: "calm"/"rough"}。
+    モデルは前半だけで決め、その日の朝の状態は前の日までの値動きだけで推定する。"""
+    from .hmm import filtered, fit
+    by = {b[0]: b[4] for b in bench}
+    rets, ds = [], []
+    for j in range(1, len(cal)):
+        a, b = by.get(cal[j - 1]), by.get(cal[j])
+        if a and b and a > 0:
+            rets.append(b / a - 1)
+            ds.append(cal[j])
+    nk, hs = {}, {}
+    for j in range(len(ds) - 1):                     # ds[j] の動きは、次の取引日の朝に分かっている
+        nk[ds[j + 1]] = "nkup" if rets[j] > 0 else "nkdn"
+    first = [r for r, d in zip(rets, ds) if d < mid]
+    if len(first) < 200:
+        return nk, hs, "隠れマルコフ（日足）を作れませんでした（1321の日足が足りません）"
+    p = fit(first, 2, 60)
+    calm = min(range(2), key=lambda j: p["var"][j])
+    pr = filtered(rets, p)
+    for j in range(len(ds) - 1):
+        hs[ds[j + 1]] = "calm" if max(range(2), key=lambda q: pr[j][q]) == calm else "rough"
+    return nk, hs, ""
+
+
+def day_groups(i: int, cal: list[str], data: dict, codes: list[str], dfeat: dict, conds: list[str],
+               hold: int, last: int) -> dict:
+    """i 日目の寄りに入って hold 日目の引けで閉じる。{特徴|上下|日数|相場|市場を引くか: [回数, 合計, 上がった, 動かなかった]}
+    last：使ってよい最後の日の番号（前半は前半の中で閉じる）。"""
+    j = i + hold - 1
+    if j > last:
+        return {}
+    rows = []
+    for code in codes:
+        o, c, _t = data[code]
+        a, b = o[i], c[j]
+        if not (a == a and b == b and a > 0 and b > 0):
+            continue
+        f = dfeat.get(code)
+        if f:
+            rows.append((f, b / a - 1))
+    if len(rows) < 50:
+        return {}
+    avg = sum(r[1] for r in rows) / len(rows)
+    out = {}
+    for fk, _n in FEATS:
+        # 値だけで並べる（同じ値のときに、あとの値動きで並ばないように。並ぶと先読みになる）
+        xs = sorted(((r[0][fk], r[1]) for r in rows if r[0].get(fk) is not None), key=lambda x: x[0])
+        if len(xs) < 50:
+            continue
+        q = len(xs) // 5
+        for bk, part in (("lo", xs[:q]), ("hi", xs[-q:])):
+            for hd in ("r", "h"):
+                rs = [r if hd == "r" else r - avg for _v, r in part]
+                n, tot = len(rs), sum(rs)
+                up, zero = sum(1 for x in rs if x > 0), sum(1 for x in rs if x == 0)
+                for mk in conds:
+                    g = out.setdefault(f"{fk}|{bk}|{hold}|{mk}|{hd}", [0, 0.0, 0, 0])
+                    g[0] += n
+                    g[1] += tot
+                    g[2] += up
+                    g[3] += zero
+    return out
+
+
+def _add(acc, g, side, cpct):
+    n = g[0]
+    s = g[1] * side
+    w = g[2] if side > 0 else n - g[2] - g[3]
+    v = s / n - cpct / 100
+    acc[0] += n
+    acc[1] += s
+    acc[2] += w
+    acc[3] += 1
+    acc[4] += v
+    acc[5] += v * v
+
+
+def _stat(acc, cpct):
+    n, s, w, k, sv, sv2 = acc
+    if not n:
+        return dict(n=0, avg=None, net=None, win=None, t=None, days=0)
+    t = None
+    if k >= 5:
+        m = sv / k
+        sd = math.sqrt(max((sv2 - k * m * m) / (k - 1), 0.0)) or 1e-12
+        t = round(m / (sd / math.sqrt(k)), 2)
+    return dict(n=n, avg=round(s / n * 100, 4), net=round(s / n * 100 - cpct, 4), win=round(w / n * 100, 1), t=t, days=k)
+
+
+def run(cfg, p: dict, progress=lambda m: None) -> dict:
+    from .fundamental import _avg_tv
+    cost = float(p.get("cost", 0.05))
+    cal, data, earn, marg, notes, info, short, bench = daily_tables(cfg.data_dir, progress)
+    if len(cal) < WARM + 300:
+        return dict(error=f"日足の日数が足りません（{len(cal)}日）")
+    cal_idx = {d: i for i, d in enumerate(cal)}
+    days = list(range(WARM, len(cal)))
+    mid_i = days[len(days) // 2]
+    mid = cal[mid_i]
+    nk, hs, n1 = bench_states(cal, bench, mid)
+    nights, n2 = night_moves(cfg.data_dir, cal[WARM:], progress)
+    tags = calendar_tags(cal)
+    notes = list(notes) + [x for x in (n1, n2) if x]
+
+    def prepare(i):
+        codes = [s for s, (_o, _c, t) in data.items() if (_avg_tv(t, i) or 0) >= MIN_TV]
+        df = daily_features(cal_idx, data, earn, marg, cal[i], codes, info, short)
+        sec: dict = {}
+        for code, f in df.items():
+            o, c, t = data[code]
+            p0, p1, p2 = c[i - 1], c[i - 2], c[i - 61] if i >= 61 else float("nan")
+            f["d1"] = p0 / p1 - 1 if p1 == p1 and p1 > 0 else None
+            f["gap"] = o[i] / p0 - 1 if o[i] == o[i] and o[i] > 0 else None
+            f["d60"] = p0 / p2 - 1 if p2 == p2 and p2 > 0 else None
+            rs = [c[k] / c[k - 1] - 1 for k in range(i - 20, i) if c[k] == c[k] and c[k - 1] == c[k - 1] and c[k - 1] > 0]
+            if len(rs) >= 15:
+                m = sum(rs) / len(rs)
+                f["vol20"] = math.sqrt(sum((x - m) ** 2 for x in rs) / (len(rs) - 1))
+            a = _avg_tv(t, i)
+            f["tvr"] = t[i - 1] / a if a and t[i - 1] == t[i - 1] else None
+            if f.get("_sec"):
+                sec.setdefault(f["_sec"], []).append(f)
+        for fs in sec.values():
+            if len(fs) < 3:
+                continue
+            for k, ok in (("d5", "sd5"), ("d20", "sd20")):
+                xs = [x[k] for x in fs if x.get(k) is not None]
+                if len(xs) >= 3:
+                    m = sum(xs) / len(xs)
+                    for x in fs:
+                        if x.get(k) is not None:
+                            x[ok] = x[k] - m
+        d = cal[i]
+        conds = ["all"] + [x for x in (nk.get(d), hs.get(d), nights.get(d)) if x] + \
+            [x for x in tags.get(d, ()) if x in dict(MKTS)]
+        return list(df), df, conds
+
+    acc: dict = {}
+    book_days: dict = {h: [] for h, _n in HOLDS}
+    second_g: list = []                    # 後半の日ごとの集計（2回目の計算を省くため、選ぶ前のものを日数の決まりに合わせて持つ）
+    for step, i in enumerate(days):
+        if step % 50 == 0:
+            progress(f"{cal[i]} を計算しています（{step + 1}/{len(days)}日）")
+        todo = [h for h, _n in HOLDS if (i - WARM) % h == 0]   # 持つ期間が重ならない日だけ
+        if not todo:
+            continue
+        codes, df, conds = prepare(i)
+        h2 = 0 if i < mid_i else 1
+        last = mid_i - 1 if h2 == 0 else len(cal) - 1
+        for h in todo:
+            g = day_groups(i, cal, data, codes, df, conds, h, last)
+            for k, x in g.items():
+                a = acc.get(k)
+                if a is None:
+                    a = acc[k] = [[[0, 0.0, 0, 0, 0.0, 0.0] for _ in range(2)] for _ in range(2)]
+                _add(a[0][h2], x, 1, _cost(h, 1, cost))
+                _add(a[1][h2], x, -1, _cost(h, -1, cost))
+            if h2 == 1 and g:
+                second_g.append((h, i, {k: (x[0], x[1], x[2], x[3]) for k, x in g.items()}))
+    years = (len(cal) - mid_i) / 245
+    rows = []
+    for k, a in acc.items():
+        fk, bk, h, mk, hd = k.split("|")
+        for si, side in enumerate((1, -1)):
+            cp = _cost(int(h), side, cost)
+            fa, fb = _stat(a[si][0], cp), _stat(a[si][1], cp)
+            picked = fa["n"] >= MIN_N and (fa["net"] or 0) > 0 and (fa["win"] or 0) >= 51 and (fa["t"] or 0) >= 2
+            full = f"{fk}|{bk}|{h}|{mk}|{side}|{hd}"
+            rows.append(dict(key=full, base=k, side=side, hold=int(h), name=name_of(full), first=fa, second=fb, picked=picked,
+                             both=picked and (fb["net"] or 0) > 0,
+                             # 100万円をこのパターンだけに使ったとき（持つ期間ごとに入れ替え）の、後半の1年あたりの円
+                             yen_year=round(a[si][1][4] * CAPITAL / years) if a[si][1][3] and years else None))
+    picked = [r for r in rows if r["picked"]]
+    want = {}
+    for r in picked:
+        want.setdefault(r["hold"], set()).add((r["base"], r["side"]))
+    # 選んだものを全部まとめて後半に回す：100万円を3つの持つ日数に同じだけ分け、それぞれの期間ごとに、その日の売買に分ける
+    per_h = {h: [] for h, _n in HOLDS}
+    tot_n = tot_w = 0
+    for h, i, g in second_g:
+        n = s = w = 0
+        for base, side in want.get(h, ()):
+            x = g.get(base)
+            if not x or not x[0]:
+                continue
+            n += x[0]
+            s += x[1] * side - x[0] * _cost(h, side, cost) / 100
+            w += x[2] if side > 0 else x[0] - x[2] - x[3]
+        if n:
+            per_h[h].append((cal[i], s / n))
+            tot_n += n
+            tot_w += w
+    sleeves = [h for h in per_h if per_h[h]]
+    book = dict(patterns=len(picked), n=tot_n)
+    by_hold = []
+    for h, _n in HOLDS:
+        xs = [v for _d, v in per_h[h]]
+        if not xs:
+            continue
+        m = sum(xs) / len(xs)
+        sd = math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) if len(xs) > 1 else 0
+        by_hold.append(dict(hold=h, name=dict(HOLDS)[h], periods=len(xs), avg=round(m * 100, 4),
+                            plus=sum(1 for x in xs if x > 0), t=round(m / (sd / math.sqrt(len(xs))), 2) if sd else None,
+                            yen_year=round(sum(xs) * CAPITAL / years) if years else None,
+                            patterns=len(want.get(h, ()))))
+    if sleeves:
+        eq = {}
+        for h in sleeves:
+            for d, v in per_h[h]:
+                eq[d] = eq.get(d, 0.0) + v * CAPITAL / len(sleeves)
+        cur = peak = dd = 0.0
+        for d in sorted(eq):
+            cur += eq[d]
+            peak = max(peak, cur)
+            dd = max(dd, peak - cur)
+        book.update(win=round(tot_w / tot_n * 100, 1) if tot_n else None, max_dd=round(dd), worst=round(min(eq.values())),
+                    yen_year=round(cur / years) if years else None, by_hold=by_hold)
+    picked.sort(key=lambda r: -(r["yen_year"] if r["yen_year"] is not None else -1e18))
+    for r in picked:
+        r.pop("base", None)
+    hedged = [r for r in rows if r["key"].endswith("|h")]
+    return dict(title=f"小さな偏りさがし（何日も持つ） {cal[WARM]}〜{cal[-1]}", cost=cost, lend=LEND, patterns=len(rows),
+                picked=len(picked), chance=round(len(rows) * 0.025), passed=sum(1 for r in picked if r["both"]),
+                picked_hedged=sum(1 for r in hedged if r["picked"]), passed_hedged=sum(1 for r in hedged if r["both"]),
+                book=book, rows=picked[:400], half=[cal[WARM], mid, cal[-1]], days=len(days), note="　".join(notes),
+                min_tv=MIN_TV, capital=CAPITAL)

@@ -39,7 +39,7 @@ def start(data_dir, kind: str, params: dict, config: str | None = None) -> dict:
     global _proc, _job
     if _proc is not None and _proc.poll() is None:
         return dict(ok=False, message="別の検証を実行中です。終わってからもう一度押してください")
-    if kind not in ("day", "tdnet", "board", "sim", "boardsim", "boardread", "algoread", "combo", "pretrain", "prob", "turtle", "reversal", "diplong", "seasonal", "scan", "fundamental", "blend", "hmmtest", "hmmmin", "hmmall", "mine"):
+    if kind not in ("day", "tdnet", "board", "sim", "boardsim", "boardread", "algoread", "combo", "pretrain", "prob", "turtle", "reversal", "diplong", "seasonal", "scan", "fundamental", "blend", "hmmtest", "hmmmin", "hmmall", "mine", "mined"):
         return dict(ok=False, message="種類が正しくありません")
     d = lab_dir(data_dir)
     job_id = datetime.now(JST).strftime("%Y%m%d_%H%M%S") + "_" + kind
@@ -108,7 +108,7 @@ def run_job(cfg, job_path: str) -> int:
             pass
 
     fn = dict(day=run_day, tdnet=run_tdnet, board=run_board, sim=run_sim, boardsim=run_boardsim,
-              boardread=run_boardread, algoread=run_algoread, combo=run_combo, pretrain=run_pretrain, prob=run_prob, turtle=run_turtle, reversal=run_reversal, diplong=run_diplong, seasonal=run_seasonal, scan=run_scan, fundamental=run_fundamental, blend=run_blend, hmmtest=run_hmmtest, hmmmin=run_hmmmin, hmmall=run_hmmall, mine=run_mine)[job["kind"]]
+              boardread=run_boardread, algoread=run_algoread, combo=run_combo, pretrain=run_pretrain, prob=run_prob, turtle=run_turtle, reversal=run_reversal, diplong=run_diplong, seasonal=run_seasonal, scan=run_scan, fundamental=run_fundamental, blend=run_blend, hmmtest=run_hmmtest, hmmmin=run_hmmmin, hmmall=run_hmmall, mine=run_mine, mined=run_mined)[job["kind"]]
     out = fn(cfg, job.get("params", {}), progress)
     out.update(id=job["id"], kind=job["kind"], params=job.get("params", {}),
                finished=datetime.now(JST).strftime("%Y-%m-%d %H:%M"))
@@ -674,6 +674,11 @@ def run_turtle(cfg, p: dict, progress=lambda m: None) -> dict:
 
 def run_mine(cfg, p: dict, progress=lambda m: None) -> dict:
     from .mine import run
+    return run(cfg, p, progress)
+
+
+def run_mined(cfg, p: dict, progress=lambda m: None) -> dict:
+    from .minedaily import run
     return run(cfg, p, progress)
 
 
