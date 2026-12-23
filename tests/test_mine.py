@@ -27,3 +27,11 @@ def test_hedged_patterns_remove_the_market():
     pats = day_patterns(data, {}, list(data)[:30])
     assert any(k.endswith("|h") for k in pats)
     assert "市場の上げ下げを引いて" in name_of("ropen|lo|600|fc|all|1|h")
+
+
+def test_hmm_state_is_a_condition():
+    data = {str(7000 + i): _bars(i % 2 == 0) for i in range(30)}
+    data["1321"] = _bars(False)
+    pats = day_patterns(data, {}, list(data)[:30], {600: "rough"})
+    assert "ropen|lo|600|fc|rough|1|r" in pats and "ropen|lo|630|fc|rough|1|r" not in pats
+    assert "荒れた相場" in name_of("ropen|lo|600|fc|rough|1|r")

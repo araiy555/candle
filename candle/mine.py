@@ -1,7 +1,8 @@
 """小さな偏りさがし（研究専用）：ルネサンス式。勝率51〜55%くらいの小さな偏りを何百種類も見つけて、全部まとめて回したら期待値はどうか。
 
-パターン ＝ 特徴（10種類）× 上位2割／下位2割 × 時刻（30分ごと9つ）× 持つ時間（30分・引けまで）× 向き（買い・売り）× 相場（全部・上げ・下げ）
-  × 市場の上げ下げ（そのまま／引いて＝同じ金額で全銘柄の平均を売っておく）→ 約4,000 パターン
+パターン ＝ 特徴（10種類）× 上位2割／下位2割 × 時刻（30分ごと9つ）× 持つ時間（30分・引けまで）× 向き（買い・売り）× 相場（全部・上げ・下げ・隠れマルコフの落ち着いた／荒れた）
+  × 市場の上げ下げ（そのまま／引いて＝同じ金額で全銘柄の平均を売っておく）→ 約6,800 パターン
+  相場の条件には、隠れマルコフで推定した「落ち着いた相場／荒れた相場」も入れる（シモンズのやり方の①②を③につなぐ）
 
 1. 銘柄は「前の日の売買代金が3億円以上の全銘柄」（S3 の全銘柄の分足から。その日に動いた銘柄を後から選ばない）
 2. 各時刻で、その時刻までの1分足だけから特徴を計算し、銘柄の中で上位2割・下位2割に分ける
@@ -21,7 +22,7 @@ import math
 
 from .s3lab import INDEX_PROXY, _is_etf, available_days, minute_day, s3_dir
 
-VERSION = 3
+VERSION = 4
 MIN_VALUE = 3e8          # 前の日の売買代金が3億円以上の全銘柄（ETF は除く）
 CAPITAL = 1_000_000
 TIMES = [9 * 60 + 30, 10 * 60, 10 * 60 + 30, 11 * 60, 12 * 60 + 30, 13 * 60, 13 * 60 + 30, 14 * 60, 14 * 60 + 30]
@@ -31,7 +32,8 @@ FEATURES = (("r5", "直前5分の値動き"), ("r30", "直前30分の値動き")
             ("vola", "直前30分の値動きの荒さ"))
 BUCKETS = (("hi", "上位2割"), ("lo", "下位2割"))
 HOLDS = (("f30", "30分持つ"), ("fc", "引けまで持つ"))
-MKTS = (("all", ""), ("up", "日経が寄りから上げている日"), ("dn", "日経が寄りから下げている日"))
+MKTS = (("all", ""), ("up", "日経が寄りから上げている日"), ("dn", "日経が寄りから下げている日"),
+        ("calm", "隠れマルコフで「落ち着いた相場」のとき"), ("rough", "隠れマルコフで「荒れた相場」のとき"))
 SIDES = ((1, "買い"), (-1, "売り"))
 MIN_N = 50
 MKT_LINE = 0.003            # 日経（1321）が寄りから ±0.3% 以上で「上げ」「下げ」
@@ -110,7 +112,7 @@ def features(bars: dict, t: int, prev_close, mkt30) -> dict | None:
     return f
 
 
-def day_patterns(data: dict, prev_close: dict, universe: list) -> dict:
+def day_patterns(data: dict, prev_close: dict, universe: list, hstate: dict | None = None) -> dict:
     """1日分。{パターンの番号: [回数, 合計, 勝ち]}（費用を引く前・向きを掛けたあと）。"""
     out: dict = {}
     idx = data.get(INDEX_PROXY) or {}
@@ -153,7 +155,7 @@ def day_patterns(data: dict, prev_close: dict, universe: list) -> dict:
                 for hk, hi in (("f30", 1), ("fc", 2)):
                     for hedge in ("r", "h"):
                         xs = [rows[k][hi] - (avg[hi] if hedge == "h" else 0.0) for k in ks]
-                        for mk in ("all", mkt):
+                        for mk in ("all", mkt, (hstate or {}).get(t)):
                             if mk is None:
                                 continue
                             for side, _sn in SIDES:
@@ -190,6 +192,40 @@ def name_of(key: str) -> str:
     return s + ("［市場の上げ下げを引いて］" if hd and hd[0] == "h" else "")
 
 
+def market_states(data_dir, days: list[str], progress=lambda m: None) -> tuple[dict, str]:
+    """隠れマルコフ（1321 の5分ごとの値動き・出来高・日経とTOPIXの差、状態2つ）で、各日・各時刻の相場の状態。
+    モデルは前半の日だけで決め、状態はその時刻までの5分足だけで推定する。{日付: {時刻(分): "calm"/"rough"}}"""
+    from .hmm import filteredv, fitv, scale, scaler
+    from .hmmminute import build, load_days
+    try:
+        data = load_days(data_dir, days, progress)
+        if len(data) < 60:
+            return {}, f"隠れマルコフの状態を出せませんでした（1321の分足が {len(data)}日分）"
+        progress("隠れマルコフで、各時刻の相場の状態を推定しています")
+        obs, info = build(data)
+        mid = days[len(days) // 2]
+        tr = [o for o, x in zip(obs, info) if x[0] < mid]
+        sc = scaler(tr)
+        p = fitv(scale(tr, sc), k=2, iters=30)
+        st = filteredv(scale(obs, sc), p)
+        slots = {d: sorted(k for k in a if k in b) for d, (a, b) in data.items()}
+        by_day: dict = {}
+        for (d, n, *_f), s in zip(info, st):
+            end = 540 + slots[d][n] * 5 + 5                 # その5分足が終わる時刻（分）
+            by_day.setdefault(d, []).append((end, "calm" if s == 0 else "rough"))
+        out = {}
+        for d, xs in by_day.items():
+            m = {}
+            for t in TIMES:
+                last = [v for e, v in xs if e <= t]
+                if last:
+                    m[t] = last[-1]
+            out[d] = m
+        return out, ""
+    except Exception as e:
+        return {}, f"隠れマルコフの状態を出せませんでした（{e}）"
+
+
 def run(cfg, p: dict, progress=lambda m: None) -> dict:
     cost = float(p.get("cost", 0.05))
     progress("S3にある日付を調べています")
@@ -198,6 +234,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         return dict(error=f"日数が足りません（{len(days)}日）")
     cache = s3_dir(cfg.data_dir) / "mine"
     cache.mkdir(parents=True, exist_ok=True)
+    hmm_states, hmm_note = market_states(cfg.data_dir, days, progress)
     per_day: dict = {}
     prev_close: dict = {}
     prev_top: list = []
@@ -220,7 +257,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 uni = prev_top
                 value, lastc, raw = read_all(cfg.data_dir, d, set(uni))
                 data = {c: {m: (b[0], b[3], b[4]) for m, b in bm.items()} for c, bm in raw.items()}
-                pats = day_patterns(data, prev_close, uni) if uni else {}
+                pats = day_patterns(data, prev_close, uni, hmm_states.get(d)) if uni else {}
                 top = sorted((c for c, v in value.items() if v >= MIN_VALUE and not _is_etf(c)), key=lambda c: -value[c])
                 got = dict(v=VERSION, pats=pats, top=top, closes={c: lastc[c] for c in top if c in lastc},
                            used=sum(1 for c in uni if c in data), wanted=len(uni))
@@ -286,4 +323,4 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     return dict(title=f"小さな偏りさがし {ds[0]}〜{ds[-1]}", cost=cost, patterns=len(rows), picked=len(picked), chance=chance,
                 picked_hedged=sum(1 for r in hedged if r["picked"]), passed_hedged=sum(1 for r in hedged if r["both"]),
                 passed=sum(1 for r in picked if r["both"]), book=book, rows=picked[:400], half=[ds[0], mid, ds[-1]],
-                days=len(ds), coverage=round(used / wanted * 100, 1) if wanted else None, min_value=MIN_VALUE, capital=CAPITAL)
+                days=len(ds), coverage=round(used / wanted * 100, 1) if wanted else None, hmm_note=hmm_note, min_value=MIN_VALUE, capital=CAPITAL)
