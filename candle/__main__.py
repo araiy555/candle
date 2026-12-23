@@ -77,13 +77,37 @@ def run_app(cfg, open_browser: bool = False) -> int:
     print("モードの切り替えと設定は管理画面で行います。起動直後は「通知のみ」です。")
     print("この画面を閉じると、プログラムが止まります。")
     if open_browser:
-        import webbrowser
-        webbrowser.open(url)
+        open_page(url)
     try:
         asyncio.run(run_collector(cfg, app=app))
     except KeyboardInterrupt:
         pass
     return 0
+
+
+def chrome_path() -> str | None:
+    """Windows に入っている Chrome の場所（無ければ None）。"""
+    import os
+    for base in (os.environ.get("PROGRAMFILES"), os.environ.get("PROGRAMFILES(X86)"), os.environ.get("LOCALAPPDATA")):
+        if base:
+            p = os.path.join(base, "Google", "Chrome", "Application", "chrome.exe")
+            if os.path.exists(p):
+                return p
+    return None
+
+
+def open_page(url: str) -> None:
+    """画面を Chrome で開く。Chrome が無ければ、いつものブラウザで開く。"""
+    import subprocess
+    import webbrowser
+    exe = chrome_path()
+    if exe:
+        try:
+            subprocess.Popen([exe, url])
+            return
+        except OSError:
+            pass
+    webbrowser.open(url)
 
 
 def order_check(cfg) -> int:
