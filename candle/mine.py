@@ -555,39 +555,50 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                              # 100万円を、そのパターンのその日の売買に同じ金額ずつ分けたときの、後半の1年あたりの円
                              yen_year=round(a[si][1][4] * CAPITAL / years) if a[si][1][3] and years else None))
     picked = [r for r in rows if r["picked"]]
-    # 2回目：選んだパターンを全部まとめて後半に回す
+    # 2回目：選んだパターンを全部まとめて後半に回す（全部／市場の上げ下げを引いたものだけ）
     want = {(r["base"], r["side"]) for r in picked}
-    book_days = []
+    bdays = {"all": [], "h": []}
     for d in second:
-        n = s = w = 0
+        got = {v: [0, 0.0, 0] for v in bdays}
         pats = _load(cache / f"{d}.json.gz")["pats"]
         for base, side in want:
             g = pats.get(base)
             if not g or not g[0]:
                 continue
-            n += g[0]
-            s += g[1] * side - g[0] * cost / 100
-            w += g[2] if side > 0 else g[0] - g[2] - g[3]
-        if n:
-            book_days.append((n, s, w))
-    bn = sum(x[0] for x in book_days)
-    book = dict(patterns=len(picked), n=bn)
-    if bn:
-        bs = sum(x[1] for x in book_days)
-        per = [x[1] / x[0] for x in book_days]
-        m = sum(per) / len(per)
-        sd = math.sqrt(sum((x - m) ** 2 for x in per) / (len(per) - 1)) if len(per) > 1 else 0
-        eq = peak = dd = 0.0
-        for x in per:
-            eq += x
-            peak = max(peak, eq)
-            dd = max(dd, peak - eq)
-        book.update(max_dd=round(dd * CAPITAL), worst_day=round(min(per) * CAPITAL), net=round(bs / bn * 100, 4), win=round(sum(x[2] for x in book_days) / bn * 100, 1),
-                    per_day=round(bn / len(second), 1), plus_days=sum(1 for x in book_days if x[1] > 0), days=len(book_days),
-                    t=round(m / (sd / math.sqrt(len(per))), 2) if sd else None,
-                    # 100万円を、その日の売買全部に同じ金額ずつ分けたとき（同時に持つ分も含めて、資金は100万円まで）
-                    yen_day=round(sum(per) * CAPITAL / len(second)),
-                    yen_year=round(sum(per) * CAPITAL / years) if years else None)
+            for v in ("all", "h") if base.endswith("|h") else ("all",):
+                got[v][0] += g[0]
+                got[v][1] += g[1] * side - g[0] * cost / 100
+                got[v][2] += g[2] if side > 0 else g[0] - g[2] - g[3]
+        for v, x in got.items():
+            if x[0]:
+                bdays[v].append((d, *x))
+
+    def make_book(v):
+        book_days = bdays[v]
+        bn = sum(x[1] for x in book_days)
+        out = dict(patterns=sum(1 for base, _s in want if v == "all" or base.endswith("|h")), n=bn)
+        if bn:
+            bs = sum(x[2] for x in book_days)
+            per = [x[2] / x[1] for x in book_days]
+            m = sum(per) / len(per)
+            sd = math.sqrt(sum((x - m) ** 2 for x in per) / (len(per) - 1)) if len(per) > 1 else 0
+            eq = peak = dd = 0.0
+            yearly: dict = {}
+            for (d, *_x), x in zip(book_days, per):
+                eq += x
+                peak = max(peak, eq)
+                dd = max(dd, peak - eq)
+                yearly[d[:4]] = yearly.get(d[:4], 0.0) + x * CAPITAL
+            out.update(max_dd=round(dd * CAPITAL), worst_day=round(min(per) * CAPITAL), net=round(bs / bn * 100, 4),
+                       win=round(sum(x[3] for x in book_days) / bn * 100, 1),
+                       per_day=round(bn / len(second), 1), plus_days=sum(1 for x in book_days if x[2] > 0), days=len(book_days),
+                       t=round(m / (sd / math.sqrt(len(per))), 2) if sd else None,
+                       # 100万円を、その日の売買全部に同じ金額ずつ分けたとき（同時に持つ分も含めて、資金は100万円まで）
+                       yen_day=round(sum(per) * CAPITAL / len(second)),
+                       yen_year=round(sum(per) * CAPITAL / years) if years else None,
+                       yearly={y: round(x) for y, x in sorted(yearly.items())})
+        return out
+    book, book_h = make_book("all"), make_book("h")
     picked.sort(key=lambda r: -(r["yen_year"] if r["yen_year"] is not None else -1e18))
     for r in picked:
         r.pop("base", None)
@@ -595,6 +606,6 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     chance = round(len(rows) * 0.025)                   # 偏りが全く無くても、t が2以上になるのは約2.5%
     return dict(title=f"小さな偏りさがし {ds[0]}〜{ds[-1]}", cost=cost, patterns=len(rows), picked=len(picked), chance=chance,
                 picked_hedged=sum(1 for r in hedged if r["picked"]), passed_hedged=sum(1 for r in hedged if r["both"]),
-                passed=sum(1 for r in picked if r["both"]), book=book, rows=picked[:400], half=[ds[0], mid, ds[-1]],
+                passed=sum(1 for r in picked if r["both"]), book=book, book_h=book_h, rows=picked[:400], half=[ds[0], mid, ds[-1]],
                 days=len(ds), coverage=round(used / wanted * 100, 1) if wanted else None, hmm_note="　".join(notes),
                 min_value=MIN_VALUE, capital=CAPITAL)
