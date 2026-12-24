@@ -49,8 +49,9 @@ def _session(last: int) -> list[int]:
     return list(range(540, 691)) + list(range(750, last + 1))
 
 
-def read_day(data_dir, day: str, universe: set | None):
-    """その日の全銘柄：売買代金（全部）と、universe の銘柄＋1321の1分足 {分: (始,高,安,終,出来高,売買代金)}。"""
+def read_day(data_dir, day: str, universe: set | None, slim: bool = False):
+    """その日の全銘柄：売買代金（全部）と、universe の銘柄＋1321の1分足 {分: (始,高,安,終,出来高,売買代金)}。
+    slim=True なら {分: (始,終,出来高)}（メモリを減らす）。"""
     d = s3_dir(data_dir)
     files = day_files(d, day)
     value: dict = {}
@@ -85,7 +86,8 @@ def read_day(data_dir, day: str, universe: set | None):
                         continue
                     try:
                         m = int(t[:2]) * 60 + int(t[3:5])
-                        bars.setdefault(code, {})[m] = (float(r[io]), float(r[ih]), float(r[il]), c, v, va)
+                        bars.setdefault(code, {})[m] = ((float(r[io]), c, v) if slim else
+                                                        (float(r[io]), float(r[ih]), float(r[il]), c, v, va))
                     except (ValueError, IndexError):
                         continue
     finally:

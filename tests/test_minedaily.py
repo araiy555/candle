@@ -41,3 +41,11 @@ def test_minedaily_finds_planted_edge(monkeypatch):
 def test_cost_adds_lending_for_shorts():
     assert md._cost(20, 1, 0.05) == 0.05
     assert md._cost(20, -1, 0.05) > 0.05 + 0.08
+
+
+def test_run_here_writes_a_result_the_lab_page_can_list(tmp_path, monkeypatch):
+    from candle import lab
+    monkeypatch.setattr(lab, "run_mined", lambda cfg, p, progress: (progress("計算中"), dict(title="t", rows=[]))[1])
+    assert lab.run_here(types.SimpleNamespace(data_dir=tmp_path), "mined", dict(cost=0.05)) == 0
+    got = lab.results(tmp_path, "mined")
+    assert got and got[0]["title"] == "t"

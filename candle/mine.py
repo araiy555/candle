@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import csv
+import gc
 import gzip
 import json
 import math
@@ -506,8 +507,10 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             try:
                 from .scan import read_day as read_all
                 uni = prev_top
-                value, lastc, raw = read_all(cfg.data_dir, d, set(uni))
-                data = {c: {m: (b[0], b[3], b[4]) for m, b in bm.items()} for c, bm in raw.items()}
+                value, lastc, data = read_all(cfg.data_dir, d, set(uni), slim=True)
+                for c, bm in data.items():                      # 念のため（slim でない読み方のとき）
+                    if bm and len(next(iter(bm.values()))) != 3:
+                        data[c] = {m: (b[0], b[3], b[4]) for m, b in bm.items()}
                 dfeat = daily_features(*tables[:4], d, uni, tables[4], tables[5]) if tables else {}
                 pats = day_patterns(data, prev_close, uni, hmm_states.get(d), dfeat, nights.get(d), cal_tags.get(d)) if uni else {}
                 top = sorted((c for c, v in value.items() if v >= MIN_VALUE and not _is_etf(c)), key=lambda c: -value[c])
@@ -516,6 +519,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                            used=sum(1 for c in uni if c in data), wanted=len(uni))
                 with gzip.open(path, "wt", encoding="utf-8") as f:
                     json.dump(got, f, separators=(",", ":"))
+                del data, value, lastc, pats, dfeat                # 次の日を読む前にメモリを空ける
+                gc.collect()
             except Exception as e:
                 progress(f"{d} を読めませんでした（{e}）")
                 prev_top, prev_close = [], {}
@@ -525,6 +530,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         prev_top, prev_close = got["top"], got["closes"]
         if got["pats"]:
             ok_days.append(d)
+    del tables, hmm_states, nights, cal_tags                  # 読み終わったら、日足などはもう使わない
+    gc.collect()
     ds = ok_days
     if len(ds) < 40:
         return dict(error=f"計算できた日が足りません（{len(ds)}日）")

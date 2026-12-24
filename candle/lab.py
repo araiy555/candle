@@ -95,13 +95,25 @@ def result(data_dir, job_id: str) -> dict | None:
         return None
 
 
-def run_job(cfg, job_path: str) -> int:
+def run_here(cfg, kind: str, params: dict) -> int:
+    """検証を、この窓（このプロセス）でそのまま回す。kabuステーションは要らない。結果は検証画面の「前の結果」に出る。"""
+    d = lab_dir(cfg.data_dir)
+    job_id = datetime.now(JST).strftime("%Y%m%d_%H%M%S") + "_" + kind
+    job = d / f"{job_id}.job.json"
+    job.write_text(json.dumps(dict(kind=kind, params=params, id=job_id), ensure_ascii=False), encoding="utf-8")
+    print(f"検証「{kind}」を始めます。この窓は閉じないでください（途中で止めても、読んだ日は次から速い）", flush=True)
+    return run_job(cfg, str(job), echo=True)
+
+
+def run_job(cfg, job_path: str, echo: bool = False) -> int:
     """lab-run コマンドの中身（別プロセスで動く）。"""
     job = json.loads(Path(job_path).read_text(encoding="utf-8"))
     base = Path(job_path).with_name(job["id"])
     prog = base.with_suffix(".progress")
 
     def progress(msg: str) -> None:
+        if echo:
+            print(datetime.now(JST).strftime("%H:%M"), msg, flush=True)
         try:
             prog.write_text(msg, encoding="utf-8")
         except OSError:
@@ -113,7 +125,7 @@ def run_job(cfg, job_path: str) -> int:
     out.update(id=job["id"], kind=job["kind"], params=job.get("params", {}),
                finished=datetime.now(JST).strftime("%Y-%m-%d %H:%M"))
     base.with_suffix(".result.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
-    progress("完了")
+    progress("完了" if "error" not in out else f"できませんでした：{out['error']}")
     return 0
 
 
