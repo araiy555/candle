@@ -483,12 +483,14 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     need = [d for d in days if _load(cache / f"{d}.json.gz") is None]
     hmm_states = nights = {}
     tables = None
+    progress(f"読み終わっている日：{len(days) - len(need)}/{len(days)}日。残り {len(need)}日を読みます"
+             f"（その前に、準備として隠れマルコフ・日足・決算などを読みます）")
     if need:
-        hmm_states, n1 = market_states(cfg.data_dir, days, progress)
-        nights, n2 = night_moves(cfg.data_dir, days, progress)
+        hmm_states, n1 = market_states(cfg.data_dir, days, lambda m: progress("準備：" + m))
+        nights, n2 = night_moves(cfg.data_dir, days, lambda m: progress("準備：" + m))
         notes += [x for x in (n1, n2) if x]
         try:
-            cal, ddata, earn, marg, n3, info, short, _bench = daily_tables(cfg.data_dir, progress)
+            cal, ddata, earn, marg, n3, info, short, _bench = daily_tables(cfg.data_dir, lambda m: progress("準備：" + m))
             tables = ({d: i for i, d in enumerate(cal)}, ddata, earn, marg, info, short)
             notes += n3
         except Exception as e:
