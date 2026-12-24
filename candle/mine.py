@@ -26,10 +26,12 @@ import gc
 import gzip
 import json
 import math
+import time
+import os
 
 from .s3lab import INDEX_PROXY, _is_etf, available_days, minute_day, s3_dir
 
-VERSION = 7
+VERSION = 8
 MIN_VALUE = 3e8          # 前の日の売買代金が3億円以上の全銘柄（ETF は除く）
 CAPITAL = 1_000_000
 TIMES = [9 * 60 + 30, 10 * 60, 10 * 60 + 30, 11 * 60, 12 * 60 + 30, 13 * 60, 13 * 60 + 30, 14 * 60, 14 * 60 + 30]
@@ -462,6 +464,57 @@ def night_moves(data_dir, days: list[str], progress=lambda m: None) -> tuple[dic
     return out, ""
 
 
+WORKERS = 3              # 同時に読む日の数（メモリは1つあたり数百MB）
+
+
+def _work(args) -> str:
+    """1日分を S3 から読んで、パターンを数えて保存する（別のプロセスでも動く）。失敗したら理由を返す。"""
+    data_dir, d, uni, prev_close, hstate, dfeat, night, cals, path = args
+    try:
+        from .scan import read_day as read_all
+        _value, _lastc, data = read_all(data_dir, d, set(uni), slim=True)
+        for c, bm in data.items():                      # 念のため（slim でない読み方のとき）
+            if bm and len(next(iter(bm.values()))) != 3:
+                data[c] = {m: (b[0], b[3], b[4]) for m, b in bm.items()}
+        pats = day_patterns(data, prev_close, uni, hstate, dfeat, night, cals) if uni else {}
+        got = dict(v=VERSION, pats={k: [g[0], round(g[1], 6), g[2], g[3]] for k, g in pats.items()},
+                   used=sum(1 for c in uni if c in data), wanted=len(uni))
+        tmp = path + ".part"
+        with gzip.open(tmp, "wt", encoding="utf-8") as f:
+            json.dump(got, f, separators=(",", ":"))
+        os.replace(tmp, path)
+        return ""
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+
+def _run_parallel(jobs, workers: int):
+    """(日付, 失敗の理由) を終わった順に返す。同時に動かすのは workers 日まで（メモリを使いすぎないように）。"""
+    if workers <= 1:
+        for a in jobs:
+            yield a[1], _work(a)
+        return
+    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        running = {}
+        it = iter(jobs)
+        while True:
+            while len(running) < workers:
+                a = next(it, None)
+                if a is None:
+                    break
+                running[ex.submit(_work, a)] = a[1]
+            if not running:
+                return
+            fin, _ = wait(running, return_when=FIRST_COMPLETED)
+            for fu in fin:
+                d = running.pop(fu)
+                try:
+                    yield d, fu.result()
+                except Exception as e:
+                    yield d, f"{type(e).__name__}: {e}"
+
+
 def _load(path):
     try:
         with gzip.open(path, "rt", encoding="utf-8") as f:
@@ -496,40 +549,56 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         except Exception as e:
             notes.append(f"日足・決算・信用残を使えませんでした（{e}）")
     cal_tags = calendar_tags(days)
-    prev_close: dict = {}
-    prev_top: list = []
+    if need and tables:
+        # 日足（S3）から、その日の銘柄（前の日の売買代金3億円以上）と前の日の終値が分かるので、
+        # 日ごとに独立して、いくつかの日を同時に読める（S3から取る待ち時間と計算を重ねる）
+        cal_idx, ddata = tables[0], tables[1]
+        workers = max(1, int(p.get("workers", WORKERS)))
+
+        def jobs():
+            for d in need:
+                i = cal_idx.get(d)
+                if i is None or i < 1:
+                    uni, pc = [], {}
+                else:
+                    uni = [s for s, (_o, c, t) in ddata.items() if t[i - 1] == t[i - 1] and t[i - 1] >= MIN_VALUE]
+                    pc = {s: ddata[s][1][i - 1] for s in uni if ddata[s][1][i - 1] == ddata[s][1][i - 1]}
+                dfeat = daily_features(*tables[:4], d, uni, tables[4], tables[5])
+                yield (str(cfg.data_dir), d, uni, pc, hmm_states.get(d), dfeat, nights.get(d), cal_tags.get(d),
+                       str(cache / f"{d}.json.gz"))
+        t0 = time.time()
+        done = 0
+        for d, err in _run_parallel(jobs(), workers):
+            done += 1
+            left = (time.time() - t0) / done * (len(need) - done) / 60
+            progress(f"{d} を読みました（{done}/{len(need)}日・同時に{workers}日ずつ・残り約{left:.0f}分）"
+                     if not err else f"{d} を読めませんでした（{err}）")
     used = wanted = 0
     ok_days = []
+    prev_close: dict = {}
+    prev_top: list = []
     for i, d in enumerate(days):
         path = cache / f"{d}.json.gz"
         got = _load(path)
-        if got is None:
-            progress(f"{d} を S3 から読んでいます（{i + 1}/{len(days)}日。全銘柄なので初めての日は1日1〜2分。"
-                     f"途中で止めても、読んだ日は次から速い）")
+        if got is None and not tables:
+            # 日足が使えないときは、前の日の分足から銘柄を決める（1日ずつ順番に）
+            progress(f"{d} を S3 から読んでいます（{i + 1}/{len(days)}日）")
             try:
                 from .scan import read_day as read_all
-                uni = prev_top
-                value, lastc, data = read_all(cfg.data_dir, d, set(uni), slim=True)
-                for c, bm in data.items():                      # 念のため（slim でない読み方のとき）
-                    if bm and len(next(iter(bm.values()))) != 3:
-                        data[c] = {m: (b[0], b[3], b[4]) for m, b in bm.items()}
-                dfeat = daily_features(*tables[:4], d, uni, tables[4], tables[5]) if tables else {}
-                pats = day_patterns(data, prev_close, uni, hmm_states.get(d), dfeat, nights.get(d), cal_tags.get(d)) if uni else {}
-                top = sorted((c for c, v in value.items() if v >= MIN_VALUE and not _is_etf(c)), key=lambda c: -value[c])
-                got = dict(v=VERSION, pats={k: [g[0], round(g[1], 6), g[2], g[3]] for k, g in pats.items()}, top=top,
-                           closes={c: lastc[c] for c in top if c in lastc},
-                           used=sum(1 for c in uni if c in data), wanted=len(uni))
-                with gzip.open(path, "wt", encoding="utf-8") as f:
-                    json.dump(got, f, separators=(",", ":"))
-                del data, value, lastc, pats, dfeat                # 次の日を読む前にメモリを空ける
-                gc.collect()
+                value, lastc, _x = read_all(cfg.data_dir, d, set(), slim=True)
+                del _x
+                _work((str(cfg.data_dir), d, prev_top, prev_close, hmm_states.get(d), {}, nights.get(d), cal_tags.get(d),
+                       str(path)))
+                prev_top = [c for c, v in value.items() if v >= MIN_VALUE and not _is_etf(c)]
+                prev_close = {c: lastc[c] for c in prev_top if c in lastc}
+                got = _load(path)
             except Exception as e:
                 progress(f"{d} を読めませんでした（{e}）")
                 prev_top, prev_close = [], {}
-                continue
+        if got is None:
+            continue
         used += got.get("used", 0)
         wanted += got.get("wanted", 0)
-        prev_top, prev_close = got["top"], got["closes"]
         if got["pats"]:
             ok_days.append(d)
     del tables, hmm_states, nights, cal_tags                  # 読み終わったら、日足などはもう使わない

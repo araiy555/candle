@@ -209,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("lab", help="検証を、kabuステーションも candle の画面も使わずに、この窓だけで回す（メモリを節約。結果は検証画面に出る）")
     p.add_argument("kind", help="例：mine（小さな偏りさがし ①1日の中）・mined（②何日も持つ）")
     p.add_argument("--cost", type=float, default=0.05)
+    p.add_argument("--workers", type=int, default=3, help="同時に読む日の数（小さな偏りさがし ①。メモリが少ないPCは 1 か 2）")
     p = sub.add_parser("lab-run", help="検証の計算（管理画面の「検証」から呼ばれる。別プロセス用）")
     p.add_argument("job")
     p = sub.add_parser("lab-tdnet", help="過去約1か月の適時開示の後に株価がどう動いたかを出す（検証画面と同じ計算）")
@@ -477,7 +478,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     elif args.cmd == "lab":
         from .lab import run_here
-        return run_here(cfg, args.kind, dict(cost=args.cost))
+        return run_here(cfg, args.kind, dict(cost=args.cost, workers=args.workers))
     elif args.cmd == "lab-run":
         from .lab import run_job
         return run_job(cfg, args.job)
