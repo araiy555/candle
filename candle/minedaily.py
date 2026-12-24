@@ -250,9 +250,10 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     for r in picked:
         want.setdefault(r["hold"], set()).add((r["base"], r["side"]))
     # 2回目：後半だけ計算し直して、選んだものを全部まとめて回す。
-    # 100万円を3つの持つ日数に同じだけ分け、さらに持つ日数ぶんに分けて毎日入れ替える
-    per_h = {h: [] for h, _n in HOLDS}
-    tot_n = tot_w = 0
+    # 100万円を3つの持つ日数に同じだけ分け、さらに持つ日数ぶんに分けて毎日入れ替える。
+    # 「全部」と「市場の上げ下げを引いたものだけ」の2通り（後半は上げ相場だったので、買いは上げに乗っただけのことがある）
+    per = {(v, h): [] for v in ("all", "h") for h, _n in HOLDS}
+    cnt = {v: [0, 0] for v in ("all", "h")}
     for step, i in enumerate(d for d in days if d >= mid_i):
         if not want:
             break
@@ -261,47 +262,56 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         codes, df, conds = prepare(i)
         for h in want:
             g = day_groups(i, cal, data, codes, df, conds, h, len(cal) - 1)
-            n = s = w = 0
+            got = {v: [0, 0.0, 0] for v in ("all", "h")}
             for base, side in want[h]:
                 x = g.get(base)
                 if not x or not x[0]:
                     continue
-                n += x[0]
-                s += x[1] * side - x[0] * _cost(h, side, cost) / 100
-                w += x[2] if side > 0 else x[0] - x[2] - x[3]
-            if n:
-                per_h[h].append((i, s / n))
-                tot_n += n
-                tot_w += w
-    sleeves = [h for h in per_h if per_h[h]]
-    book = dict(patterns=len(picked), n=tot_n)
-    by_hold = []
-    for h, _n in HOLDS:
-        xs = per_h[h]
-        if not xs:
-            continue
-        blocks: dict = {}
-        for i, v in xs:
-            blocks.setdefault((i - WARM) // h, []).append(v)
-        bm = [sum(v) / len(v) for v in blocks.values()]
-        m = sum(bm) / len(bm)
-        sd = math.sqrt(sum((x - m) ** 2 for x in bm) / (len(bm) - 1)) if len(bm) > 1 else 0
-        by_hold.append(dict(hold=h, name=dict(HOLDS)[h], periods=len(bm), avg=round(sum(v for _i, v in xs) / len(xs) * 100, 4),
-                            plus=sum(1 for x in bm if x > 0), t=round(m / (sd / math.sqrt(len(bm))), 2) if sd else None,
-                            yen_year=round(sum(v for _i, v in xs) * CAPITAL / h / years) if years else None,
-                            patterns=len(want.get(h, ()))))
-    if sleeves:
-        eq = {}
-        for h in sleeves:
-            for i, v in per_h[h]:
-                eq[i] = eq.get(i, 0.0) + v * CAPITAL / h / len(sleeves)
-        cur = peak = dd = 0.0
-        for i in sorted(eq):
-            cur += eq[i]
-            peak = max(peak, cur)
-            dd = max(dd, peak - cur)
-        book.update(win=round(tot_w / tot_n * 100, 1) if tot_n else None, max_dd=round(dd), worst=round(min(eq.values())),
-                    yen_year=round(cur / years) if years else None, by_hold=by_hold)
+                for v in ("all", "h") if base.endswith("|h") else ("all",):
+                    got[v][0] += x[0]
+                    got[v][1] += x[1] * side - x[0] * _cost(h, side, cost) / 100
+                    got[v][2] += x[2] if side > 0 else x[0] - x[2] - x[3]
+            for v, (n, sm, w) in got.items():
+                if n:
+                    per[(v, h)].append((i, sm / n))
+                    cnt[v][0] += n
+                    cnt[v][1] += w
+
+    def make_book(v):
+        npat = {h: sum(1 for base, _s in want.get(h, ()) if v == "all" or base.endswith("|h")) for h, _n in HOLDS}
+        out = dict(patterns=sum(npat.values()), n=cnt[v][0])
+        by_hold = []
+        for h, _n in HOLDS:
+            xs = per[(v, h)]
+            if not xs:
+                continue
+            blocks: dict = {}
+            for i, x in xs:
+                blocks.setdefault((i - WARM) // h, []).append(x)
+            bm = [sum(x) / len(x) for x in blocks.values()]
+            m = sum(bm) / len(bm)
+            sd = math.sqrt(sum((x - m) ** 2 for x in bm) / (len(bm) - 1)) if len(bm) > 1 else 0
+            by_hold.append(dict(hold=h, name=dict(HOLDS)[h], periods=len(bm), avg=round(sum(x for _i, x in xs) / len(xs) * 100, 4),
+                                plus=sum(1 for x in bm if x > 0), t=round(m / (sd / math.sqrt(len(bm))), 2) if sd else None,
+                                yen_year=round(sum(x for _i, x in xs) * CAPITAL / h / years) if years else None, patterns=npat[h]))
+        sleeves = [h for h, _n in HOLDS if per[(v, h)]]
+        if sleeves:
+            eq: dict = {}
+            for h in sleeves:
+                for i, x in per[(v, h)]:
+                    eq[i] = eq.get(i, 0.0) + x * CAPITAL / h / len(sleeves)
+            cur = peak = dd = 0.0
+            yearly: dict = {}
+            for i in sorted(eq):
+                cur += eq[i]
+                peak = max(peak, cur)
+                dd = max(dd, peak - cur)
+                yearly[cal[i][:4]] = yearly.get(cal[i][:4], 0.0) + eq[i]
+            out.update(win=round(cnt[v][1] / cnt[v][0] * 100, 1) if cnt[v][0] else None, max_dd=round(dd),
+                       worst=round(min(eq.values())), yen_year=round(cur / years) if years else None, by_hold=by_hold,
+                       yearly={y: round(x) for y, x in sorted(yearly.items())})
+        return out
+    book, book_h = make_book("all"), make_book("h")
     picked.sort(key=lambda r: -(r["yen_year"] if r["yen_year"] is not None else -1e18))
     for r in picked:
         r.pop("base", None)
@@ -309,5 +319,5 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     return dict(title=f"小さな偏りさがし（何日も持つ） {cal[WARM]}〜{cal[-1]}", cost=cost, lend=LEND, patterns=len(rows),
                 picked=len(picked), chance=round(len(rows) * 0.025), passed=sum(1 for r in picked if r["both"]),
                 picked_hedged=sum(1 for r in hedged if r["picked"]), passed_hedged=sum(1 for r in hedged if r["both"]),
-                book=book, rows=picked[:400], half=[cal[WARM], mid, cal[-1]], days=len(days), note="　".join(notes),
+                book=book, book_h=book_h, rows=picked[:400], half=[cal[WARM], mid, cal[-1]], days=len(days), note="　".join(notes),
                 min_tv=MIN_TV, capital=CAPITAL)
