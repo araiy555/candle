@@ -1,10 +1,10 @@
 """小さな偏りさがし（研究専用）：ルネサンス式。勝率51〜55%くらいの小さな偏りを何百種類も見つけて、全部まとめて回したら期待値はどうか。
 
-パターン ＝ 特徴（21種類）× 上位2割／下位2割 × 時刻（30分ごと9つ）× 持つ時間（30分・引けまで）× 向き（買い・売り）
+パターン ＝ 特徴（20種類）× 上位2割／下位2割 × 時刻（30分ごと9つ）× 持つ時間（30分・引けまで）× 向き（買い・売り）
   × 相場（全部・日経が寄りから上げ／下げ・隠れマルコフの落ち着いた／荒れた・前の夜の日経先物が上げ／下げ・
     SQの週・月末・月初・ゴトー日・月曜・金曜・FOMCの次の日・雇用統計の次の日）
   × 市場の上げ下げ（そのまま／引いて＝同じ金額で全銘柄の平均を売っておく）→ 約50,000 パターン
-- 特徴：分足から10種類（直前の値動き・出来高・VWAP など）＋ 日足（5日・20日の値動き・25日平均・1年の高値）
+- 特徴：分足から9種類（直前の値動き・出来高・VWAP など）＋ 日足（5日・20日の値動き・25日平均・1年の高値）
   ＋ 決算（3日以内に発表した株の営業利益の前年比）＋ 信用残（買い残の重さ・信用倍率）
   ＋ 時価総額・空売り比率（売買内訳）・同じ業種の平均とくらべた値動き。どれも、その時点で分かっている値だけ
 - 相場の条件には、隠れマルコフで推定した状態も入れる（シモンズのやり方の①②を③につなぐ）
@@ -31,13 +31,13 @@ import os
 
 from .s3lab import INDEX_PROXY, _is_etf, available_days, minute_day, s3_dir
 
-VERSION = 8
+VERSION = 9
 MIN_VALUE = 3e8          # 前の日の売買代金が3億円以上の全銘柄（ETF は除く）
 CAPITAL = 1_000_000
 TIMES = [9 * 60 + 30, 10 * 60, 10 * 60 + 30, 11 * 60, 12 * 60 + 30, 13 * 60, 13 * 60 + 30, 14 * 60, 14 * 60 + 30]
 FEATURES = (("r5", "直前5分の値動き"), ("r30", "直前30分の値動き"), ("r60", "直前60分の値動き"), ("ropen", "寄り付きからの値動き"),
             ("gap", "朝の窓（前の日の引けから寄り付き）"), ("act", "直前30分の出来高の多さ（その日の平均とくらべて）"),
-            ("pos", "その日の高値・安値の中の位置"), ("vwap", "VWAPからの離れ"), ("rel30", "直前30分の値動き（日経225とくらべて）"),
+            ("pos", "その日の高値・安値の中の位置"), ("vwap", "VWAPからの離れ"),
             ("vola", "直前30分の値動きの荒さ"),
             # 日足・決算・信用残（前の日までに分かっている値）
             ("d5", "前の日までの5日の値動き"), ("d20", "前の日までの20日の値動き"), ("ma25", "25日平均からの離れ"),
@@ -111,6 +111,38 @@ def read_day(data_dir, day: str, want: set) -> dict:
     return out
 
 
+def _ago(t: int, n: int) -> int:
+    """t 分から、場の時間で n 分前の時刻（昼休み 11:30〜12:30 をとばす）。"""
+    x = t - n
+    if t >= 750 and x < 750:
+        x -= 60
+    return x
+
+
+# 値幅制限（前の日の終値ごとの、1日に動ける幅）。これを大きく超える値は、データのまちがい
+_LIMITS = ((100, 30), (200, 50), (500, 80), (700, 100), (1000, 150), (1500, 300), (2000, 400), (3000, 500), (5000, 700),
+           (7000, 1000), (10000, 1500), (15000, 3000), (20000, 4000), (30000, 5000), (50000, 7000), (70000, 10000),
+           (100000, 15000), (150000, 30000), (200000, 40000), (300000, 50000), (500000, 70000), (700000, 100000),
+           (1000000, 150000))
+
+
+def limit_of(px: float) -> float:
+    for top, w in _LIMITS:
+        if px < top:
+            return w
+    return px * 0.15
+
+
+def bad_bars(bars: dict) -> bool:
+    """その日の分足に、ありえない値（0以下、または、その日の真ん中の値から値幅制限の2倍より離れた値）があるか。"""
+    cs = sorted(b[1] for b in bars.values())
+    if not cs or cs[0] <= 0:
+        return True
+    mid = cs[len(cs) // 2]
+    w = 2 * limit_of(mid)
+    return cs[0] < mid - w or cs[-1] > mid + w or any(not (mid - w <= b[0] <= mid + w) for b in bars.values() if b[0] > 0)
+
+
 def _at(mins: list, bars: dict, t: int):
     """t 分ちょうどまでの最後の終値（無ければ None）。mins は並べた分。"""
     lo, hi = 0, len(mins)
@@ -134,12 +166,14 @@ def features(bars: dict, t: int, prev_close, mkt30) -> dict | None:
         return None
     f = {}
     for key, back in (("r5", 5), ("r30", 30), ("r60", 60)):
-        p = _at(mins, bars, t - 1 - back)
-        f[key] = c / p - 1 if p and p > 0 and t - back > mins[0] else None
+        p = _at(mins, bars, _ago(t, back) - 1)          # 場の時間で back 分前（昼休みをとばす）
+        f[key] = c / p - 1 if p and p > 0 and _ago(t, back) > mins[0] else None
     f["ropen"] = c / op - 1
-    f["gap"] = op / prev_close - 1 if prev_close else None
+    g = op / prev_close - 1 if prev_close else None
+    # 前の日の終値が分割などでずれているとき（値幅制限より大きい窓）は使わない
+    f["gap"] = g if g is not None and abs(op - prev_close) <= limit_of(prev_close) * 1.05 else None
     vol_all = sum(bars[m][2] for m in mins)
-    vol30 = sum(bars[m][2] for m in mins if m >= t - 30)
+    vol30 = sum(bars[m][2] for m in mins if m >= _ago(t, 30))
     span = max(1, len(mins))
     f["act"] = vol30 / (vol_all / span * 30) if vol_all > 0 else None
     closes = [bars[m][1] for m in mins]
@@ -147,8 +181,7 @@ def features(bars: dict, t: int, prev_close, mkt30) -> dict | None:
     f["pos"] = (c - lo) / (hi - lo) if hi > lo else None
     val = sum(bars[m][1] * bars[m][2] for m in mins)
     f["vwap"] = c / (val / vol_all) - 1 if vol_all > 0 else None
-    f["rel30"] = f["r30"] - mkt30 if f["r30"] is not None and mkt30 is not None else None
-    last = [bars[m][1] for m in mins if m >= t - 30]
+    last = [bars[m][1] for m in mins if m >= _ago(t, 30)]
     rs = [last[i] / last[i - 1] - 1 for i in range(1, len(last)) if last[i - 1] > 0]
     if len(rs) >= 10:
         mu = sum(rs) / len(rs)
@@ -159,10 +192,15 @@ def features(bars: dict, t: int, prev_close, mkt30) -> dict | None:
 
 
 def day_patterns(data: dict, prev_close: dict, universe: list, hstate: dict | None = None,
-                 dfeat: dict | None = None, night: str | None = None, cals: list | None = None) -> dict:
+                 dfeat: dict | None = None, night: str | None = None, cals: list | None = None,
+                 diag: dict | None = None) -> dict:
     """1日分。{パターンの番号（向きなし）: [回数, 合計, 上がった回数, 動かなかった回数]}（買いの向き・費用を引く前）。
     売りは、合計の符号を逆にして、上がった回数のかわりに下がった回数を使う（保存を半分にするため）。"""
     out: dict = {}
+    diag = diag if diag is not None else {}
+    bad = {c for c in universe if data.get(c) and bad_bars(data[c])}      # ありえない値のある銘柄は、その日は使わない
+    diag["bad"] = sorted(bad)
+    big = diag.setdefault("big", [])
     idx = data.get(INDEX_PROXY) or {}
     imins = sorted(idx)
     i_open = idx[imins[0]][0] if imins else None
@@ -172,12 +210,12 @@ def day_patterns(data: dict, prev_close: dict, universe: list, hstate: dict | No
         if ic and i_open:
             r = ic / i_open - 1
             mkt = "up" if r >= MKT_LINE else "dn" if r <= -MKT_LINE else None
-        p30 = _at(imins, idx, t - 31) if imins else None
+        p30 = _at(imins, idx, _ago(t, 30) - 1) if imins else None
         mkt30 = ic / p30 - 1 if ic and p30 else None
         rows = []
         for code in universe:
             bars = data.get(code)
-            if not bars:
+            if not bars or code in bad:
                 continue
             f = features(bars, t, prev_close.get(code), mkt30)
             if f is None:
@@ -191,6 +229,8 @@ def day_patterns(data: dict, prev_close: dict, universe: list, hstate: dict | No
             if not c or mins[-1] < t + 29:
                 continue
             rows.append((f, later / c - 1, last / c - 1))
+            if t == TIMES[0]:
+                big.append((round(abs(last / c - 1), 4), code, round(c, 2), round(last, 2)))
         if len(rows) < 20:
             continue
         # 同じ業種（33業種）の平均とくらべた値動き（その業種に3銘柄以上あるときだけ）
@@ -216,6 +256,8 @@ def day_patterns(data: dict, prev_close: dict, universe: list, hstate: dict | No
             if len(vals) < 20:
                 continue
             q = len(vals) // 5
+            if vals[-q][0] <= vals[q - 1][0]:
+                continue              # 同じ値ばかりで上位・下位に分けられない（昼休みをまたぐときなど）
             groups = (("hi", [k for _v, k in vals[-q:]]), ("lo", [k for _v, k in vals[:q]]))
             for bk, ks in groups:
                 for hk, hi in (("f30", 1), ("fc", 2)):
@@ -233,6 +275,8 @@ def day_patterns(data: dict, prev_close: dict, universe: list, hstate: dict | No
                             g[1] += tot
                             g[2] += up
                             g[3] += zero
+    big.sort(reverse=True)
+    del big[5:]
     return out
 
 
@@ -476,9 +520,10 @@ def _work(args) -> str:
         for c, bm in data.items():                      # 念のため（slim でない読み方のとき）
             if bm and len(next(iter(bm.values()))) != 3:
                 data[c] = {m: (b[0], b[3], b[4]) for m, b in bm.items()}
-        pats = day_patterns(data, prev_close, uni, hstate, dfeat, night, cals) if uni else {}
+        diag: dict = {}
+        pats = day_patterns(data, prev_close, uni, hstate, dfeat, night, cals, diag) if uni else {}
         got = dict(v=VERSION, pats={k: [g[0], round(g[1], 6), g[2], g[3]] for k, g in pats.items()},
-                   used=sum(1 for c in uni if c in data), wanted=len(uni))
+                   used=sum(1 for c in uni if c in data), wanted=len(uni), bad=diag.get("bad", []), big=diag.get("big", []))
         tmp = path + ".part"
         with gzip.open(tmp, "wt", encoding="utf-8") as f:
             json.dump(got, f, separators=(",", ":"))
@@ -573,7 +618,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             left = (time.time() - t0) / done * (len(need) - done) / 60
             progress(f"{d} を読みました（{done}/{len(need)}日・同時に{workers}日ずつ・残り約{left:.0f}分）"
                      if not err else f"{d} を読めませんでした（{err}）")
-    used = wanted = 0
+    used = wanted = bad_n = 0
+    bigs: list = []
     ok_days = []
     prev_close: dict = {}
     prev_top: list = []
@@ -599,6 +645,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             continue
         used += got.get("used", 0)
         wanted += got.get("wanted", 0)
+        bad_n += len(got.get("bad", ()))
+        bigs += [(x[0], d, *x[1:]) for x in got.get("big", ())]
         if got["pats"]:
             ok_days.append(d)
     del tables, hmm_states, nights, cal_tags                  # 読み終わったら、日足などはもう使わない
@@ -686,4 +734,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 picked_hedged=sum(1 for r in hedged if r["picked"]), passed_hedged=sum(1 for r in hedged if r["both"]),
                 passed=sum(1 for r in picked if r["both"]), book=book, book_h=book_h, rows=picked[:400], half=[ds[0], mid, ds[-1]],
                 days=len(ds), coverage=round(used / wanted * 100, 1) if wanted else None, hmm_note="　".join(notes),
-                min_value=MIN_VALUE, capital=CAPITAL)
+                min_value=MIN_VALUE, capital=CAPITAL, bad=bad_n,
+                # データの確かめ用：9:30 から引けまでで、いちばん大きく動いた銘柄（データのまちがいが残っていないか）
+                biggest=[dict(move=round(x[0] * 100, 1), day=x[1], code=x[2], at930=x[3], close=x[4])
+                         for x in sorted(bigs, reverse=True)[:10]])

@@ -25,7 +25,7 @@ def test_day_patterns_finds_rebound_and_names():
 
 
 def test_hedged_patterns_remove_the_market():
-    data = {str(7000 + i): _bars(False) for i in range(30)}
+    data = {str(7000 + i): _bars(i % 2 == 0) for i in range(30)}
     data["1321"] = _bars(False)
     pats = day_patterns(data, {}, list(data)[:30])
     assert any(k.endswith("|h") for k in pats)
@@ -78,3 +78,30 @@ def test_calendar_tags():
     assert "nfp" in t["2025-03-10"] and "mon" in t["2025-03-10"]        # 3/7（第1金曜）の次の取引日
     assert "fomc" in t["2025-03-21"]                                    # 3/19 の FOMC の次の取引日（この一覧では3/21）
     assert "sqweek" in t["2025-03-10"] and "mend" in t["2025-03-31"] and "mstart" in t["2025-04-01"]
+
+
+def test_bad_prints_are_dropped_and_ties_are_not_split():
+    from candle.mine import bad_bars, features
+    data = {str(7000 + i): _bars(i % 2 == 0) for i in range(30)}
+    data["1321"] = _bars(False)
+    broken = dict(data["7000"])
+    broken[900] = (1000.0, 10.0, 100.0)                  # 14:00 に 1000円の株が 10円（データのまちがい）
+    data["7000"] = broken
+    assert bad_bars(broken) and not bad_bars(data["7002"])
+    diag = {}
+    day_patterns(data, {}, list(data)[:30], diag=diag)
+    assert diag["bad"] == ["7000"]
+    # 全部同じ動きの株は、上位・下位に分けられないので、パターンを作らない
+    same = {str(7000 + i): _bars(False) for i in range(30)}
+    same["1321"] = _bars(False)
+    assert not day_patterns(same, {}, list(same)[:30])
+
+
+def test_lookback_skips_the_lunch_break():
+    from candle.mine import features
+    bars = {}
+    for m in range(300):
+        t = 540 + m if m < 150 else 750 + m - 150
+        bars[t] = (1000.0 + m, 1000.0 + m, 100.0)        # 1分ごとに1円ずつ上がる
+    f = features(bars, 765, None, None)                   # 12:45：場の時間で30分前は 11:15
+    assert f["r30"] > 0.02 and f["r5"] > 0 and f["act"] > 0
