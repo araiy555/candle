@@ -254,6 +254,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     # 「全部」と「市場の上げ下げを引いたものだけ」の2通り（後半は上げ相場だったので、買いは上げに乗っただけのことがある）
     per = {(v, h): [] for v in ("all", "h") for h, _n in HOLDS}
     cnt = {v: [0, 0] for v in ("all", "h")}
+    trades: dict = {}
     for step, i in enumerate(d for d in days if d >= mid_i):
         if not want:
             break
@@ -274,6 +275,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             for v, (n, sm, w) in got.items():
                 if n:
                     per[(v, h)].append((i, sm / n))
+                    trades[(v, h)] = trades.get((v, h), 0) + n
                     cnt[v][0] += n
                     cnt[v][1] += w
 
@@ -293,7 +295,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             sd = math.sqrt(sum((x - m) ** 2 for x in bm) / (len(bm) - 1)) if len(bm) > 1 else 0
             by_hold.append(dict(hold=h, name=dict(HOLDS)[h], periods=len(bm), avg=round(sum(x for _i, x in xs) / len(xs) * 100, 4),
                                 plus=sum(1 for x in bm if x > 0), t=round(m / (sd / math.sqrt(len(bm))), 2) if sd else None,
-                                yen_year=round(sum(x for _i, x in xs) * CAPITAL / h / years) if years else None, patterns=npat[h]))
+                                yen_year=round(sum(x for _i, x in xs) * CAPITAL / h / years) if years else None, patterns=npat[h],
+                                trades=trades.get((v, h), 0)))
         sleeves = [h for h, _n in HOLDS if per[(v, h)]]
         if sleeves:
             eq: dict = {}
