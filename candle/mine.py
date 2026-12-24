@@ -31,7 +31,7 @@ import os
 
 from .s3lab import INDEX_PROXY, _is_etf, available_days, minute_day, s3_dir
 
-VERSION = 9
+VERSION = 10
 MIN_VALUE = 3e8          # 前の日の売買代金が3億円以上の全銘柄（ETF は除く）
 CAPITAL = 1_000_000
 TIMES = [9 * 60 + 30, 10 * 60, 10 * 60 + 30, 11 * 60, 12 * 60 + 30, 13 * 60, 13 * 60 + 30, 14 * 60, 14 * 60 + 30]
@@ -133,14 +133,18 @@ def limit_of(px: float) -> float:
     return px * 0.15
 
 
-def bad_bars(bars: dict) -> bool:
-    """その日の分足に、ありえない値（0以下、または、その日の真ん中の値から値幅制限の2倍より離れた値）があるか。"""
-    cs = sorted(b[1] for b in bars.values())
-    if not cs or cs[0] <= 0:
+def bad_bars(bars: dict, prev_close=None) -> bool:
+    """その日の分足に、ありえない値があるか。前の日の終値が分かれば、値幅制限（少し余裕をみて1.1倍）の外の値。
+    分からない（分割などでずれている）ときは、その日の高値と安値の差が、値幅制限の2倍より大きいか。"""
+    ps = [b[1] for b in bars.values()] + [b[0] for b in bars.values() if b[0] > 0]
+    if not ps or min(ps) <= 0:
         return True
-    mid = cs[len(cs) // 2]
-    w = 2 * limit_of(mid)
-    return cs[0] < mid - w or cs[-1] > mid + w or any(not (mid - w <= b[0] <= mid + w) for b in bars.values() if b[0] > 0)
+    lo, hi = min(ps), max(ps)
+    op = bars[min(bars)][0] or bars[min(bars)][1]
+    if prev_close and prev_close > 0 and abs(op - prev_close) <= limit_of(prev_close) * 1.1:
+        w = limit_of(prev_close) * 1.1
+        return lo < prev_close - w or hi > prev_close + w
+    return hi - lo > 2 * limit_of(lo) * 1.1
 
 
 def _at(mins: list, bars: dict, t: int):
@@ -198,7 +202,7 @@ def day_patterns(data: dict, prev_close: dict, universe: list, hstate: dict | No
     売りは、合計の符号を逆にして、上がった回数のかわりに下がった回数を使う（保存を半分にするため）。"""
     out: dict = {}
     diag = diag if diag is not None else {}
-    bad = {c for c in universe if data.get(c) and bad_bars(data[c])}      # ありえない値のある銘柄は、その日は使わない
+    bad = {c for c in universe if data.get(c) and bad_bars(data[c], prev_close.get(c))}      # ありえない値のある銘柄は、その日は使わない
     diag["bad"] = sorted(bad)
     big = diag.setdefault("big", [])
     idx = data.get(INDEX_PROXY) or {}
@@ -223,7 +227,9 @@ def day_patterns(data: dict, prev_close: dict, universe: list, hstate: dict | No
             if dfeat and code in dfeat:
                 f.update(dfeat[code])
             mins = sorted(bars)
-            c = _at(mins, bars, t - 1)
+            # 買う値段：t 分の足の始値（特徴に使った最後の値段そのものでは買えないので、次の値段で）
+            nxt = [m for m in mins if m >= t][:1]
+            c = bars[nxt[0]][0] if nxt and nxt[0] <= t + 2 else None
             later = _at(mins, bars, t + 29)
             last = bars[mins[-1]][1]
             if not c or mins[-1] < t + 29:

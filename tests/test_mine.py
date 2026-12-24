@@ -105,3 +105,26 @@ def test_lookback_skips_the_lunch_break():
         bars[t] = (1000.0 + m, 1000.0 + m, 100.0)        # 1分ごとに1円ずつ上がる
     f = features(bars, 765, None, None)                   # 12:45：場の時間で30分前は 11:15
     assert f["r30"] > 0.02 and f["r5"] > 0 and f["act"] > 0
+
+
+def test_impossible_slide_is_bad_with_prev_close():
+    from candle.mine import bad_bars
+    b = {540 + m: (10000.0 - 20 * m, 10000.0 - 20 * m, 1.0) for m in range(260)}   # 1日で半分（値幅制限では無理）
+    assert bad_bars(b, 10000.0) and bad_bars(b, None)
+    ok = {540 + m: (1000.0 + m * 0.5, 1000.0 + m * 0.5, 1.0) for m in range(260)}
+    assert not bad_bars(ok, 1000.0)
+
+
+def test_entry_is_the_next_price_not_the_last_print():
+    # 9:59 の終値だけ 1円安い（最後の値段のゆれ）。10:00 の始値で買うので、戻りはもうけにならない
+    data = {}
+    for i in range(30):
+        b = {540 + m: (1000.0, 1000.0, 100.0) for m in range(150)}
+        b.update({750 + m: (1000.0, 1000.0, 100.0) for m in range(150)})
+        if i % 2 == 0:
+            b[599] = (1000.0, 999.0, 100.0)
+        data[str(7000 + i)] = b
+    data["1321"] = dict(data["7001"])
+    pats = day_patterns(data, {}, [str(7000 + i) for i in range(30)])
+    g = pats.get("r5|lo|600|f30|all|r")
+    assert g and abs(g[1]) < 1e-9
