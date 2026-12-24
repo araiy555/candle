@@ -16,7 +16,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 START = "15:45"
-JOBS = (("mine", "小さな偏りさがし", {}), ("mined", "小さな偏りさがし（何日も持つ）", {}), ("hmmtest", "隠れマルコフ", {}), ("hmmmin", "隠れマルコフ（分足）", {}), ("hmmall", "隠れマルコフ（たくさんの銘柄）", {}), ("scan", "規則性さがし", {}), ("fundamental", "信用残と決算", {}), ("blend", "組み合わせ売買", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
+JOBS = (("mine", "小さな偏りさがし", {"workers": 1}), ("mined", "小さな偏りさがし（何日も持つ）", {}), ("hmmtest", "隠れマルコフ", {}), ("hmmmin", "隠れマルコフ（分足）", {}), ("hmmall", "隠れマルコフ（たくさんの銘柄）", {}), ("scan", "規則性さがし", {}), ("fundamental", "信用残と決算", {}), ("blend", "組み合わせ売買", {}), ("reversal", "反転", {}), ("seasonal", "季節性", {}))
 
 
 def candidates(kind: str, r: dict) -> list[str]:

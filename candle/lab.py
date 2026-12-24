@@ -34,12 +34,16 @@ def lab_dir(data_dir) -> Path:
     return p
 
 
+KINDS = ("day", "tdnet", "board", "sim", "boardsim", "boardread", "algoread", "combo", "pretrain", "prob", "turtle", "reversal",
+         "diplong", "seasonal", "scan", "fundamental", "blend", "hmmtest", "hmmmin", "hmmall", "mine", "mined")
+
+
 def start(data_dir, kind: str, params: dict, config: str | None = None) -> dict:
     """検証を別プロセスで始める。同時に1つだけ。"""
     global _proc, _job
     if _proc is not None and _proc.poll() is None:
         return dict(ok=False, message="別の検証を実行中です。終わってからもう一度押してください")
-    if kind not in ("day", "tdnet", "board", "sim", "boardsim", "boardread", "algoread", "combo", "pretrain", "prob", "turtle", "reversal", "diplong", "seasonal", "scan", "fundamental", "blend", "hmmtest", "hmmmin", "hmmall", "mine", "mined"):
+    if kind not in KINDS:
         return dict(ok=False, message="種類が正しくありません")
     d = lab_dir(data_dir)
     job_id = datetime.now(JST).strftime("%Y%m%d_%H%M%S") + "_" + kind

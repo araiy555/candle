@@ -49,3 +49,21 @@ def test_run_here_writes_a_result_the_lab_page_can_list(tmp_path, monkeypatch):
     assert lab.run_here(types.SimpleNamespace(data_dir=tmp_path), "mined", dict(cost=0.05)) == 0
     got = lab.results(tmp_path, "mined")
     assert got and got[0]["title"] == "t"
+
+
+def test_past_results_list_new_kinds(tmp_path):
+    import json
+    import urllib.request
+    from candle import lab
+    from candle.web import start_web
+    d = lab.lab_dir(tmp_path)
+    for k in ("mine", "mined", "hmmall"):
+        (d / f"20261224_191100_{k}.result.json").write_text(json.dumps(dict(id=f"20261224_191100_{k}", title=k)), encoding="utf-8")
+    srv = start_web(types.SimpleNamespace(), 0, tmp_path)
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        for k in ("mine", "mined", "hmmall"):
+            got = json.load(urllib.request.urlopen(base + "/api/lab/results?kind=" + k))
+            assert [x["title"] for x in got] == [k]
+    finally:
+        srv.shutdown()
