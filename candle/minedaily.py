@@ -11,7 +11,8 @@
 - 前半で選び（回数50以上・費用を引いてプラス・勝率51%以上・t 2以上）、後半で本当に試し、選んだものを全部まとめて回す
 
 正直に数えるための決まり：
-- 持つ期間が重ならないように、5日なら5日ごと、20日なら20日ごとの日だけ入る（重なると t が大きく出すぎる）
+- 毎日入る（条件のある日を取りこぼさないため）。持つ期間が重なるので、t は「持つ日数ごとのかたまり」の平均で数える
+  （20日なら20日ごとのかたまり。重なったまま数えると t が大きく出すぎる）
 - 前半の売買は、前半のうちに閉じるものだけ
 - 費用：1回 cost%（手数料はゼロ・すべり分）。売りは貸株料（年1.15%）を持つ日数ぶん引く
 """
@@ -119,21 +120,43 @@ def day_groups(i: int, cal: list[str], data: dict, codes: list[str], dfeat: dict
     return out
 
 
-def _add(acc, g, side, cpct):
+def _new():
+    # [回数, 合計, 勝ち, かたまりの数, かたまりの平均の合計, その2乗の合計, 今のかたまり, その合計, その日数, 入った日数, 日ごとの平均の合計]
+    return [0, 0.0, 0, 0, 0.0, 0.0, None, 0.0, 0, 0, 0.0]
+
+
+def _flush(acc):
+    if acc[8]:
+        v = acc[7] / acc[8]
+        acc[3] += 1
+        acc[4] += v
+        acc[5] += v * v
+    acc[7], acc[8] = 0.0, 0
+
+
+def _add(acc, g, side, cpct, block):
+    """毎日入るので、持つ期間が重なる。t は「持つ日数ごとのかたまり」の平均で数える（重なりで t が大きく出すぎないように）。"""
     n = g[0]
+    if not n:
+        return
     s = g[1] * side
     w = g[2] if side > 0 else n - g[2] - g[3]
     v = s / n - cpct / 100
+    if acc[6] != block:
+        _flush(acc)
+        acc[6] = block
     acc[0] += n
     acc[1] += s
     acc[2] += w
-    acc[3] += 1
-    acc[4] += v
-    acc[5] += v * v
+    acc[7] += v
+    acc[8] += 1
+    acc[9] += 1
+    acc[10] += v
 
 
 def _stat(acc, cpct):
-    n, s, w, k, sv, sv2 = acc
+    _flush(acc)
+    n, s, w, k, sv, sv2 = acc[:6]
     if not n:
         return dict(n=0, avg=None, net=None, win=None, t=None, days=0)
     t = None
@@ -141,7 +164,8 @@ def _stat(acc, cpct):
         m = sv / k
         sd = math.sqrt(max((sv2 - k * m * m) / (k - 1), 0.0)) or 1e-12
         t = round(m / (sd / math.sqrt(k)), 2)
-    return dict(n=n, avg=round(s / n * 100, 4), net=round(s / n * 100 - cpct, 4), win=round(w / n * 100, 1), t=t, days=k)
+    return dict(n=n, avg=round(s / n * 100, 4), net=round(s / n * 100 - cpct, 4), win=round(w / n * 100, 1), t=t,
+                days=acc[9], blocks=k)
 
 
 def run(cfg, p: dict, progress=lambda m: None) -> dict:
@@ -193,27 +217,20 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         return list(df), df, conds
 
     acc: dict = {}
-    book_days: dict = {h: [] for h, _n in HOLDS}
-    second_g: list = []                    # 後半の日ごとの集計（2回目の計算を省くため、選ぶ前のものを日数の決まりに合わせて持つ）
     for step, i in enumerate(days):
         if step % 50 == 0:
             progress(f"{cal[i]} を計算しています（{step + 1}/{len(days)}日）")
-        todo = [h for h, _n in HOLDS if (i - WARM) % h == 0]   # 持つ期間が重ならない日だけ
-        if not todo:
-            continue
         codes, df, conds = prepare(i)
         h2 = 0 if i < mid_i else 1
         last = mid_i - 1 if h2 == 0 else len(cal) - 1
-        for h in todo:
-            g = day_groups(i, cal, data, codes, df, conds, h, last)
-            for k, x in g.items():
+        for h, _n in HOLDS:
+            blk = (i - WARM) // h
+            for k, x in day_groups(i, cal, data, codes, df, conds, h, last).items():
                 a = acc.get(k)
                 if a is None:
-                    a = acc[k] = [[[0, 0.0, 0, 0, 0.0, 0.0] for _ in range(2)] for _ in range(2)]
-                _add(a[0][h2], x, 1, _cost(h, 1, cost))
-                _add(a[1][h2], x, -1, _cost(h, -1, cost))
-            if h2 == 1 and g:
-                second_g.append((h, i, {k: (x[0], x[1], x[2], x[3]) for k, x in g.items()}))
+                    a = acc[k] = [[_new(), _new()], [_new(), _new()]]
+                _add(a[0][h2], x, 1, _cost(h, 1, cost), blk)
+                _add(a[1][h2], x, -1, _cost(h, -1, cost), blk)
     years = (len(cal) - mid_i) / 245
     rows = []
     for k, a in acc.items():
@@ -225,49 +242,62 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             full = f"{fk}|{bk}|{h}|{mk}|{side}|{hd}"
             rows.append(dict(key=full, base=k, side=side, hold=int(h), name=name_of(full), first=fa, second=fb, picked=picked,
                              both=picked and (fb["net"] or 0) > 0,
-                             # 100万円をこのパターンだけに使ったとき（持つ期間ごとに入れ替え）の、後半の1年あたりの円
-                             yen_year=round(a[si][1][4] * CAPITAL / years) if a[si][1][3] and years else None))
+                             # 100万円をこのパターンだけに使う：持つ日数ぶんに分けて毎日入れ替える。後半の1年あたりの円
+                             yen_year=round(a[si][1][10] * CAPITAL / int(h) / years) if a[si][1][9] and years else None))
+    del acc
     picked = [r for r in rows if r["picked"]]
     want = {}
     for r in picked:
         want.setdefault(r["hold"], set()).add((r["base"], r["side"]))
-    # 選んだものを全部まとめて後半に回す：100万円を3つの持つ日数に同じだけ分け、それぞれの期間ごとに、その日の売買に分ける
+    # 2回目：後半だけ計算し直して、選んだものを全部まとめて回す。
+    # 100万円を3つの持つ日数に同じだけ分け、さらに持つ日数ぶんに分けて毎日入れ替える
     per_h = {h: [] for h, _n in HOLDS}
     tot_n = tot_w = 0
-    for h, i, g in second_g:
-        n = s = w = 0
-        for base, side in want.get(h, ()):
-            x = g.get(base)
-            if not x or not x[0]:
-                continue
-            n += x[0]
-            s += x[1] * side - x[0] * _cost(h, side, cost) / 100
-            w += x[2] if side > 0 else x[0] - x[2] - x[3]
-        if n:
-            per_h[h].append((cal[i], s / n))
-            tot_n += n
-            tot_w += w
+    for step, i in enumerate(d for d in days if d >= mid_i):
+        if not want:
+            break
+        if step % 50 == 0:
+            progress(f"選んだパターンを後半に回しています（{cal[i]}）")
+        codes, df, conds = prepare(i)
+        for h in want:
+            g = day_groups(i, cal, data, codes, df, conds, h, len(cal) - 1)
+            n = s = w = 0
+            for base, side in want[h]:
+                x = g.get(base)
+                if not x or not x[0]:
+                    continue
+                n += x[0]
+                s += x[1] * side - x[0] * _cost(h, side, cost) / 100
+                w += x[2] if side > 0 else x[0] - x[2] - x[3]
+            if n:
+                per_h[h].append((i, s / n))
+                tot_n += n
+                tot_w += w
     sleeves = [h for h in per_h if per_h[h]]
     book = dict(patterns=len(picked), n=tot_n)
     by_hold = []
     for h, _n in HOLDS:
-        xs = [v for _d, v in per_h[h]]
+        xs = per_h[h]
         if not xs:
             continue
-        m = sum(xs) / len(xs)
-        sd = math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) if len(xs) > 1 else 0
-        by_hold.append(dict(hold=h, name=dict(HOLDS)[h], periods=len(xs), avg=round(m * 100, 4),
-                            plus=sum(1 for x in xs if x > 0), t=round(m / (sd / math.sqrt(len(xs))), 2) if sd else None,
-                            yen_year=round(sum(xs) * CAPITAL / years) if years else None,
+        blocks: dict = {}
+        for i, v in xs:
+            blocks.setdefault((i - WARM) // h, []).append(v)
+        bm = [sum(v) / len(v) for v in blocks.values()]
+        m = sum(bm) / len(bm)
+        sd = math.sqrt(sum((x - m) ** 2 for x in bm) / (len(bm) - 1)) if len(bm) > 1 else 0
+        by_hold.append(dict(hold=h, name=dict(HOLDS)[h], periods=len(bm), avg=round(sum(v for _i, v in xs) / len(xs) * 100, 4),
+                            plus=sum(1 for x in bm if x > 0), t=round(m / (sd / math.sqrt(len(bm))), 2) if sd else None,
+                            yen_year=round(sum(v for _i, v in xs) * CAPITAL / h / years) if years else None,
                             patterns=len(want.get(h, ()))))
     if sleeves:
         eq = {}
         for h in sleeves:
-            for d, v in per_h[h]:
-                eq[d] = eq.get(d, 0.0) + v * CAPITAL / len(sleeves)
+            for i, v in per_h[h]:
+                eq[i] = eq.get(i, 0.0) + v * CAPITAL / h / len(sleeves)
         cur = peak = dd = 0.0
-        for d in sorted(eq):
-            cur += eq[d]
+        for i in sorted(eq):
+            cur += eq[i]
             peak = max(peak, cur)
             dd = max(dd, peak - cur)
         book.update(win=round(tot_w / tot_n * 100, 1) if tot_n else None, max_dd=round(dd), worst=round(min(eq.values())),

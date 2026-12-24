@@ -69,8 +69,8 @@ def candidates(kind: str, r: dict) -> list[str]:
     elif kind == "mined":
         b = r.get("book") or {}
         for h in b.get("by_hold") or []:
-            out.append(f"前半で選んだパターンを全部まとめて後半に回すと（{h['name']}持つ・{h['patterns']}パターン）：1回の期間の平均 {h['avg']:+.4f}%"
-                       f"・プラス {h['plus']}/{h['periods']}回（t {h['t']}）・100万円で1年 {h.get('yen_year') or 0:+,}円")
+            out.append(f"前半で選んだパターンを全部まとめて後半に回すと（{h['name']}持つ・{h['patterns']}パターン）：1回の平均 {h['avg']:+.4f}%"
+                       f"・プラスのかたまり {h['plus']}/{h['periods']}（t {h['t']}）・100万円で1年 {h.get('yen_year') or 0:+,}円")
         for x in (r.get("rows") or [])[:20]:
             if x.get("both"):
                 g = x["second"]

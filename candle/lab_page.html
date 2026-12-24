@@ -329,11 +329,11 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 
 <section><h2>小さな偏りさがし ②何日も持つ（日足・研究専用）</h2>
 <p class="mut" style="margin:0 0 8px">①の、何日も持つ版です。①とは別に動くので、こちらだけ先に回せます。S3の<b>全銘柄の日足（5年分）</b>で、毎日、朝の時点で分かっている特徴で全銘柄を並べ、上位2割・下位2割を<b>寄り付きで買う／売る</b>。<b>持つ日数は 1日・5日・20日</b>。特徴は16種類（前の日の値動き・寄りのすき間・5/20/60日の値動き・25日平均・1年の高値・20日の荒さ・出来高の増え方・<b>決算</b>・<b>信用残</b>・<b>空売り比率</b>・<b>時価総額</b>・同じ業種とのくらべ）。相場の条件は、前の日に日経が上げ／下げ・<b>前の夜の日経先物（CME）</b>・<b>隠れマルコフ（日足）</b>の落ち着いた／荒れた・<b>カレンダー</b>（SQの週・月末・月初・ゴトー日・月曜・金曜・FOMC・雇用統計）。市場の上げ下げをそのまま／引いて。銘柄は前の20日の平均売買代金が3億円以上の全銘柄です。<br>
-正直に数えるために、持つ期間が重ならないよう、5日なら5日ごと・20日なら20日ごとの日だけ入ります。前半の売買は前半のうちに閉じるものだけです。売りは<b>貸株料（年1.15%）</b>を持つ日数ぶん引きます。前半で選んで、選んだものを全部まとめて後半に回します。売買はしません。</p>
+毎日入ります（条件のある日を取りこぼさないため）。持つ期間が重なるので、t は持つ日数ごとのかたまり（20日なら20日ずつ）の平均で数えます（重なったまま数えると t が大きく出すぎるため）。前半の売買は前半のうちに閉じるものだけです。売りは<b>貸株料（年1.15%）</b>を持つ日数ぶん引きます。前半で選んで、選んだものを全部まとめて後半に回します。売買はしません。</p>
 <div class="form"><label>1回の売買の費用（%） <input id="mdCost" type="number" value="0.05" step="0.05" style="width:60px"></label><button class="main" id="runMd">分析する</button><span id="mdStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="mdPast"></select></label></div></section>
 <div id="mdResult" hidden><section><h2 id="mdTitle"></h2><div id="mdNote" style="margin-bottom:6px;line-height:1.8"></div>
 <div class="scroll" style="max-height:none"><table id="mdTable"></table></div>
-<div class="mut" style="margin-top:6px">「1年」＝100万円をそのパターンだけに使い、持つ期間ごとに入れ替えて、後半の成績のまま1年続けたときの円（費用を引いたあと）。後半でだめだったものも隠さずに出します。</div></section></div></div>
+<div class="mut" style="margin-top:6px">「1年」＝100万円をそのパターンだけに使い、持つ日数ぶんに分けて毎日入れ替えて、後半の成績のまま1年続けたときの円（費用を引いたあと）。後半でだめだったものも隠さずに出します。</div></section></div></div>
 <div id="tab-pred" hidden>
 <section><h2>配信で予測して、照合して、改善する</h2>
 <p class="mut" style="margin:0 0 8px">candle を動かしている間、<b>① 配信</b>（板・歩み値・値段・先物・監視銘柄）から、30秒おきに各銘柄の<b>② 10秒後・1分後・5分後の値動きを予測</b>し、<b>③ 保存</b>して、時間がたったら<b>④ 実際の値動きと照合</b>します。<b>⑤</b> たまったデータで学習し直したモデルを、学習に使っていない直近の日で今のモデルと比べ、良ければ切り替えます（切り替えはボタンで）。<br>
@@ -716,7 +716,7 @@ $('mdTitle').textContent=`${r.title}（${r.finished} 計算）`;
 const Y=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v.toLocaleString()}円</span>`,Q=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v}%</span>`;
 const S=x=>x.n?`${x.n}回・勝率 ${x.win}%・1回 ${x.avg>=0?'+':''}${x.avg}%・費用を引いて ${Q(x.net)}（t ${x.t??'—'}）`:'0回';
 const b=r.book||{};
-$('mdNote').innerHTML=`前半 ${r.half[0]}〜${r.half[1]}の前の日（選んだ期間）　後半 ${r.half[1]}〜${r.half[2]}（本当の試し）　${r.days}日・パターン ${r.patterns}個・前半で選んだ ${r.picked}個（偏りが全く無くても偶然選ばれる数の目安 ${r.chance}個）・後半もプラス ${r.passed}個（うち市場の上げ下げを引いたもの：選んだ ${r.picked_hedged}個・後半もプラス ${r.passed_hedged}個）　費用 ${r.cost}%・売りの貸株料 年${r.lend}%${r.note?'　'+esc(r.note):''}<br><b>選んだパターンを全部まとめて後半に回すと：</b>`+(b.by_hold?b.by_hold.map(h=>`<br>・${esc(h.name)}持つ（${h.patterns}パターン）：1回の期間の平均 ${Q(h.avg)}・プラス ${h.plus}/${h.periods}回（t ${h.t??'—'}）・100万円で1年 ${Y(h.yen_year)}`).join('')+`<br>・100万円を3つに分けて全部：勝率 ${b.win}%・1年 ${Y(b.yen_year)}・いちばん悪い期間 ${Y(b.worst)}・いちばん減った幅 ${Y(b.max_dd==null?null:(b.max_dd?-b.max_dd:0))}`:'選んだパターンがありません');
+$('mdNote').innerHTML=`前半 ${r.half[0]}〜${r.half[1]}の前の日（選んだ期間）　後半 ${r.half[1]}〜${r.half[2]}（本当の試し）　${r.days}日・パターン ${r.patterns}個・前半で選んだ ${r.picked}個（偏りが全く無くても偶然選ばれる数の目安 ${r.chance}個）・後半もプラス ${r.passed}個（うち市場の上げ下げを引いたもの：選んだ ${r.picked_hedged}個・後半もプラス ${r.passed_hedged}個）　費用 ${r.cost}%・売りの貸株料 年${r.lend}%${r.note?'　'+esc(r.note):''}<br><b>選んだパターンを全部まとめて後半に回すと：</b>`+(b.by_hold?b.by_hold.map(h=>`<br>・${esc(h.name)}持つ（${h.patterns}パターン）：1回の平均 ${Q(h.avg)}・プラスのかたまり ${h.plus}/${h.periods}（t ${h.t??'—'}）・100万円で1年 ${Y(h.yen_year)}`).join('')+`<br>・100万円を3つに分けて全部：勝率 ${b.win}%・1年 ${Y(b.yen_year)}・いちばん悪い日 ${Y(b.worst)}・いちばん減った幅 ${Y(b.max_dd==null?null:(b.max_dd?-b.max_dd:0))}`:'選んだパターンがありません');
 $('mdTable').innerHTML='<tr><th class="l">パターン</th><th class="l">前半（選んだ期間）</th><th class="l">後半（本当の試し）</th><th>1年</th><th class="l">判定</th></tr>'+
 r.rows.map(p=>`<tr><td class="l" style="white-space:normal;min-width:260px">${esc(p.name)}</td><td class="l">${S(p.first)}</td><td class="l">${S(p.second)}</td><td>${Y(p.yen_year)}</td><td class="l">${p.both?'<b class="pos">後半もプラス</b>':'✕'}</td></tr>`).join('')}
 $('haPast').onchange=e=>show('hmmall',e.target.value);
