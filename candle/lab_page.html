@@ -19,7 +19,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 [hidden]{display:none!important}a.mini{font-size:12px;border:1px solid var(--line);border-radius:4px;padding:0 5px;text-decoration:none}
 </style></head><body>
 <header><h1>検証</h1><a href="/">← 管理画面</a>
-<span class="tabs"><button data-tab="sim" class="on">シミュレーション</button> <button data-tab="auto">自動検証</button> <button data-tab="mine">小さな偏りさがし</button> <button data-tab="mined">小さな偏りさがし（何日も持つ）</button> <button data-tab="hlive">今の相場の状態</button> <button data-tab="bsim">板のシミュレーション</button> <button data-tab="day" hidden>デイトレの手法（まとめて）</button> <button data-tab="tdnet">適時開示（中長期）</button> <button data-tab="bread">板読み</button> <button data-tab="algo">アルゴの予想</button> <button data-tab="combo">組み合わせ予想</button> <button data-tab="prob">確率予測</button> <button data-tab="pred">予測の記録</button> <button data-tab="board">板の形</button> <button data-tab="turtle">タートルズ</button> <button data-tab="reversal">反転</button> <button data-tab="seasonal">季節性</button> <button data-tab="scan">規則性さがし</button> <button data-tab="fund">信用残と決算</button> <button data-tab="blend">組み合わせ売買</button> <button data-tab="hmm">隠れマルコフ</button> <button data-tab="hmmm">隠れマルコフ（分足）</button> <button data-tab="hmma">隠れマルコフ（たくさんの銘柄）</button></span>
+<span class="tabs"><button data-tab="sim" class="on">シミュレーション</button> <button data-tab="auto">自動検証</button> <button data-tab="mine">小さな偏りさがし</button> <button data-tab="hlive">今の相場の状態</button> <button data-tab="bsim">板のシミュレーション</button> <button data-tab="day" hidden>デイトレの手法（まとめて）</button> <button data-tab="tdnet">適時開示（中長期）</button> <button data-tab="bread">板読み</button> <button data-tab="algo">アルゴの予想</button> <button data-tab="combo">組み合わせ予想</button> <button data-tab="prob">確率予測</button> <button data-tab="pred">予測の記録</button> <button data-tab="board">板の形</button> <button data-tab="turtle">タートルズ</button> <button data-tab="reversal">反転</button> <button data-tab="seasonal">季節性</button> <button data-tab="scan">規則性さがし</button> <button data-tab="fund">信用残と決算</button> <button data-tab="blend">組み合わせ売買</button> <button data-tab="hmm">隠れマルコフ</button> <button data-tab="hmmm">隠れマルコフ（分足）</button> <button data-tab="hmma">隠れマルコフ（たくさんの銘柄）</button></span>
 <span class="mut">計算は別のプロセスで行うので、テスト注文・本番の自動売買は遅くなりません</span></header>
 <main>
 <div id="tab-sim">
@@ -320,15 +320,15 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div id="tab-auto" hidden><section id="autoBox"><h2>自動検証</h2><div class="mut">読み込んでいます</div></section></div>
 <div id="tab-hlive" hidden><section id="hmmlive"><h2>今の相場の状態（隠れマルコフ）</h2><div class="note">読み込んでいます</div></section></div>
 <div id="tab-mine" hidden>
-<section><h2>小さな偏りさがし（勝率51〜55%の小さな偏りを何百種類も見つけて、全部まとめて回す・研究専用）</h2>
+<section><h2>小さな偏りさがし ①1日の中（分足）（勝率51〜55%の小さな偏りを何百種類も見つけて、全部まとめて回す・研究専用）</h2>
 <p class="mut" style="margin:0 0 8px">ルネサンス式です。<b>特徴21種類</b>（分足の値動き・出来高・VWAPなど10種類＋<b>日足</b>の5日・20日の値動き・25日平均・1年の高値＋<b>決算</b>の営業利益の前年比＋<b>信用残</b>の買い残の重さ・信用倍率＋<b>時価総額・空売り比率（売買内訳）・同じ業種の平均とくらべた値動き</b>）<b> × 上位2割・下位2割 × 時刻（9:30〜14:30の30分ごと） × 持つ時間（30分・引けまで） × 買い・売り × 相場</b>（全部・日経が寄りから上げ／下げ・<b>隠れマルコフ</b>の落ち着いた／荒れた・<b>前の夜の日経先物（CME）</b>が上げ／下げ・<b>カレンダー</b>：SQの週・月末・月初・ゴトー日・月曜・金曜・FOMCの次の日・雇用統計の次の日）<b> × 市場の上げ下げをそのまま／引いて</b>で、約50,000のパターンを作ります。「市場の上げ下げを引いて」は、その株を買って、同じ金額で全銘柄の平均を売っておく（先物などで）ことにあたり、相場全体が上げたか下げたかに左右されません。どの値も、その時点で分かっているものだけを使います。銘柄は<b>前の日の売買代金が3億円以上の全銘柄</b>です（S3の全銘柄の分足から。その日に動いた銘柄を後から選びません。1回目は1日1〜2分かかるので、全部で10〜20時間。途中で止めても、読んだ日は次から速い）。<b>前半の日だけで</b>「費用を引いても1回の平均がプラス・勝率51%以上・t が2以上・50回以上」のパターンを選び、<b>選んだものを全部まとめて後半に回します</b>（後半が本当の試し）。期待値で見ます。売買はしません。</p>
 <div class="form"><label>1回の売買の費用（%） <input id="miCost" type="number" value="0.05" step="0.05" style="width:60px"></label><button class="main" id="runMi">分析する</button><span id="miStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="miPast"></select></label></div></section>
 <div id="miResult" hidden><section><h2 id="miTitle"></h2><div id="miNote" style="margin-bottom:6px;line-height:1.8"></div>
 <div class="scroll" style="max-height:none"><table id="miTable"></table></div>
-<div class="mut" style="margin-top:6px">「1年」＝100万円を、そのパターンのその日の売買に同じ金額ずつ分けて、後半の成績のまま1年続けたときの円（費用を引いたあと）。前半で選んだパターンを、後半の期待値の大きい順に並べています（後半でだめだったものも隠さずに出します）。</div></section></div></div>
-<div id="tab-mined" hidden>
-<section><h2>小さな偏りさがし（何日も持つ・日足・研究専用）</h2>
-<p class="mut" style="margin:0 0 8px">「小さな偏りさがし」の、何日も持つ版です。S3の<b>全銘柄の日足（5年分）</b>で、毎日、朝の時点で分かっている特徴で全銘柄を並べ、上位2割・下位2割を<b>寄り付きで買う／売る</b>。<b>持つ日数は 1日・5日・20日</b>。特徴は16種類（前の日の値動き・寄りのすき間・5/20/60日の値動き・25日平均・1年の高値・20日の荒さ・出来高の増え方・<b>決算</b>・<b>信用残</b>・<b>空売り比率</b>・<b>時価総額</b>・同じ業種とのくらべ）。相場の条件は、前の日に日経が上げ／下げ・<b>前の夜の日経先物（CME）</b>・<b>隠れマルコフ（日足）</b>の落ち着いた／荒れた・<b>カレンダー</b>（SQの週・月末・月初・ゴトー日・月曜・金曜・FOMC・雇用統計）。市場の上げ下げをそのまま／引いて。銘柄は前の20日の平均売買代金が3億円以上の全銘柄です。<br>
+<div class="mut" style="margin-top:6px">「1年」＝100万円を、そのパターンのその日の売買に同じ金額ずつ分けて、後半の成績のまま1年続けたときの円（費用を引いたあと）。前半で選んだパターンを、後半の期待値の大きい順に並べています（後半でだめだったものも隠さずに出します）。</div></section></div>
+
+<section><h2>小さな偏りさがし ②何日も持つ（日足・研究専用）</h2>
+<p class="mut" style="margin:0 0 8px">①の、何日も持つ版です。①とは別に動くので、こちらだけ先に回せます。S3の<b>全銘柄の日足（5年分）</b>で、毎日、朝の時点で分かっている特徴で全銘柄を並べ、上位2割・下位2割を<b>寄り付きで買う／売る</b>。<b>持つ日数は 1日・5日・20日</b>。特徴は16種類（前の日の値動き・寄りのすき間・5/20/60日の値動き・25日平均・1年の高値・20日の荒さ・出来高の増え方・<b>決算</b>・<b>信用残</b>・<b>空売り比率</b>・<b>時価総額</b>・同じ業種とのくらべ）。相場の条件は、前の日に日経が上げ／下げ・<b>前の夜の日経先物（CME）</b>・<b>隠れマルコフ（日足）</b>の落ち着いた／荒れた・<b>カレンダー</b>（SQの週・月末・月初・ゴトー日・月曜・金曜・FOMC・雇用統計）。市場の上げ下げをそのまま／引いて。銘柄は前の20日の平均売買代金が3億円以上の全銘柄です。<br>
 正直に数えるために、持つ期間が重ならないよう、5日なら5日ごと・20日なら20日ごとの日だけ入ります。前半の売買は前半のうちに閉じるものだけです。売りは<b>貸株料（年1.15%）</b>を持つ日数ぶん引きます。前半で選んで、選んだものを全部まとめて後半に回します。売買はしません。</p>
 <div class="form"><label>1回の売買の費用（%） <input id="mdCost" type="number" value="0.05" step="0.05" style="width:60px"></label><button class="main" id="runMd">分析する</button><span id="mdStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="mdPast"></select></label></div></section>
 <div id="mdResult" hidden><section><h2 id="mdTitle"></h2><div id="mdNote" style="margin-bottom:6px;line-height:1.8"></div>
@@ -374,7 +374,7 @@ const $=id=>document.getElementById(id);const esc=s=>String(s??'').replace(/[&<>
 const yen=v=>v==null?'—':(v>=0?'+':'')+Math.round(v).toLocaleString()+'円';const pct=(v,d=1)=>v==null?'—':(v>=0?'+':'')+(v*100).toFixed(d)+'%';
 const cls=v=>v==null?'':v>0?'pos':v<0?'neg':'';const wr=v=>v==null?'—':Math.round(v*100)+'%';
 let tab='sim',dayRes=null,tdRes=null,polling=null;
-document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));['auto','mine','mined','hlive','sim','bsim','day','tdnet','board','bread','algo','combo','prob','pred','turtle','reversal','seasonal','scan','fund','blend','hmm','hmmm','hmma'].forEach(k=>$('tab-'+k).hidden=tab!==k);});
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',x===b));['auto','mine','hlive','sim','bsim','day','tdnet','board','bread','algo','combo','prob','pred','turtle','reversal','seasonal','scan','fund','blend','hmm','hmmm','hmma'].forEach(k=>$('tab-'+k).hidden=tab!==k);});
 $('strategy').onchange=()=>{const d=$('strategy').value==='dip';$('dipopts').hidden=!d;$('twopts').hidden=d};
 function judge(n,pf,avg,unit){if(!n)return['取引がありません','var(--mut)'];if(n<30)return[`件数が${n}回と少ないので、まだ偶然かもしれません（30回以上で判断）`,'var(--warn)'];
 if(pf!=null&&pf>=1.3&&avg>0)return[`勝てそう：${n}回で1回あたり ${unit(avg)}、PF ${pf.toFixed(2)}`,'var(--good)'];
