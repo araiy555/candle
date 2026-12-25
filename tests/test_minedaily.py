@@ -62,6 +62,26 @@ def test_disclosure_events_become_patterns(monkeypatch):
     assert "適時開示 テスト" in r["note"]
 
 
+def test_disclosures_only_in_later_years_get_their_own_split(monkeypatch):
+    cal, data, *rest = _fake(seed=3)
+    rnd = random.Random(7)
+    evs = {}
+    start = int(len(cal) * 0.7)                    # 開示は日足より短い期間だけ（後半の中だけ）
+    for code, (o, c, _t) in data.items():
+        for i in range(start, len(cal)):
+            if rnd.random() < 0.05:
+                evs.setdefault(code, {})[i] = {"上方修正"}
+                o[i] = c[i - 1]
+                c[i] = o[i] * 1.03
+    monkeypatch.setattr(md, "daily_tables", lambda dd, pr: (cal, data, *rest))
+    monkeypatch.setattr(md, "night_moves", lambda dd, days, pr: ({}, ""))
+    monkeypatch.setattr(md, "disclosure_events", lambda dd, cl, codes, pr: (evs, {}, ""))
+    r = md.run(types.SimpleNamespace(data_dir="x"), {}, lambda m: None)
+    keys = {x["key"] for x in r["rows"] if x["both"]}
+    assert "ev:上方修正|on|1|all|1|r" in keys
+    assert "開示のある期間の中で分けます" in r["note"]
+
+
 def test_cost_adds_lending_for_shorts():
     assert md._cost(20, 1, 0.05) == 0.05
     assert md._cost(20, -1, 0.05) > 0.05 + 0.08

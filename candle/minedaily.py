@@ -296,6 +296,11 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     tags = calendar_tags(cal)
     evs, revs, n4 = disclosure_events(cfg.data_dir, cal, list(data), progress)
     notes = list(notes) + [x for x in (n1, n2, n3, n4) if x]
+    # 適時開示は S3 に数年分しかない（日足より短い）。開示のパターンは、開示のある期間の中で前半・後半に分ける
+    ev_is = sorted({i for per in evs.values() for i in per})
+    ev_mid = max(mid_i, (ev_is[0] + ev_is[-1]) // 2) if ev_is else mid_i
+    if ev_mid > mid_i:
+        notes.append(f"開示のパターンは、開示のある期間の中で分けます：前半 {cal[ev_is[0]]}〜{cal[ev_mid]}の前の日・後半 {cal[ev_mid]}〜{cal[-1]}")
 
     def prepare(i):
         codes = [s for s, (_o, _c, t) in data.items() if (_avg_tv(t, i) or 0) >= MIN_TV]
@@ -342,16 +347,28 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             progress(f"{cal[i]} を計算しています（{step + 1}/{len(days)}日）")
         codes, df, conds = prepare(i)
         h2 = 0 if i < mid_i else 1
+        e2 = 0 if i < ev_mid else 1
         last = mid_i - 1 if h2 == 0 else len(cal) - 1
+        if e2 == 0:
+            last = max(last, ev_mid - 1)
         for h, _n in HOLDS:
             blk = (i - WARM) // h
             for k, x in day_groups(i, cal, data, codes, df, conds, h, last).items():
+                if k.startswith("ev:"):
+                    hh = e2
+                    if hh == 0 and i + h - 1 > ev_mid - 1:
+                        continue
+                else:
+                    hh = h2
+                    if hh == 0 and i + h - 1 > mid_i - 1:
+                        continue
                 a = acc.get(k)
                 if a is None:
                     a = acc[k] = [[_new(), _new()], [_new(), _new()]]
-                _add(a[0][h2], x, 1, _cost(h, 1, cost), blk)
-                _add(a[1][h2], x, -1, _cost(h, -1, cost), blk)
+                _add(a[0][hh], x, 1, _cost(h, 1, cost), blk)
+                _add(a[1][hh], x, -1, _cost(h, -1, cost), blk)
     years = (len(cal) - mid_i) / 245
+    ev_years = (len(cal) - ev_mid) / 245
     rows = []
     for k, a in acc.items():
         fk, bk, h, mk, hd = k.split("|")
@@ -363,7 +380,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             rows.append(dict(key=full, base=k, side=side, hold=int(h), name=name_of(full), first=fa, second=fb, picked=picked,
                              both=picked and (fb["net"] or 0) > 0,
                              # 100万円をこのパターンだけに使う：持つ日数ぶんに分けて毎日入れ替える。後半の1年あたりの円
-                             yen_year=round(a[si][1][10] * CAPITAL / int(h) / years) if a[si][1][9] and years else None))
+                             yen_year=round(a[si][1][10] * CAPITAL / int(h) / (ev_years if fk.startswith("ev:") else years))
+                             if a[si][1][9] and years else None))
     del acc
     picked = [r for r in rows if r["picked"]]
     want = {}
@@ -375,7 +393,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     per = {(v, h): [] for v in ("all", "h") for h, _n in HOLDS}
     cnt = {v: [0, 0] for v in ("all", "h")}
     trades: dict = {}
-    for step, i in enumerate(d for d in days if d >= mid_i):
+    for step, i in enumerate(d for d in days if d >= min(mid_i, ev_mid)):
         if not want:
             break
         if step % 50 == 0:
@@ -385,6 +403,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             g = day_groups(i, cal, data, codes, df, conds, h, len(cal) - 1)
             got = {v: [0, 0.0, 0] for v in ("all", "h")}
             for base, side in want[h]:
+                if i < (ev_mid if base.startswith("ev:") else mid_i):
+                    continue
                 x = g.get(base)
                 if not x or not x[0]:
                     continue
