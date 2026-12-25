@@ -35,7 +35,8 @@ FEATS = (("d1", "前の日の値動き"), ("gap", "寄り付きのすき間（�
          ("sd5", "5日の値動き（同じ業種の平均とくらべて）"), ("sd20", "20日の値動き（同じ業種の平均とくらべて）"))
 BUCKETS = (("hi", "上位2割"), ("lo", "下位2割"))
 MKTS = (("all", "どの日も"), ("nkup", "前の日に日経（1321）が上げた日"), ("nkdn", "前の日に日経（1321）が下げた日"),
-        ("calm", "隠れマルコフ（日足）で「落ち着いた相場」"), ("rough", "隠れマルコフ（日足）で「荒れた相場」")) + \
+        ("calm", "隠れマルコフ（歪みで学習）で「落ち着いた相場」"), ("normal", "隠れマルコフ（歪みで学習）で「ふつうの相場」"),
+        ("storm", "隠れマルコフ（歪みで学習）で「嵐」"), ("nostorm", "隠れマルコフ（歪みで学習）で「嵐」の日を除く（ノイズ除去）")) + \
     tuple(x for x in _MINUTE_MKTS if x[0] in ("nup", "ndn", "sqweek", "mend", "mstart", "gotobi", "mon", "fri", "fomc", "nfp"))
 
 
@@ -78,6 +79,24 @@ def bench_states(cal: list[str], bench: list, mid: str) -> tuple[dict, dict, str
     for j in range(len(ds) - 1):
         hs[ds[j + 1]] = "calm" if max(range(2), key=lambda q: pr[j][q]) == calm else "rough"
     return nk, hs, ""
+
+
+def weather_states(cal: list[str], data: dict, bench: list, mid_i: int) -> tuple[dict, str]:
+    """④と同じ天気予報。「歪み」4つ（日経の荒さ・荒さの変化・全銘柄と日経の強弱の差・25日平均からの離れ）で、
+    前半だけで学習。その日の朝の状態は、前の日の引けまでのデータだけで推定する。{日付: "calm"/"normal"/"storm"}"""
+    from .fundamental import _avg_tv
+    from .hmmfilter import weather, weather_inputs
+    memo: dict = {}
+
+    def codes_tv(j):
+        if j not in memo:
+            memo[j] = [c for c in data if (_avg_tv(data[c][2], j) or 0) >= MIN_TV]
+        return memo[j]
+    idx, xs = weather_inputs(cal, data, bench, codes_tv)
+    if sum(1 for j in idx if j < mid_i) < 200:
+        return {}, "隠れマルコフ（歪み）を作れませんでした（日足が足りません）"
+    wx, _info = weather(idx, xs, mid_i)
+    return {cal[j + 1]: s for j, s in wx.items() if j + 1 < len(cal)}, ""
 
 
 def day_groups(i: int, cal: list[str], data: dict, codes: list[str], dfeat: dict, conds: list[str],
@@ -178,10 +197,12 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     days = list(range(WARM, len(cal)))
     mid_i = days[len(days) // 2]
     mid = cal[mid_i]
-    nk, hs, n1 = bench_states(cal, bench, mid)
+    nk, _old, n1 = bench_states(cal, bench, mid)
+    progress("隠れマルコフ（歪み）を前半だけで学習しています")
+    hs, n3 = weather_states(cal, data, bench, mid_i)
     nights, n2 = night_moves(cfg.data_dir, cal[WARM:], progress)
     tags = calendar_tags(cal)
-    notes = list(notes) + [x for x in (n1, n2) if x]
+    notes = list(notes) + [x for x in (n1, n2, n3) if x]
 
     def prepare(i):
         codes = [s for s, (_o, _c, t) in data.items() if (_avg_tv(t, i) or 0) >= MIN_TV]
@@ -213,6 +234,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                             x[ok] = x[k] - m
         d = cal[i]
         conds = ["all"] + [x for x in (nk.get(d), hs.get(d), nights.get(d)) if x] + \
+            (["nostorm"] if hs.get(d) in ("calm", "normal") else []) + \
             [x for x in tags.get(d, ()) if x in dict(MKTS)]
         return list(df), df, conds
 
