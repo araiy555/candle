@@ -210,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("kind", help="例：mine（小さな偏りさがし ①1日の中）・mined（②何日も持つ）・pairs（③ペアトレード）・hmmf（④隠れマルコフの天気予報）・gapmin（⑤窓売りを分足で）")
     p.add_argument("--cost", type=float, default=0.05)
     p.add_argument("--workers", type=int, default=3, help="同時に読む日の数（小さな偏りさがし ①。メモリが少ないPCは 1 か 2）")
+    sub.add_parser("lab-page", help="検証画面だけを開く（kabuステーションが無くても・受付時間外でも見られる。止めるのは Ctrl+C）")
     p = sub.add_parser("lab-run", help="検証の計算（管理画面の「検証」から呼ばれる。別プロセス用）")
     p.add_argument("job")
     p = sub.add_parser("lab-tdnet", help="過去約1か月の適時開示の後に株価がどう動いたかを出す（検証画面と同じ計算）")
@@ -479,6 +480,18 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "lab":
         from .lab import run_here
         return run_here(cfg, args.kind, dict(cost=args.cost, workers=args.workers))
+    elif args.cmd == "lab-page":
+        import time as _time
+        import types
+        from .web import start_web
+        srv = start_web(types.SimpleNamespace(), 8765, cfg.data_dir)
+        print("検証画面を開きました： http://localhost:8765/lab （閉じるときは Ctrl+C）", flush=True)
+        try:
+            while True:
+                _time.sleep(3600)
+        except KeyboardInterrupt:
+            srv.shutdown()
+        return 0
     elif args.cmd == "lab-run":
         from .lab import run_job
         return run_job(cfg, args.job)
