@@ -7,6 +7,9 @@
 - 300円より安い株は外す（値段の刻みが粗く、1円で何%も動くため）
 - 寄りでストップ高の株は外す（売っても動かない・売れないことが多い）
 - 費用（1回ごと）と貸株料を引く。100万円を10銘柄に同じ金額ずつ
+- 空売りできたか：S3 の信用残（margin.json・週ごと）で、その日より前に分かっていた最新の週に
+  信用売り残があった株を「空売りできた株」とみなす（売り残があれば、制度信用か一般信用で誰かが売れていた）。
+  「空売りできた株だけ」は、窓の大きい順に空売りできた株だけで10銘柄を選び直す
 """
 from __future__ import annotations
 
@@ -102,6 +105,33 @@ def _parallel(jobs, workers):
                     yield d, f"{type(e).__name__}: {e}"
 
 
+def short_table(data_dir, codes) -> dict:
+    """{銘柄: [(使える日, 信用売り残)]}。使える日 = 基準日の7日後（公表は基準日の次の週）。"""
+    from datetime import date, timedelta
+    from pathlib import Path
+    from .fundamental import margin_rows
+    base = Path(data_dir) / "s3" / "stocks"
+    out = {}
+    for c in codes:
+        try:
+            rows = margin_rows(json.loads((base / c / "margin.json").read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+        out[c] = [((date.fromisoformat(d0) + timedelta(days=7)).isoformat(), sv) for d0, _lv, sv in rows]
+    return out
+
+
+def shortable(tab: dict, c: str, d: str):
+    """d の朝に分かっていた最新の週で信用売り残があったか。データが無ければ None。"""
+    last = None
+    for u, sv in tab.get(c, ()):
+        if u < d:
+            last = sv
+        else:
+            break
+    return None if last is None else last > 0
+
+
 def _book(days: list, years: float) -> dict:
     """days：[(その日の各売買の損益の並び)]。1日 = 100万円を売買の数で等分。"""
     days = [x for x in days if x]
@@ -171,6 +201,14 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     mid = days[len(days) // 2]
     span = [(idx[mid] - idx[days[0]]) / 245, (idx[days[-1]] - idx[mid] + 1) / 245]
     res = {}           # (帯, 遅れ, 前半/後半) → [その日の損益の並び]
+    progress("信用残（空売りできたか）を読んでいます")
+    codes = set()
+    for d in days:
+        g = _load(cache / f"{d}.json.gz")
+        if g:
+            codes |= {r["c"] for r in g["rows"]}
+    stab = short_table(cfg.data_dir, codes)
+    sh = dict(yes=0, no=0, unk=0)
     gapband: dict = {}
     openband: dict = {}
     check = []
@@ -181,7 +219,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             continue
         used += 1
         h = 0 if d < mid else 1
-        rows = []
+        rows, srows = [], []
         for r in g["rows"]:
             if "0" not in r["ent"]:
                 continue
@@ -191,15 +229,21 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 check.append((d, r["c"], r["op"], r["m0"]))
             pc, cl = r["pc"] * f, r["cl"] * f
             if pc < MIN_PX or abs(cl / r["m0"] - 1) > 2 * limit_of(pc) / pc:
-                bad += 1                       # 値幅制限より外に動いた＝日足か分足がおかしい
+                bad += len(rows) < N           # 値幅制限より外に動いた＝日足か分足がおかしい
                 continue
-            rows.append(dict(r, pc=pc, cl=cl))
-            if len(rows) >= N:
+            ok = shortable(stab, r["c"], d)
+            if len(rows) < N:
+                rows.append(dict(r, pc=pc, cl=cl))
+                sh["yes" if ok else "unk" if ok is None else "no"] += 1
+            if ok and len(srows) < N:
+                srows.append(dict(r, pc=pc, cl=cl))
+            if len(rows) >= N and len(srows) >= N:
                 break
-        for band, lo in (("all", MIN_PX), ("k1", 1000), ("k3", 3000)):
+        for band, lo, sel in (("all", MIN_PX, rows), ("k1", 1000, rows), ("k3", 3000, rows),
+                              ("s_all", MIN_PX, srows), ("s_k1", 1000, srows)):
             for dl in DELAYS:
                 xs = []
-                for r in rows:
+                for r in sel:
                     e = r["ent"].get(str(dl))
                     if r["pc"] >= lo and e:
                         xs.append(-(r["cl"] / e - 1) - cost - lend)
@@ -215,15 +259,16 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             openband.setdefault(late, []).append(v)
     if not used:
         return dict(error="分足を読めた日がありません")
-    names = dict(all="300円以上の株", k1="1000円以上の株", k3="3000円以上の株")
+    names = dict(all="300円以上の株", k1="1000円以上の株", k3="3000円以上の株",
+                 s_all="300円以上・空売りできた株だけ", s_k1="1000円以上・空売りできた株だけ")
     table = [dict(band=names[b], delay=dl, first=_book(res.get((b, dl, 0), []), span[0]),
                   second=_book(res.get((b, dl, 1), []), span[1]))
-             for b in ("all", "k1", "k3") for dl in DELAYS]
+             for b in ("all", "k1", "k3", "s_all", "s_k1") for dl in DELAYS]
     gb = [dict(band=f"〜{x}%" if x < 99 else "15%〜", n=len(v), win=round(sum(1 for r in v if r > 0) / len(v) * 100, 1),
                avg=round(sum(v) / len(v) * 100, 3)) for x, v in sorted(gapband.items())]
     ob = [dict(band=k, n=len(v), win=round(sum(1 for r in v if r > 0) / len(v) * 100, 1),
                avg=round(sum(v) / len(v) * 100, 3)) for k, v in sorted(openband.items())]
-    return dict(openband=ob, title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,
+    return dict(short=sh, openband=ob, title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,
                 half=[days[0], mid, days[-1]], table=table, gapband=gb, mismatch=len(check), bad=bad,
                 mismatch_ex=[dict(day=a, code=b, daily=c, minute=e) for a, b, c, e in check[:10]],
                 notes="　".join(notes))

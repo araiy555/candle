@@ -58,3 +58,19 @@ def test_late_openers_are_kept_and_timed_from_their_open(monkeypatch, tmp_path):
     r = _run(monkeypatch, tmp_path, 1.0, late=True)
     bands = {x["band"]: x["n"] for x in r["openband"]}
     assert bands.get("9:05より後に寄った", 0) > 0 and bands.get("9:05までに寄った", 0) > 0
+
+
+def test_shortable_only_reselects_from_short_sellable(monkeypatch, tmp_path):
+    monkeypatch.setattr(gapmin, "short_table",
+                        lambda dd, codes: {c: [("2000-01-01", 100.0 if int(c) % 2 else 0.0)] for c in codes})
+    r = _run(monkeypatch, tmp_path, 1.0)
+    assert r["short"]["yes"] > 0 and r["short"]["no"] > 0
+    row = next(x for x in r["table"] if x["band"].startswith("300円以上・空売り") and x["delay"] == 5)
+    assert row["second"]["trades"] > 0
+
+
+def test_shortable_uses_only_weeks_known_before_the_day():
+    tab = {"1": [("2025-01-08", 0.0), ("2025-01-15", 50.0)]}
+    assert gapmin.shortable(tab, "1", "2025-01-10") is False
+    assert gapmin.shortable(tab, "1", "2025-01-16") is True
+    assert gapmin.shortable(tab, "1", "2025-01-01") is None and gapmin.shortable(tab, "2", "2025-01-16") is None
