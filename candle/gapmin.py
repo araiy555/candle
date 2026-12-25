@@ -18,7 +18,7 @@ import time
 from .mine import limit_of
 from .s3lab import available_days, s3_dir
 
-VERSION = 1
+VERSION = 1            # キャッシュの形は変えていない（計算だけ直した）
 N = 10
 CAND = 30                     # 窓の大きい順にこの数だけ分足を読む（分足の無い銘柄があっても10銘柄そろうように）
 MIN_PX = 300
@@ -171,17 +171,28 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     res = {}           # (帯, 遅れ, 前半/後半) → [その日の損益の並び]
     gapband: dict = {}
     check = []
-    used = 0
+    used = bad = 0
     for d in days:
         g = _load(cache / f"{d}.json.gz")
         if not g:
             continue
         used += 1
         h = 0 if d < mid else 1
-        rows = [r for r in g["rows"] if "0" in r["ent"]][:N]
-        for r in rows:
-            if abs(r["m0"] / r["op"] - 1) > 0.002:
+        rows = []
+        for r in g["rows"]:
+            if "0" not in r["ent"]:
+                continue
+            # 日足は株式分割を直した値段、分足は実際の値段。寄り値どうしの比で日足を実際の値段に戻す
+            f = r["m0"] / r["op"]
+            if abs(f - 1) > 0.002:
                 check.append((d, r["c"], r["op"], r["m0"]))
+            pc, cl = r["pc"] * f, r["cl"] * f
+            if pc < MIN_PX or abs(cl / r["m0"] - 1) > 2 * limit_of(pc) / pc:
+                bad += 1                       # 値幅制限より外に動いた＝日足か分足がおかしい
+                continue
+            rows.append(dict(r, pc=pc, cl=cl))
+            if len(rows) >= N:
+                break
         for band, lo in (("all", MIN_PX), ("k1", 1000), ("k3", 3000)):
             for dl in DELAYS:
                 xs = []
@@ -205,6 +216,6 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     gb = [dict(band=f"〜{x}%" if x < 99 else "15%〜", n=len(v), win=round(sum(1 for r in v if r > 0) / len(v) * 100, 1),
                avg=round(sum(v) / len(v) * 100, 3)) for x, v in sorted(gapband.items())]
     return dict(title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,
-                half=[days[0], mid, days[-1]], table=table, gapband=gb, mismatch=len(check),
+                half=[days[0], mid, days[-1]], table=table, gapband=gb, mismatch=len(check), bad=bad,
                 mismatch_ex=[dict(day=a, code=b, daily=c, minute=e) for a, b, c, e in check[:10]],
                 notes="　".join(notes))

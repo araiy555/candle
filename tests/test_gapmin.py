@@ -3,7 +3,7 @@ import random
 from candle import gapmin
 
 
-def test_runs_and_fades(monkeypatch, tmp_path):
+def _run(monkeypatch, tmp_path, scale):
     rnd = random.Random(3)
     n, m = 120, 60
     cal = [f"2025-{1 + i // 21:02d}-{1 + i % 21:02d}" for i in range(n)]
@@ -21,7 +21,7 @@ def test_runs_and_fades(monkeypatch, tmp_path):
             c.append(cl)
             mins.setdefault(cal[i], {})[str(2000 + k)] = {540 + t: (op * (1 - g / 2 * t / 330), 0, 1) for t in range(331)}
             px = cl
-        data[str(2000 + k)] = (o, c, [1e9] * n)
+        data[str(2000 + k)] = ([x * scale for x in o], [x * scale for x in c], [1e9] * n)   # 日足は分割を直した値段
     import candle.mine as mine
     import candle.fundamental as fu
     import candle.scan as scan
@@ -32,7 +32,23 @@ def test_runs_and_fades(monkeypatch, tmp_path):
     monkeypatch.setattr(scan, "read_day", lambda d, day, uni, slim=True: ({}, {}, {c: mins[day][c] for c in uni}))
     r = gapmin.run(type("C", (), {"data_dir": "x"})(), {"cost": 0.05, "workers": 1})
     assert "error" not in r, r
+    return r
+
+
+def _avg(r, dl):
+    return next(x for x in r["table"] if x["delay"] == dl and x["band"].startswith("300"))["second"]["avg"]
+
+
+def test_runs_and_fades(monkeypatch, tmp_path):
+    r = _run(monkeypatch, tmp_path, 1.0)
     row0 = next(x for x in r["table"] if x["delay"] == 0 and x["band"].startswith("300"))
     row30 = next(x for x in r["table"] if x["delay"] == 30 and x["band"].startswith("300"))
     assert row0["second"]["avg"] > row30["second"]["avg"] > 0
     assert r["mismatch"] == 0
+
+
+def test_split_adjusted_daily_matches_raw_minutes(monkeypatch, tmp_path):
+    a = _run(monkeypatch, tmp_path / "a", 1.0)
+    b = _run(monkeypatch, tmp_path / "b", 0.2)          # 日足が分割で 1/5 に直されていても、結果は同じ
+    assert abs(_avg(a, 0) - _avg(b, 0)) < 1e-6 and abs(_avg(a, 30) - _avg(b, 30)) < 1e-6
+    assert b["mismatch"] > 0 and b["bad"] == 0

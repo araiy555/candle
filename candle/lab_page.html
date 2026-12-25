@@ -760,7 +760,7 @@ $('gmTitle').textContent=`${r.title}（${r.finished} 計算）`;
 const Y=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v.toLocaleString()}円</span>`,Q=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v}%</span>`;
 const S=x=>x&&x.trades?`${x.days}日・売買 ${x.trades}回・勝率 ${x.win}%・1回 費用を引いて ${Q(x.avg)}・100万円で1年 ${Y(x.yen_year)}（t ${x.t??'—'}）・いちばん減った幅 ${Y(x.max_dd?-x.max_dd:0)}`:'売買なし';
 $('gmNote').innerHTML=`前の日に日経が下げた日 ${r.days}日（分足を読めた日 ${r.used}日）・前半 ${r.half[0]}〜${r.half[1]}の前の日・後半 ${r.half[1]}〜${r.half[2]}・費用 ${r.cost}%${r.notes?'　'+esc(r.notes):''}`+
-`<br>日足の寄り値と分足の最初の値が0.2%より食い違った売買：${r.mismatch}回`+(r.mismatch_ex||[]).map(x=>`　${x.day} ${x.code} 日足${x.daily}円・分足${x.minute}円`).join('')+
+`<br>日足は株式分割を直した値段なので、分足（実際の値段）に合わせて直した売買：${r.mismatch}回・値幅制限より外に動いていて使わなかった売買：${r.bad??'—'}回`+
 '<br>窓の大きさごと（寄りから5分後に売ったとき）：'+(r.gapband||[]).map(x=>`${x.band} ${x.n}回 勝率${x.win}% 平均${Q(x.avg)}`).join('　');
 $('gmTable').innerHTML='<tr><th class="l">株</th><th>売る時刻</th><th class="l">前半</th><th class="l">後半</th></tr>'+r.table.map(x=>`<tr><td class="l">${esc(x.band)}</td><td>寄り${x.delay?'から'+x.delay+'分後':'（寄り値）'}</td><td class="l">${S(x.first)}</td><td class="l">${S(x.second)}</td></tr>`).join('')}
 $('mdPast').onchange=e=>show('mined',e.target.value);
