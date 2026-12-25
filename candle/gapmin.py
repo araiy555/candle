@@ -1,0 +1,210 @@
+"""窓売りを分足で確かめる（研究専用）。
+
+④の C（前の日に日経が下げた日、窓の一番大きい10銘柄を売り、引けで買い戻す）は、本当の寄り値を見てから銘柄を選び、
+その寄り値で売ったことにしていた。実際には寄ってからでないと窓の大きさは分からないので、
+寄り値で銘柄を選び（9:00 の寄りで分かる）、寄りから 0・1・3・5・10・15・30 分後の値段で売り、引けで買い戻す。
+- 300円より安い株は外す（値段の刻みが粗く、1円で何%も動くため）
+- 寄りでストップ高の株は外す（売っても動かない・売れないことが多い）
+- 費用（1回ごと）と貸株料を引く。100万円を10銘柄に同じ金額ずつ
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import math
+import os
+import time
+
+from .mine import limit_of
+from .s3lab import available_days, s3_dir
+
+VERSION = 1
+N = 10
+CAND = 30                     # 窓の大きい順にこの数だけ分足を読む（分足の無い銘柄があっても10銘柄そろうように）
+MIN_PX = 300
+MIN_TV = 3e8
+DELAYS = (0, 1, 3, 5, 10, 15, 30)
+LEND = 1.15
+WORKERS = 3
+
+
+def _ok(x) -> bool:
+    return x == x and x > 0
+
+
+def _entry(bars: dict, t: int):
+    """t 分以降で最初の足の始値（t+2 分までに足が無ければ None）。"""
+    ms = [m for m in bars if t <= m <= t + 2]
+    return bars[min(ms)][0] if ms else None
+
+
+def _work(args) -> str:
+    data_dir, d, cands, path = args
+    try:
+        from .scan import read_day as read_all
+        _v, _l, bars = read_all(data_dir, d, {c for c, *_ in cands}, slim=True)
+        out = []
+        for c, gap, op, cl, pc in cands:
+            bm = bars.get(c)
+            if not bm:
+                continue
+            first = min(bm)
+            if first > 9 * 60 + 5:            # 寄りが遅れた（気配のまま）株は外す
+                continue
+            ent = {}
+            for dl in DELAYS:
+                e = bm[first][0] if dl == 0 else _entry(bm, 9 * 60 + dl)
+                if e and e > 0:
+                    ent[str(dl)] = e
+            out.append(dict(c=c, gap=gap, op=op, cl=cl, pc=pc, m0=bm[first][0], ent=ent))
+        tmp = path + ".part"
+        with gzip.open(tmp, "wt", encoding="utf-8") as f:
+            json.dump(dict(v=VERSION, rows=out), f)
+        os.replace(tmp, path)
+        return ""
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+
+def _load(path):
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            g = json.load(f)
+        return g if g.get("v") == VERSION else None
+    except (OSError, ValueError, EOFError):
+        return None
+
+
+def _parallel(jobs, workers):
+    if workers <= 1:
+        for a in jobs:
+            yield a[1], _work(a)
+        return
+    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        run, it = {}, iter(jobs)
+        while True:
+            while len(run) < workers:
+                a = next(it, None)
+                if a is None:
+                    break
+                run[ex.submit(_work, a)] = a[1]
+            if not run:
+                return
+            fin, _ = wait(run, return_when=FIRST_COMPLETED)
+            for fu in fin:
+                d = run.pop(fu)
+                try:
+                    yield d, fu.result()
+                except Exception as e:
+                    yield d, f"{type(e).__name__}: {e}"
+
+
+def _book(days: list, years: float) -> dict:
+    """days：[(その日の各売買の損益の並び)]。1日 = 100万円を売買の数で等分。"""
+    days = [x for x in days if x]
+    if not days:
+        return dict(trades=0)
+    dm = [sum(x) / len(x) for x in days]
+    allx = [r for x in days for r in x]
+    n = len(dm)
+    m = sum(dm) / n
+    sd = math.sqrt(sum((v - m) ** 2 for v in dm) / (n - 1)) if n > 1 else 0
+    eq = peak = dd = 0.0
+    for v in dm:
+        eq += v
+        peak = max(peak, eq)
+        dd = max(dd, peak - eq)
+    return dict(days=n, trades=len(allx), win=round(sum(1 for r in allx if r > 0) / len(allx) * 100, 1),
+                avg=round(sum(allx) / len(allx) * 100, 3), t=round(m / (sd / math.sqrt(n)), 2) if sd else None,
+                yen_year=round(sum(dm) * 1_000_000 / years) if years else None, max_dd=round(dd * 1_000_000))
+
+
+def run(cfg, p: dict, progress=lambda m: None) -> dict:
+    from .fundamental import _avg_tv
+    from .mine import daily_tables
+    cost = float(p.get("cost", 0.05)) / 100
+    workers = max(1, int(p.get("workers", WORKERS)))
+    progress("S3にある分足の日付を調べています")
+    mdays = set(available_days("minute"))
+    cal, data, _e, _m, notes, _info, _s, bench = daily_tables(cfg.data_dir, progress)
+    nk = {b[0]: b[4] for b in bench}
+    idx = {d: i for i, d in enumerate(cal)}
+    days = []
+    for d in sorted(mdays):
+        i = idx.get(d)
+        if i is None or i < 25:
+            continue
+        a, b = nk.get(cal[i - 2]), nk.get(cal[i - 1])
+        if a and b and b < a:
+            days.append(d)
+    if len(days) < 40:
+        return dict(error=f"前の日に日経が下げた日で、分足のある日が足りません（{len(days)}日）")
+    cache = s3_dir(cfg.data_dir) / "gapmin"
+    cache.mkdir(parents=True, exist_ok=True)
+
+    def cands_of(d):
+        i = idx[d]
+        out = []
+        for c, (o, cl, tv) in data.items():
+            if (_avg_tv(tv, i - 1) or 0) < MIN_TV:
+                continue
+            pc, op, ce = cl[i - 1], o[i], cl[i]
+            if not (_ok(pc) and _ok(op) and _ok(ce)) or pc < MIN_PX:
+                continue
+            if op >= pc + limit_of(pc) * 0.98:          # 寄りでストップ高
+                continue
+            out.append((c, op / pc - 1, op, ce, pc))
+        out.sort(key=lambda x: -x[1])
+        return out[:CAND]
+    need = [d for d in days if _load(cache / f"{d}.json.gz") is None]
+    progress(f"読み終わっている日：{len(days) - len(need)}/{len(days)}日。残り {len(need)}日を S3 から読みます")
+    t0, done = time.time(), 0
+    jobs = ((str(cfg.data_dir), d, cands_of(d), str(cache / f"{d}.json.gz")) for d in need)
+    for d, err in _parallel(jobs, workers):
+        done += 1
+        left = (time.time() - t0) / done * (len(need) - done) / 60
+        progress(f"{d} を読みました（{done}/{len(need)}日・残り約{left:.0f}分）" if not err else f"{d} を読めませんでした（{err}）")
+    lend = LEND / 100 / 365 * 7 / 5
+    mid = days[len(days) // 2]
+    span = [(idx[mid] - idx[days[0]]) / 245, (idx[days[-1]] - idx[mid] + 1) / 245]
+    res = {}           # (帯, 遅れ, 前半/後半) → [その日の損益の並び]
+    gapband: dict = {}
+    check = []
+    used = 0
+    for d in days:
+        g = _load(cache / f"{d}.json.gz")
+        if not g:
+            continue
+        used += 1
+        h = 0 if d < mid else 1
+        rows = [r for r in g["rows"] if "0" in r["ent"]][:N]
+        for r in rows:
+            if abs(r["m0"] / r["op"] - 1) > 0.002:
+                check.append((d, r["c"], r["op"], r["m0"]))
+        for band, lo in (("all", MIN_PX), ("k1", 1000), ("k3", 3000)):
+            for dl in DELAYS:
+                xs = []
+                for r in rows:
+                    e = r["ent"].get(str(dl))
+                    if r["pc"] >= lo and e:
+                        xs.append(-(r["cl"] / e - 1) - cost - lend)
+                res.setdefault((band, dl, h), []).append(xs)
+        for r in rows:
+            e = r["ent"].get("5")
+            if not e:
+                continue
+            gb = next(x for x in (3, 6, 10, 15, 99) if r["gap"] * 100 < x)
+            gapband.setdefault(gb, []).append(-(r["cl"] / e - 1) - cost - lend)
+    if not used:
+        return dict(error="分足を読めた日がありません")
+    names = dict(all="300円以上の株", k1="1000円以上の株", k3="3000円以上の株")
+    table = [dict(band=names[b], delay=dl, first=_book(res.get((b, dl, 0), []), span[0]),
+                  second=_book(res.get((b, dl, 1), []), span[1]))
+             for b in ("all", "k1", "k3") for dl in DELAYS]
+    gb = [dict(band=f"〜{x}%" if x < 99 else "15%〜", n=len(v), win=round(sum(1 for r in v if r > 0) / len(v) * 100, 1),
+               avg=round(sum(v) / len(v) * 100, 3)) for x, v in sorted(gapband.items())]
+    return dict(title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,
+                half=[days[0], mid, days[-1]], table=table, gapband=gb, mismatch=len(check),
+                mismatch_ex=[dict(day=a, code=b, daily=c, minute=e) for a, b, c, e in check[:10]],
+                notes="　".join(notes))
