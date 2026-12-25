@@ -2,7 +2,8 @@
 
 ④の C（前の日に日経が下げた日、窓の一番大きい10銘柄を売り、引けで買い戻す）は、本当の寄り値を見てから銘柄を選び、
 その寄り値で売ったことにしていた。実際には寄ってからでないと窓の大きさは分からないので、
-寄り値で銘柄を選び（9:00 の寄りで分かる）、寄りから 0・1・3・5・10・15・30 分後の値段で売り、引けで買い戻す。
+寄り値で銘柄を選び（寄りで分かる）、その株が寄ってから 0・1・3・5・10・15・30 分後の値段で売り、引けで買い戻す。
+窓の大きい株は寄りが遅れることが多いので、寄った時刻から数える（午後まで寄らなかった株は外す）。
 - 300円より安い株は外す（値段の刻みが粗く、1円で何%も動くため）
 - 寄りでストップ高の株は外す（売っても動かない・売れないことが多い）
 - 費用（1回ごと）と貸株料を引く。100万円を10銘柄に同じ金額ずつ
@@ -18,7 +19,7 @@ import time
 from .mine import limit_of
 from .s3lab import available_days, s3_dir
 
-VERSION = 1            # キャッシュの形は変えていない（計算だけ直した）
+VERSION = 2            # 2: 寄りが遅れた株も入れる（売る時刻は、その株が寄った時刻から数える）
 N = 10
 CAND = 30                     # 窓の大きい順にこの数だけ分足を読む（分足の無い銘柄があっても10銘柄そろうように）
 MIN_PX = 300
@@ -49,14 +50,15 @@ def _work(args) -> str:
             if not bm:
                 continue
             first = min(bm)
-            if first > 9 * 60 + 5:            # 寄りが遅れた（気配のまま）株は外す
+            if first > 14 * 60:               # 午後まで寄らなかった株は外す
                 continue
+            # 窓の大きい株は気配が続いて寄りが遅れることが多い。売る時刻は、その株が寄った時刻から数える
             ent = {}
             for dl in DELAYS:
-                e = bm[first][0] if dl == 0 else _entry(bm, 9 * 60 + dl)
+                e = bm[first][0] if dl == 0 else _entry(bm, first + dl)
                 if e and e > 0:
                     ent[str(dl)] = e
-            out.append(dict(c=c, gap=gap, op=op, cl=cl, pc=pc, m0=bm[first][0], ent=ent))
+            out.append(dict(c=c, gap=gap, op=op, cl=cl, pc=pc, m0=bm[first][0], t0=first, ent=ent))
         tmp = path + ".part"
         with gzip.open(tmp, "wt", encoding="utf-8") as f:
             json.dump(dict(v=VERSION, rows=out), f)
@@ -170,6 +172,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     span = [(idx[mid] - idx[days[0]]) / 245, (idx[days[-1]] - idx[mid] + 1) / 245]
     res = {}           # (帯, 遅れ, 前半/後半) → [その日の損益の並び]
     gapband: dict = {}
+    openband: dict = {}
     check = []
     used = bad = 0
     for d in days:
@@ -205,8 +208,11 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             e = r["ent"].get("5")
             if not e:
                 continue
+            v = -(r["cl"] / e - 1) - cost - lend
             gb = next(x for x in (3, 6, 10, 15, 99) if r["gap"] * 100 < x)
-            gapband.setdefault(gb, []).append(-(r["cl"] / e - 1) - cost - lend)
+            gapband.setdefault(gb, []).append(v)
+            late = "9:05までに寄った" if r.get("t0", 540) <= 545 else "9:05より後に寄った"
+            openband.setdefault(late, []).append(v)
     if not used:
         return dict(error="分足を読めた日がありません")
     names = dict(all="300円以上の株", k1="1000円以上の株", k3="3000円以上の株")
@@ -215,7 +221,9 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
              for b in ("all", "k1", "k3") for dl in DELAYS]
     gb = [dict(band=f"〜{x}%" if x < 99 else "15%〜", n=len(v), win=round(sum(1 for r in v if r > 0) / len(v) * 100, 1),
                avg=round(sum(v) / len(v) * 100, 3)) for x, v in sorted(gapband.items())]
-    return dict(title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,
+    ob = [dict(band=k, n=len(v), win=round(sum(1 for r in v if r > 0) / len(v) * 100, 1),
+               avg=round(sum(v) / len(v) * 100, 3)) for k, v in sorted(openband.items())]
+    return dict(openband=ob, title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,
                 half=[days[0], mid, days[-1]], table=table, gapband=gb, mismatch=len(check), bad=bad,
                 mismatch_ex=[dict(day=a, code=b, daily=c, minute=e) for a, b, c, e in check[:10]],
                 notes="　".join(notes))

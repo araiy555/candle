@@ -3,7 +3,7 @@ import random
 from candle import gapmin
 
 
-def _run(monkeypatch, tmp_path, scale):
+def _run(monkeypatch, tmp_path, scale, late=False):
     rnd = random.Random(3)
     n, m = 120, 60
     cal = [f"2025-{1 + i // 21:02d}-{1 + i % 21:02d}" for i in range(n)]
@@ -19,7 +19,7 @@ def _run(monkeypatch, tmp_path, scale):
             cl = op * (1 - g / 2)              # 窓の半分が引けまでに戻る
             o.append(op)
             c.append(cl)
-            mins.setdefault(cal[i], {})[str(2000 + k)] = {540 + t: (op * (1 - g / 2 * t / 330), 0, 1) for t in range(331)}
+            mins.setdefault(cal[i], {})[str(2000 + k)] = {540 + t: (op * (1 - g / 2 * t / 330), 0, 1) for t in range(20 if late and k % 3 == 0 else 0, 331)}
             px = cl
         data[str(2000 + k)] = ([x * scale for x in o], [x * scale for x in c], [1e9] * n)   # 日足は分割を直した値段
     import candle.mine as mine
@@ -52,3 +52,9 @@ def test_split_adjusted_daily_matches_raw_minutes(monkeypatch, tmp_path):
     b = _run(monkeypatch, tmp_path / "b", 0.2)          # 日足が分割で 1/5 に直されていても、結果は同じ
     assert abs(_avg(a, 0) - _avg(b, 0)) < 1e-6 and abs(_avg(a, 30) - _avg(b, 30)) < 1e-6
     assert b["mismatch"] > 0 and b["bad"] == 0
+
+
+def test_late_openers_are_kept_and_timed_from_their_open(monkeypatch, tmp_path):
+    r = _run(monkeypatch, tmp_path, 1.0, late=True)
+    bands = {x["band"]: x["n"] for x in r["openband"]}
+    assert bands.get("9:05より後に寄った", 0) > 0 and bands.get("9:05までに寄った", 0) > 0
