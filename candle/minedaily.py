@@ -168,12 +168,12 @@ def _stat(acc, cpct):
                 days=acc[9], blocks=k)
 
 
-def run(cfg, p: dict, progress=lambda m: None) -> dict:
+def setup(cfg, progress=lambda m: None):
+    """日足・決算などを読んで、(cal, data, days, mid_i, prepare, notes) を返す。prepare(i) は (銘柄, 特徴, 相場の条件)。"""
     from .fundamental import _avg_tv
-    cost = float(p.get("cost", 0.05))
     cal, data, earn, marg, notes, info, short, bench = daily_tables(cfg.data_dir, progress)
     if len(cal) < WARM + 300:
-        return dict(error=f"日足の日数が足りません（{len(cal)}日）")
+        raise RuntimeError(f"日足の日数が足りません（{len(cal)}日）")
     cal_idx = {d: i for i, d in enumerate(cal)}
     days = list(range(WARM, len(cal)))
     mid_i = days[len(days) // 2]
@@ -216,6 +216,16 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             [x for x in tags.get(d, ()) if x in dict(MKTS)]
         return list(df), df, conds
 
+    return cal, data, days, mid_i, prepare, notes
+
+
+def run(cfg, p: dict, progress=lambda m: None) -> dict:
+    cost = float(p.get("cost", 0.05))
+    try:
+        cal, data, days, mid_i, prepare, notes = setup(cfg, progress)
+    except RuntimeError as e:
+        return dict(error=str(e))
+    mid = cal[mid_i]
     acc: dict = {}
     for step, i in enumerate(days):
         if step % 50 == 0:
