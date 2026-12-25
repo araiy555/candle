@@ -740,6 +740,13 @@ const S=x=>x&&x.trades?`${x.days}日・売買 ${x.trades}回・勝率 ${x.win}%�
 const W=r.weather||{};
 $('hfNote').innerHTML=`前半 ${r.half[0]}〜${r.half[1]}の前の日（学習した期間）　後半 ${r.half[1]}〜${r.half[2]}（本当の試し）　費用 ${r.cost}%　いまの天気：<b>${esc(r.now)}</b>${r.notes?'　'+esc(r.notes):''}`+
 '<br><b>天気（状態）の中身：</b>'+['calm','normal','storm'].filter(k=>W[k]).map(k=>`<br>・${r.names[k]}：${W[k].days}日・荒さ（1年あたり）${W[k].vol}%・荒さの変化 ${W[k].volchg}%・全銘柄と日経の強弱の差 ${W[k].rel}%・25日平均からの離れ ${W[k].ma}%・次の日も同じ状態の確率 ${W[k].stay}%`).join('');
+const G=r.gapcheck||{};if(G.days){const P=v=>`<span class="${cls(v)}">${v>=0?'+':''}${v}%</span>`;
+$('hfNote').innerHTML+=`<br><br><b>C（窓売り・全部の日）が本物かの確かめ：</b>売った日 ${G.days}日・銘柄 ${G.codes}種類・1回の真ん中の値 ${P(G.med_trade)}・1日の平均 ${P(G.avg_day)}・いちばん良かった5%の日を除くと ${P(G.avg_day_wo_top5)}`+
+'<br>・窓の大きさごと：'+G.by_gap.map(x=>`${x.band} ${x.n}回 勝率${x.win}% 平均${P(x.avg)}`).join('　')+
+'<br>・年ごと：'+G.by_year.map(x=>`${x.year}年 ${x.n}回 勝率${x.win}% 平均${P(x.avg)}`).join('　')+
+'<br>・寄りの値段ごと：'+G.by_px.map(x=>`${x.band} ${x.n}回 平均${P(x.avg)}`).join('　')+
+'<br>・もうけの多い銘柄：'+G.top_codes.map(x=>`${x.code}（${x.n}回 計${P(x.sum)}）`).join('　')+
+'<br>・後半の最近の売買：'+G.recent.map(x=>`${x.day} ${x.code} 窓+${x.gap}% 寄り${x.open}円 → ${P(x.ret)}`).join('　')}
 $('hfTable').innerHTML='<tr><th class="l">売買</th><th class="l">いつ動かすか</th><th class="l">前半（学習した期間）</th><th class="l">後半（本当の試し）</th></tr>'+(r.rules||[]).map(u=>u.filters.map((f,k)=>`<tr><td class="l" style="white-space:normal;min-width:220px">${k?'':esc(u.name)}</td><td class="l">${esc(f.name)}</td><td class="l">${S(f.first)}</td><td class="l">${S(f.second)}</td></tr>`).join('')).join('')}
 $('mdPast').onchange=e=>show('mined',e.target.value);
 $('runMd').onclick=()=>run('mined',{cost:+$('mdCost').value},$('mdStatus'));

@@ -103,6 +103,56 @@ def _book(per: list, years: float, block: int = 1) -> dict:
                 yen_year=round(sum(xs) * CAPITAL / years) if years else None, max_dd=round(dd * CAPITAL))
 
 
+def gap_check(gtr: list, cal: list, mid: int, data: dict, info: dict) -> dict:
+    """C（窓売り）が本物かを確かめる数字。"""
+    if not gtr:
+        return {}
+    out = {}
+    # 窓の大きさごと
+    bands = ((0, .03), (.03, .06), (.06, .10), (.10, .15), (.15, .25), (.25, 9))
+    out["by_gap"] = []
+    for lo, hi in bands:
+        xs = [t[3] for t in gtr if lo <= t[2] < hi]
+        if xs:
+            out["by_gap"].append(dict(band=f"{lo * 100:.0f}〜{hi * 100:.0f}%" if hi < 9 else f"{lo * 100:.0f}%〜", n=len(xs),
+                                      win=round(sum(1 for x in xs if x > 0) / len(xs) * 100, 1),
+                                      avg=round(sum(xs) / len(xs) * 100, 3)))
+    # 年ごと
+    yr: dict = {}
+    for t in gtr:
+        yr.setdefault(cal[t[0]][:4], []).append(t[3])
+    out["by_year"] = [dict(year=y, n=len(xs), avg=round(sum(xs) / len(xs) * 100, 3),
+                           win=round(sum(1 for x in xs if x > 0) / len(xs) * 100, 1)) for y, xs in sorted(yr.items())]
+    # 寄りの値段ごと（安い株ほど値幅が粗い）
+    out["by_px"] = []
+    for lo, hi in ((0, 300), (300, 1000), (1000, 3000), (3000, 1e9)):
+        xs = [t[3] for t in gtr if lo <= t[4] < hi]
+        if xs:
+            out["by_px"].append(dict(band=f"{lo:.0f}〜{hi:.0f}円" if hi < 1e9 else f"{lo:.0f}円〜", n=len(xs),
+                                     avg=round(sum(xs) / len(xs) * 100, 3)))
+    # 大当たりに頼っていないか：日ごとの損益で上位5%の日を除くと
+    day: dict = {}
+    for t in gtr:
+        day.setdefault(t[0], []).append(t[3])
+    dv = sorted((sum(v) / len(v) for v in day.values()), reverse=True)
+    cut = max(1, len(dv) // 20)
+    out["days"] = len(dv)
+    out["avg_day"] = round(sum(dv) / len(dv) * 100, 3)
+    out["avg_day_wo_top5"] = round(sum(dv[cut:]) / len(dv[cut:]) * 100, 3)
+    out["med_trade"] = round(sorted(t[3] for t in gtr)[len(gtr) // 2] * 100, 3)
+    # 同じ銘柄ばかりでないか
+    cnt: dict = {}
+    for t in gtr:
+        cnt.setdefault(t[1], []).append(t[3])
+    out["codes"] = len(cnt)
+    out["top_codes"] = [dict(code=c, n=len(v), sum=round(sum(v) * 100, 1)) for c, v in
+                        sorted(cnt.items(), key=lambda kv: -sum(kv[1]))[:10]]
+    # 後半の最近の売買（自分の目で確かめる用）
+    last = sorted((t for t in gtr if t[0] >= mid), key=lambda t: -t[0])[:30]
+    out["recent"] = [dict(day=cal[t[0]], code=t[1], gap=round(t[2] * 100, 1), ret=round(t[3] * 100, 2), open=t[4]) for t in last]
+    return out
+
+
 def run(cfg, p: dict, progress=lambda m: None) -> dict:
     from .fundamental import _avg_tv
     from .mine import daily_tables
@@ -131,6 +181,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     lend = pairs.LEND / 100 / 365 * 7 / 5
     per = {(r, f): {0: [], 1: []} for r in ("dip", "gap", "pair") for f, _n, _s in FILTERS}
     pairs_at: dict = {}
+    gtr: list = []                   # C の1回ごと：(日, 銘柄, 窓, 損益, 寄りの値段)
     for n_, i in enumerate(range(start, end)):
         if n_ % 50 == 0:
             progress(f"押し目買い・窓売りを回しています（{cal[i]}）")
@@ -156,6 +207,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                     gs.append((o[i] / cl[i - 1] - 1, c))
             gs.sort(reverse=True)
             gap = [-(data[c][1][i] / data[c][0][i] - 1) - cost - lend for _g, c in gs[:N]]
+            for g, c in gs[:N]:
+                gtr.append((i, c, g, -(data[c][1][i] / data[c][0][i] - 1) - cost - lend, data[c][0][i]))
         for f, _n, allow in FILTERS:
             if allow is not None and st not in allow:
                 continue
@@ -189,6 +242,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         out.append(dict(rule=r, name=name, filters=[
             dict(key=f, name=fn, first=_book(per[(r, f)][0], years[0], blk), second=_book(per[(r, f)][1], years[1], blk))
             for f, fn, _s in FILTERS]))
-    return dict(title=f"隠れマルコフの天気予報 × シンプルな売買 {cal[start]}〜{cal[end - 1]}", cost=cost * 100,
+    gapcheck = gap_check(gtr, cal, mid, data, info)
+    return dict(gapcheck=gapcheck, title=f"隠れマルコフの天気予報 × シンプルな売買 {cal[start]}〜{cal[end - 1]}", cost=cost * 100,
                 half=[cal[start], cal[mid], cal[end - 1]], weather=winfo, names=NAMES, rules=out,
                 now=NAMES.get(wx.get(max(wx)), "—") if wx else "—", capital=CAPITAL, notes="　".join(notes))
