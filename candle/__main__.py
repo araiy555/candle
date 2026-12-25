@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("day", nargs="?", help="日付（例 20261208）。省略で今日")
     p.add_argument("--ai", type=int, default=0, metavar="N", help="良い変化のうち先頭N件をAI（Claude Code）で読んで残す")
     p = sub.add_parser("lab", help="検証を、kabuステーションも candle の画面も使わずに、この窓だけで回す（メモリを節約。結果は検証画面に出る）")
-    p.add_argument("kind", help="例：mine（小さな偏りさがし ①1日の中）・mined（②何日も持つ）・pairs（③ペアトレード）")
+    p.add_argument("kind", help="例：mine（小さな偏りさがし ①1日の中）・mined（②何日も持つ）・pairs（③ペアトレード）・hmmf（④隠れマルコフの天気予報）")
     p.add_argument("--cost", type=float, default=0.05)
     p.add_argument("--workers", type=int, default=3, help="同時に読む日の数（小さな偏りさがし ①。メモリが少ないPCは 1 か 2）")
     p = sub.add_parser("lab-run", help="検証の計算（管理画面の「検証」から呼ばれる。別プロセス用）")

@@ -82,7 +82,7 @@ def zscore(ca: list, cb: list, i: int, look: int):
 
 
 def simulate(cal: list, data: dict, pairs_at: dict, start: int, end: int, ze: float, zx: float, look: int, hold: int,
-             cost: float, memo: dict | None = None) -> tuple[dict, list]:
+             cost: float, memo: dict | None = None, allow=None) -> tuple[dict, list]:
     """{日の番号: その日の100万円あたりの損益の割合}, [売買ごとの (入った日の番号, 損益の割合)]。
     pairs_at：{選び直した日の番号: ペアの並び}（その日から次に選び直すまで使う）"""
     daily: dict = {}
@@ -149,7 +149,7 @@ def simulate(cal: list, data: dict, pairs_at: dict, start: int, end: int, ze: fl
                 p[5] = "close"
         want = []
         for a, b in cur:
-            if (a, b) in held:
+            if (a, b) in held or (allow is not None and (i + 1) not in allow):   # 入るのは次の日の寄り
                 continue
             z = zs(a, b, i)
             if z is not None and abs(z) >= ze:
