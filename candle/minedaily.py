@@ -4,7 +4,9 @@
 - 毎日、朝の時点で分かっている特徴で全銘柄を並べ、上位2割・下位2割を、寄り付きで買う（または売る）
 - 持つ日数：1日・5日・20日（その日数目の引けで閉じる）
 - 特徴：前の日の値動き・寄りのすき間・5/20/60日の値動き・25日平均からの離れ・1年の高値からの離れ・20日の荒さ・
-  出来高の増え方・決算（営業利益の前年比）・信用残（買い残の重さ・信用倍率）・空売り比率・時価総額・同じ業種とのくらべ
+  出来高の増え方・決算（営業利益の前年比）・信用残（買い残の重さ・信用倍率）・空売り比率・時価総額・同じ業種とのくらべ・
+  会社予想の修正の大きさ
+- 適時開示（S3 の disclosure.json）：表題で良し悪しを読み分けた種類ごとに、開示の次の取引日の寄りで買う／売る
 - 相場の条件：全部・前の日に日経（1321）が上げ／下げ・前の夜の日経先物（CME）が上げ／下げ・
   隠れマルコフ（1321の日足・状態2つ）の落ち着いた／荒れた・カレンダー（SQの週・月末・月初・ゴトー日・月曜・金曜・FOMC・雇用統計）
 - 市場の上げ下げをそのまま／引いて（同じ金額で全銘柄の平均を売っておく）
@@ -32,7 +34,9 @@ FEATS = (("d1", "前の日の値動き"), ("gap", "寄り付きのすき間（�
          ("vol20", "20日の値動きの荒さ"), ("tvr", "前の日の売買代金（20日平均とくらべて）"),
          ("esurp", "決算（3日以内に発表）の営業利益の前年比"), ("mlong", "信用買い残の重さ（1日の出来高の何日分）"),
          ("mratio", "信用倍率（買い残÷売り残）"), ("short", "空売り比率（売買内訳）"), ("size", "時価総額"),
-         ("sd5", "5日の値動き（同じ業種の平均とくらべて）"), ("sd20", "20日の値動き（同じ業種の平均とくらべて）"))
+         ("sd5", "5日の値動き（同じ業種の平均とくらべて）"), ("sd20", "20日の値動き（同じ業種の平均とくらべて）"),
+         ("rev", "会社予想（営業利益）の修正の大きさ（3日以内に発表）"))
+MAX_CATS = 20            # 開示の分類（S3 の category）は、多いものからこの数まで
 BUCKETS = (("hi", "上位2割"), ("lo", "下位2割"))
 MKTS = (("all", "どの日も"), ("nkup", "前の日に日経（1321）が上げた日"), ("nkdn", "前の日に日経（1321）が下げた日"),
         ("calm", "隠れマルコフ（歪みで学習）で「落ち着いた相場」"), ("normal", "隠れマルコフ（歪みで学習）で「ふつうの相場」"),
@@ -42,8 +46,13 @@ MKTS = (("all", "どの日も"), ("nkup", "前の日に日経（1321）が上げ
 
 def name_of(key: str) -> str:
     fk, bk, h, mk, side, hd = key.split("|")
-    s = (f"「{dict(FEATS)[fk]}」が{dict(BUCKETS)[bk]}の株を、寄り付きで{'買い' if side == '1' else '売り'}・"
-         f"{dict(HOLDS)[int(h)]}持つ")
+    if fk.startswith("ev:"):
+        what = fk[3:]
+        what = f"開示の分類が「{what[3:]}」" if what.startswith("分類:") else f"「{what}」の開示"
+        head = f"前の取引日の朝〜引け後に{what}が出た株"
+    else:
+        head = f"「{dict(FEATS)[fk]}」が{dict(BUCKETS)[bk]}の株"
+    s = f"{head}を、寄り付きで{'買い' if side == '1' else '売り'}・{dict(HOLDS)[int(h)]}持つ"
     if mk != "all":
         s += f"（{dict(MKTS)[mk]}）"
     if hd == "h":
@@ -99,6 +108,74 @@ def weather_states(cal: list[str], data: dict, bench: list, mid_i: int) -> tuple
     return {cal[j + 1]: s for j, s in wx.items() if j + 1 < len(cal)}, ""
 
 
+def disclosure_events(data_dir, cal: list[str], codes, progress=lambda m: None) -> tuple[dict, dict, str]:
+    """適時開示（S3 の disclosure.json・数年分）を表題で読み分ける。
+    {銘柄: {使える日の番号: {種類…}}}（種類は「上方修正」「下方修正」「自己株式の取得」…と「良い開示」「悪い開示」、
+    それと S3 の分類）、会社予想の修正の大きさ {銘柄: [(使える日の番号, 修正率)]}（earnings.json）、説明。
+    使える日 = 開示の日より後の最初の取引日（その日の寄りで入る。時刻が分からないので、開示の当日には使わない）"""
+    import bisect
+    import json
+    from pathlib import Path
+    from .company import _rows
+    from .fundamental import earnings_events
+    from .s3data import BUCKET, _run
+    from .tdnet import classify
+    dest = Path(data_dir) / "s3" / "stocks"
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        progress("S3から適時開示のファイルを取っています（初回は数分〜十数分）")
+        _run(["sync", f"{BUCKET}/stocks-production/", str(dest), "--no-progress", "--exclude", "*",
+              "--include", "*/disclosure.json", "--include", "*/earnings.json"], timeout=7200)
+    except Exception as e:
+        return {}, {}, f"適時開示を取れませんでした（{e}）"
+    progress("適時開示を読んでいます")
+    raw: dict = {}
+    cats: dict = {}
+    revs: dict = {}
+    first = last = ""
+    n_all = n_lab = 0
+    for code in codes:
+        try:
+            rows = _rows(json.loads((dest / code / "disclosure.json").read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            rows = []
+        for r in rows:
+            d = str(r.get("disclosure_date") or r.get("date") or "")[:10]
+            if len(d) != 10:
+                continue
+            i = bisect.bisect_right(cal, d)
+            if i >= len(cal):
+                continue
+            n_all += 1
+            first, last = min(first or d, d), max(last, d)
+            labs = set()
+            c = classify(str(r.get("title") or ""))
+            if c:
+                labs |= {c[1], dict(good="良い開示", bad="悪い開示", watch="向きが表題では分からない開示")[c[0]]}
+                n_lab += 1
+            cat = str(r.get("category") or "").replace("|", "／").strip()
+            if cat:
+                labs.add("分類:" + cat)
+                cats[cat] = cats.get(cat, 0) + 1
+            if labs:
+                raw.setdefault(code, {}).setdefault(i, set()).update(labs)
+        try:
+            er = json.loads((dest / code / "earnings.json").read_text(encoding="utf-8"))
+            ev = [(x["i"], x["f"].get("rev")) for x in earnings_events(er if isinstance(er, list) else [], cal)]
+            ev = [x for x in ev if x[1] is not None]
+            if ev:
+                revs[code] = ev
+        except (OSError, ValueError):
+            pass
+    keep = {"分類:" + c for c, _n in sorted(cats.items(), key=lambda x: -x[1])[:MAX_CATS]}
+    for per in raw.values():
+        for i in per:
+            per[i] = {x for x in per[i] if not x.startswith("分類:") or x in keep}
+    if not n_all:
+        return {}, revs, "適時開示のファイルが読めませんでした"
+    return raw, revs, f"適時開示 {n_all:,}件（{first}〜{last}・表題で良し悪しが分かったもの {n_lab:,}件）"
+
+
 def day_groups(i: int, cal: list[str], data: dict, codes: list[str], dfeat: dict, conds: list[str],
                hold: int, last: int) -> dict:
     """i 日目の寄りに入って hold 日目の引けで閉じる。{特徴|上下|日数|相場|市場を引くか: [回数, 合計, 上がった, 動かなかった]}
@@ -136,6 +213,21 @@ def day_groups(i: int, cal: list[str], data: dict, codes: list[str], dfeat: dict
                     g[1] += tot
                     g[2] += up
                     g[3] += zero
+    evr: dict = {}
+    for f, r in rows:
+        for lab in f.get("_ev", ()):
+            evr.setdefault(lab, []).append(r)
+    for lab, rs0 in evr.items():
+        for hd in ("r", "h"):
+            rs = [r if hd == "r" else r - avg for r in rs0]
+            n, tot = len(rs), sum(rs)
+            up, zero = sum(1 for x in rs if x > 0), sum(1 for x in rs if x == 0)
+            for mk in conds:
+                g = out.setdefault(f"ev:{lab}|on|{hold}|{mk}|{hd}", [0, 0.0, 0, 0])
+                g[0] += n
+                g[1] += tot
+                g[2] += up
+                g[3] += zero
     return out
 
 
@@ -202,7 +294,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     hs, n3 = weather_states(cal, data, bench, mid_i)
     nights, n2 = night_moves(cfg.data_dir, cal[WARM:], progress)
     tags = calendar_tags(cal)
-    notes = list(notes) + [x for x in (n1, n2, n3) if x]
+    evs, revs, n4 = disclosure_events(cfg.data_dir, cal, list(data), progress)
+    notes = list(notes) + [x for x in (n1, n2, n3, n4) if x]
 
     def prepare(i):
         codes = [s for s, (_o, _c, t) in data.items() if (_avg_tv(t, i) or 0) >= MIN_TV]
@@ -220,6 +313,11 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 f["vol20"] = math.sqrt(sum((x - m) ** 2 for x in rs) / (len(rs) - 1))
             a = _avg_tv(t, i)
             f["tvr"] = t[i - 1] / a if a and t[i - 1] == t[i - 1] else None
+            e = evs.get(code, {}).get(i)
+            if e:
+                f["_ev"] = e
+            rv = [y for j, y in revs.get(code, ()) if i - 3 <= j <= i]
+            f["rev"] = rv[-1] if rv else None
             if f.get("_sec"):
                 sec.setdefault(f["_sec"], []).append(f)
         for fs in sec.values():

@@ -30,12 +30,36 @@ def test_minedaily_finds_planted_edge(monkeypatch):
     fake = _fake()
     monkeypatch.setattr(md, "daily_tables", lambda dd, pr: fake)
     monkeypatch.setattr(md, "night_moves", lambda dd, days, pr: ({}, ""))
+    monkeypatch.setattr(md, "disclosure_events", lambda dd, cal, codes, pr: ({}, {}, ""))
     r = md.run(types.SimpleNamespace(data_dir="x"), {}, lambda m: None)
     assert "error" not in r, r
     keys = {x["key"] for x in r["rows"] if x["both"]}
     assert "d1|lo|1|all|1|r" in keys or "d1|lo|1|all|1|h" in keys
     assert r["book"]["by_hold"] and r["chance"] > 0
     assert "1日" in md.name_of("d1|lo|1|all|1|r") and "売り" in md.name_of("d1|hi|5|fomc|-1|h")
+
+
+def test_disclosure_events_become_patterns(monkeypatch):
+    cal, data, *rest = _fake(seed=2)
+    rnd = random.Random(5)
+    evs = {}
+    for code, (o, c, _t) in data.items():         # 「上方修正」の次の日は上がる（埋めた偏り）。ほかの開示は関係なし
+        for i in range(300, len(cal)):
+            if rnd.random() < 0.03:
+                evs.setdefault(code, {})[i] = {"上方修正", "良い開示"}
+                o[i] = c[i - 1]
+                c[i] = o[i] * 1.03
+            elif rnd.random() < 0.03:
+                evs.setdefault(code, {})[i] = {"分類:決算"}
+    monkeypatch.setattr(md, "daily_tables", lambda dd, pr: (cal, data, *rest))
+    monkeypatch.setattr(md, "night_moves", lambda dd, days, pr: ({}, ""))
+    monkeypatch.setattr(md, "disclosure_events", lambda dd, cl, codes, pr: (evs, {}, "適時開示 テスト"))
+    r = md.run(types.SimpleNamespace(data_dir="x"), {}, lambda m: None)
+    keys = {x["key"] for x in r["rows"] if x["both"]}
+    assert "ev:上方修正|on|1|all|1|r" in keys
+    assert "「上方修正」の開示" in md.name_of("ev:上方修正|on|1|all|1|r")
+    assert "分類が「決算」" in md.name_of("ev:分類:決算|on|5|all|-1|h")
+    assert "適時開示 テスト" in r["note"]
 
 
 def test_cost_adds_lending_for_shorts():
