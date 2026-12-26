@@ -95,6 +95,10 @@ class KabuClient:
         v = (self._request("GET", "/wallet/cash") or {}).get("StockAccountWallet")
         return float(v) if v is not None else None
 
+    def board(self, symbol: str, exchange: int = 1) -> dict:
+        """時価情報・板情報（寄り値・前日終値・現在値・気配）。PUSH の登録は要らない。"""
+        return self._request("GET", f"/board/{symbol}@{exchange}") or {}
+
     def symbol_info(self, symbol: str, exchange: int = 1) -> dict:
         return self._request("GET", f"/symbol/{symbol}@{exchange}")
 

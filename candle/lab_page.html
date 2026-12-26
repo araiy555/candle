@@ -171,6 +171,9 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div><label>1日の銘柄数（売買代金の上位）</label><input type="number" id="alTop" value="40" min="1" max="50"></div>
 <div><label>銘柄（空なら上位。スペース区切り）</label><input type="text" id="alSymbols" placeholder="9984 6920"></div>
 <button class="main" id="runAl">予想を検証する</button><span id="alStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="alPast"></select></label></div></section>
+<section><h2>これからのデータで確かめる（窓売り） <button id="gfLoad">結果を見る</button></h2>
+<p class="mut" style="margin:0 0 6px">⑤の窓売りを、<b>条件を変えずに</b>毎日記録しています（売買はしません。candle を動かしている間だけ。9:05 と 15:30 に動いている必要があります）。前の日に日経が下げた日だけ、9:00〜9:05 に値上がり率ランキングに出た株から、9:05 に寄っている株を窓の大きい順に10銘柄。9:05すぎに売ったことにして、引けで買い戻します（300円未満・寄りでストップ高・売買代金3億円未満は外す。費用0.05%と貸株料を引く）。売る値段は「その時の値段」と「最良買い気配（成行で売ると、ここで売れる）」の2通りで、差が寄りのあとのスプレッドの費用です。空売りできるかは kabu の銘柄情報で見ます。30日たまるまで判断しません。結果が悪くても条件は変えません。</p>
+<div id="gfBox"></div></section>
 <section><h2>これからのデータで確かめる（鈍 買いの勢いが止まった） <button id="fwLoad">結果を見る</button></h2>
 <p class="mut" style="margin:0 0 6px">6月のデータで「ふだんより下がりやすい」と出た鈍（56%対49%）を、<b>条件を変えずに</b>、毎日の配信で記録しています（売買はしません。candle を動かしている間だけ記録します）。100件たまるまで判断しません。結果が悪くても条件は変えません。</p>
 <div id="fwBox"></div></section>
@@ -960,6 +963,15 @@ return `<tr${a===A0?' style="font-weight:bold"':''}><td class="l">${esc(a.name)}
 const W=v=>(v>=0?'+':'')+(v*1000).toFixed(2);
 $('cbW').innerHTML='<tr><th class="l">種類</th><th class="l">データ</th><th>10秒後</th><th>1分後</th><th>5分後</th></tr>'+r.weights.map(w=>`<tr><td class="l">${esc(w.group)}</td><td class="l">${esc(w.name)}</td><td class="${cls(w.w10)}">${W(w.w10)}</td><td class="${cls(w.w60)}">${W(w.w60)}</td><td class="${cls(w.w300)}">${W(w.w300)}</td></tr>`).join('')+'<tr><td colspan="5" class="mut l">重みは「そのデータが1標準偏差ふえたとき、予想する値動きが何%の1000分の1動くか」。</td></tr>'}
 
+$('gfLoad').onclick=async()=>{const b=$('gfBox');b.textContent='読み込み中…';let r;try{r=await (await fetch('/api/lab/gapfwd')).json()}catch(e){b.textContent='読み込めませんでした（candle を最新にして起動し直してください）';return}
+const bk=r.books,rs=r.research,row=(n,x,ref)=>`<tr><td class="l">${n}</td><td>${x.days||0}</td><td>${x.trades||0}</td><td>${x.win==null?'—':x.win+'%'}</td><td class="${cls(x.avg)}">${x.avg==null?'—':(x.avg>=0?'+':'')+x.avg+'%'}</td><td>${x.t==null?'—':x.t}</td><td class="${cls(x.yen)}">${x.yen==null?'—':x.yen.toLocaleString()+'円'}</td><td>${ref}</td></tr>`;
+const st={done:'記録した',skip:'休み（日経が上げた）',holding:'引け待ち',picking:'選んでいる',missed:'記録できず',error:'エラー',incomplete:'引けが一部取れず'};
+b.innerHTML=`<div class="scroll"><table><tr><th class="l">${esc(r.fixed_since)}〜</th><th>日数</th><th>売買</th><th>勝率</th><th>1回（費用を引いて）</th><th>t</th><th>100万円で合計</th><th>研究（⑤後半・3分後）</th></tr>
+${row('全部の株・その時の値段',bk.last,'+'+rs.all+'%（t '+rs.t_all+'）')}${row('全部の株・最良買い気配',bk.bid,'—')}
+${row('<b>空売りできる株だけ・その時の値段</b>',bk.s_last,'+'+rs.short+'%（t '+rs.t_short+'）')}${row('<b>空売りできる株だけ・最良買い気配</b>',bk.s_bid,'—')}</table></div>
+<p><b>${esc(r.verdict)}</b></p>
+${r.days.length?'<div class="scroll"><table><tr><th class="l">日付</th><th class="l">状態</th><th>銘柄</th><th>1回</th><th class="l"></th></tr>'+r.days.map(x=>`<tr><td class="l">${esc(x.day)}</td><td class="l">${esc(st[x.status]||x.status)}</td><td>${x.n}</td><td class="${cls(x.avg)}">${x.avg==null?'—':(x.avg>=0?'+':'')+x.avg+'%'}</td><td class="l">${esc(x.note)}</td></tr>`).join('')+'</table></div>':'<p class="mut">まだ記録がありません。candle を動かした取引日から記録されます。</p>'}
+${r.trades.length?'<details><summary>選んだ株（新しい順）</summary><div class="scroll" style="max-height:300px"><table><tr><th class="l">日付</th><th class="l">銘柄</th><th>窓</th><th>空売り</th><th>売った時刻</th><th>その時の値段</th><th>最良買い気配</th><th>引け</th><th>1回</th></tr>'+r.trades.map(t=>`<tr><td class="l">${esc(t.day)}</td><td class="l">${esc(t.symbol)} ${esc(t.name||'')}</td><td>${t.gap==null?'—':'+'+(t.gap*100).toFixed(1)+'%'}</td><td>${t.shortable==1?'できる':t.shortable==0?'できない':'—'}</td><td>${esc(t.time||'')}</td><td>${t.last??'—'}</td><td>${t.bid??'—'}</td><td>${t.close??'—'}</td><td class="${cls(t.ret)}">${t.ret==null?'—':(t.ret*100).toFixed(2)+'%'}</td></tr>`).join('')+'</table></div></details>':''}`};
 $('fwLoad').onclick=async()=>{const b=$('fwBox');b.textContent='読み込み中…';let r;try{r=await (await fetch('/api/lab/forward')).json()}catch(e){b.textContent='読み込めませんでした（candle を最新にして起動し直してください）';return}
 const j=r.june,d=r.hit!=null&&r.base!=null?r.hit-r.base:null;
 b.innerHTML=`<div class="scroll"><table><tr><th class="l"></th><th>件数</th><th>当たり（5分後に下がった）</th><th>ふだん</th><th>差</th><th>下がった平均 1分</th><th>5分</th></tr>

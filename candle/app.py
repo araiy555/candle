@@ -50,11 +50,19 @@ class App:
         self.autolab = AutoLab(cfg.data_dir, notify)   # 引けのあとに検証を自動で回す（研究専用）
         from .hmmlive import LiveHMM
         self.hmmlive = LiveHMM(cfg.data_dir)           # 今の相場の状態（隠れマルコフ）を出す。表示だけ
+        self.gapfwd = None                             # 窓売りの前向きの検証（記録だけ）
 
     # --- 受信側（collector）から呼ばれる ---------------------------------------
     def setup(self, store) -> None:
         self.store = store
         self.engine = self._build("watch", None)
+        if getattr(store, "path", None) is not None and self.cfg.fetch_history and not os.environ.get("CANDLE_NO_HISTORY"):
+            try:
+                from .gapfwd import GapForward
+                # 窓売りを、これからのデータで確かめる（記録だけ・売買はしない）
+                self.gapfwd = GapForward(store.path, lambda: self.client, exchange=self.cfg.exchange_division)
+            except Exception:
+                log.exception("窓売りの前向きの検証を始められませんでした")
 
     def on_bar(self, bar) -> None:
         try:
@@ -84,6 +92,11 @@ class App:
         self.engine.buying_power, self.engine.buying_power_note = self.wallet
         self.engine.cash_power, self.engine.cash_power_note = self.cash_wallet
         self.engine.on_clock(now)
+        if self.gapfwd is not None:
+            try:
+                self.gapfwd.on_clock(now)
+            except Exception:
+                log.exception("窓売りの前向きの検証でエラーが発生しました")
         try:
             self.autolab.on_clock(now)
         except Exception:

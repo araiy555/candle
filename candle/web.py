@@ -576,6 +576,14 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                         res = summary(conn)
                     finally:
                         conn.close()
+                elif u.path == "/api/lab/gapfwd" and db_path:
+                    import sqlite3
+                    from .gapfwd import summary as gsummary
+                    conn = sqlite3.connect(str(db_path), timeout=5)
+                    try:
+                        res = gsummary(conn)
+                    finally:
+                        conn.close()
                 elif u.path == "/api/lab/predict" and db_path:
                     import sqlite3
                     from .predict import summary as psummary
