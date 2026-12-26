@@ -111,3 +111,28 @@ def test_past_results_list_new_kinds(tmp_path):
             assert [x["title"] for x in got] == [k]
     finally:
         srv.shutdown()
+
+
+def test_disclosure_sells_also_shown_for_shortable_only_and_book_uses_them(monkeypatch):
+    cal, data, earn, _marg, *rest = _fake(seed=4)
+    rnd = random.Random(9)
+    evs, marg = {}, {}
+    codes = list(data)
+    ok = set(codes[: len(codes) // 2])                # 半分の株だけ信用売り残がある
+    for code in codes:
+        marg[code] = [(1, 1.0, 2.0 if code in ok else None)]
+    for code, (o, c, _t) in data.items():
+        for i in range(300, len(cal)):
+            if rnd.random() < 0.05:
+                evs.setdefault(code, {})[i] = {"業務提携"}
+                o[i] = c[i - 1]
+                c[i] = o[i] * 0.97
+    monkeypatch.setattr(md, "daily_tables", lambda dd, pr: (cal, data, earn, marg, *rest))
+    monkeypatch.setattr(md, "night_moves", lambda dd, days, pr: ({}, ""))
+    monkeypatch.setattr(md, "disclosure_events", lambda dd, cl, codes, pr: (evs, {}, ""))
+    r = md.run(types.SimpleNamespace(data_dir="x"), {}, lambda m: None)
+    by = {x["key"]: x for x in r["rows"]}
+    on, so = by["ev:業務提携|on|1|all|-1|r"], by["ev:業務提携|so|1|all|-1|r"]
+    assert so["second"]["n"] < on["second"]["n"]
+    assert "空売りできた株だけ" in so["name"]
+    assert "ev:業務提携|so|1|all|1|r" not in by          # 空売りできた株だけの買いは作らない

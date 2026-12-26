@@ -50,6 +50,8 @@ def name_of(key: str) -> str:
         what = fk[3:]
         what = f"開示の分類が「{what[3:]}」" if what.startswith("分類:") else f"「{what}」の開示"
         head = f"前の取引日の朝〜引け後に{what}が出た株"
+        if bk == "so":
+            head += "（空売りできた株だけ：その週に信用売り残があった）"
     else:
         head = f"「{dict(FEATS)[fk]}」が{dict(BUCKETS)[bk]}の株"
     s = f"{head}を、寄り付きで{'買い' if side == '1' else '売り'}・{dict(HOLDS)[int(h)]}持つ"
@@ -217,13 +219,18 @@ def day_groups(i: int, cal: list[str], data: dict, codes: list[str], dfeat: dict
     for f, r in rows:
         for lab in f.get("_ev", ()):
             evr.setdefault(lab, []).append(r)
+    for f, r in rows:
+        if f.get("_so"):
+            for lab in f.get("_ev", ()):
+                evr.setdefault((lab, "so"), []).append(r)
     for lab, rs0 in evr.items():
+        lab, bk = lab if isinstance(lab, tuple) else (lab, "on")
         for hd in ("r", "h"):
             rs = [r if hd == "r" else r - avg for r in rs0]
             n, tot = len(rs), sum(rs)
             up, zero = sum(1 for x in rs if x > 0), sum(1 for x in rs if x == 0)
             for mk in conds:
-                g = out.setdefault(f"ev:{lab}|on|{hold}|{mk}|{hd}", [0, 0.0, 0, 0])
+                g = out.setdefault(f"ev:{lab}|{bk}|{hold}|{mk}|{hd}", [0, 0.0, 0, 0])
                 g[0] += n
                 g[1] += tot
                 g[2] += up
@@ -321,6 +328,9 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             e = evs.get(code, {}).get(i)
             if e:
                 f["_ev"] = e
+                # 空売りできたか：その朝に分かっていた最新の週で信用売り残があった（売り残÷0 で倍率が無いときは無し）
+                mg = [m for m in marg.get(code, ()) if m[0] <= i]
+                f["_so"] = bool(mg) and mg[-1][2] is not None
             rv = [y for j, y in revs.get(code, ()) if i - 3 <= j <= i]
             f["rev"] = rv[-1] if rv else None
             if f.get("_sec"):
@@ -373,6 +383,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     for k, a in acc.items():
         fk, bk, h, mk, hd = k.split("|")
         for si, side in enumerate((1, -1)):
+            if bk == "so" and side > 0:
+                continue
             cp = _cost(int(h), side, cost)
             fa, fb = _stat(a[si][0], cp), _stat(a[si][1], cp)
             picked = fa["n"] >= MIN_N and (fa["net"] or 0) > 0 and (fa["win"] or 0) >= 51 and (fa["t"] or 0) >= 2
@@ -386,6 +398,9 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     picked = [r for r in rows if r["picked"]]
     want = {}
     for r in picked:
+        # 開示の売りは、まとめでは「空売りできた株だけ」の方だけを使う（空売りできない株は実際には売れない）
+        if r["side"] < 0 and r["base"].startswith("ev:") and r["base"].split("|")[1] == "on":
+            continue
         want.setdefault(r["hold"], set()).add((r["base"], r["side"]))
     # 2回目：後半だけ計算し直して、選んだものを全部まとめて回す。
     # 100万円を3つの持つ日数に同じだけ分け、さらに持つ日数ぶんに分けて毎日入れ替える。
