@@ -62,3 +62,15 @@ def test_scan_runs_on_synthetic_board():
     bm.scan(board, trades, acc, sp)
     assert acc and sp and all(v[0] > 0 for v in acc.values())
     assert any("&" in k for k in acc)
+
+
+def test_rets_skips_no_trade():
+    from candle.boardmine import _rets
+    rows = [dict(t=36000 + i, ask=101.0, bid=100.0) for i in range(700)]
+    live = [True] * 700
+    assert _rets(rows, 10, live) is not None
+    live[10] = False
+    assert _rets(rows, 10, live) is None            # 入る時に約定が無い
+    live[10] = True
+    live[10 + 1 + 300] = False
+    assert _rets(rows, 10, live) is None            # 出る時に約定が無い

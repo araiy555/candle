@@ -21,7 +21,7 @@ import time
 from .boardread import AUCTION, END, _mid, series
 from .trade import tick_size
 
-VERSION = 1
+VERSION = 2          # 2: 直前60秒に約定が無い時（特別気配・売買停止など、気配で売買できない時）は入らない・出られない売買は数えない
 STEP = 30
 HS = (60, 300, 600)
 WARM = 300
@@ -111,8 +111,12 @@ def _features(rows, k, ctx) -> dict:
     return f
 
 
-def _rets(rows, k):
-    """次の1秒の気配で入り、h 秒後の気配で出る。[(買いで, 売りで, 仲値で) × HS]。どれか取れなければ None。"""
+def _rets(rows, k, live=None):
+    """次の1秒の気配で入り、h 秒後の気配で出る。[(買いで, 売りで, 仲値で) × HS]。どれか取れなければ None。
+    live（秒ごとに、直前60秒に約定があったか）を渡すと、入る時・出る時に約定が無い売買は数えない
+    （特別気配・売買停止の気配は、そこで売買できないため）。"""
+    if live is not None and not live[k]:
+        return None
     e = rows[k + 1] if k + 1 < len(rows) else None
     if not e or not (e["ask"] > 0 and e["bid"] > 0 and e["ask"] >= e["bid"]):
         return None
@@ -124,6 +128,8 @@ def _rets(rows, k):
             return None
         x = rows[j]
         if not (x["ask"] > 0 and x["bid"] > 0 and x["ask"] >= x["bid"]):
+            return None
+        if live is not None and not live[j]:
             return None
         out.append(((x["bid"] - e["ask"]) / e["ask"], (e["bid"] - x["ask"]) / e["bid"], (x["ask"] + x["bid"]) / 2 / me - 1))
     return out
@@ -224,6 +230,7 @@ def scan(board, trades, acc: dict, spread: list) -> None:
         hk = {}
         for k, kind in hunts(rows, lambda k, b=base: avg[b + k]):
             hk.setdefault(k, set()).add(kind)
+        live = [cb[k + 1] - cb[max(0, k - 59)] + cs[k + 1] - cs[max(0, k - 59)] > 0 for k in range(n)]
         mids = [_mid(x) or 0.0 for x in rows]
         lo30s, hi30s = _roll(mids, 1800, 0), _roll(mids, 1800, 0, mx=True)
         for k in range(n):
@@ -237,7 +244,7 @@ def scan(board, trades, acc: dict, spread: list) -> None:
                 continue
             if k < 60 or r["t"] > END or not _mid(r):
                 continue
-            rr = _rets(rows, k)
+            rr = _rets(rows, k, live)
             if rr is None:
                 continue
             for kind in tagged:
