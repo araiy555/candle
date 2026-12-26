@@ -303,7 +303,8 @@ def close_price(trades) -> float | None:
     return None
 
 
-def scan(board, trades, acc: dict, spread: list, prefix: str = "b0|", meta: dict | None = None, hedge=None) -> None:
+def scan(board, trades, acc: dict, spread: list, prefix: str = "b0|", meta: dict | None = None, hedge=None,
+         full: bool = True) -> None:
     """1銘柄・1日。acc（条件 → 合計）に足す。spread には入るときのスプレッド（%）を足す。
     meta（前の日の終値 prev・銘柄の大きさ band・開示 disc）を渡すと、急変（j|）も調べる。"""
     from .algoread import detect
@@ -319,7 +320,7 @@ def scan(board, trades, acc: dict, spread: list, prefix: str = "b0|", meta: dict
             elapsed += 1
             avg.append(cum / elapsed * 60)
     evs: dict = {}
-    for e in detect(board, trades):
+    for e in (detect(board, trades) if full else ()):
         evs.setdefault(int(e["t"]), set()).add(e["kind"])
     prev = (meta or {}).get("prev")
     sok = meta is None or meta.get("short") is True       # 空売りできた株（その週に信用売り残があった）だけ、売りを数える
@@ -333,7 +334,7 @@ def scan(board, trades, acc: dict, spread: list, prefix: str = "b0|", meta: dict
             cb.append(cb[-1] + x["buy"])
             cs.append(cs[-1] + x["sell"])
         hk = {}
-        for k, kind in hunts(rows, lambda k, b=base: avg[b + k]):
+        for k, kind in (hunts(rows, lambda k, b=base: avg[b + k]) if full else ()):
             hk.setdefault(k, set()).add(kind)
         live = [cb[k + 1] - cb[max(0, k - 59)] + cs[k + 1] - cs[max(0, k - 59)] > 0 for k in range(n)]
         mids = [_mid(x) or 0.0 for x in rows]
@@ -347,7 +348,7 @@ def scan(board, trades, acc: dict, spread: list, prefix: str = "b0|", meta: dict
                 continue
             # 急変（材料が出たらしい動き）：直前1分の出来高がその日の平均の10倍以上で、1分で2%以上動いた
             jump = None
-            if meta is not None and base + k >= WARM and mids[k - 60] and avg[base + k] > 0:
+            if full and meta is not None and base + k >= WARM and mids[k - 60] and avg[base + k] > 0:
                 v60 = cb[k + 1] - cb[k - 59] + cs[k + 1] - cs[k - 59]
                 mv = mids[k] / mids[k - 60] - 1
                 if v60 >= JUMP_VOL * avg[base + k] and abs(mv) >= JUMP_MOVE:
@@ -387,7 +388,14 @@ def scan(board, trades, acc: dict, spread: list, prefix: str = "b0|", meta: dict
                        vwap=cum_pv / cum_v if cum_v else None, lo30=lo30s[k], hi30=hi30s[k])
             f = _features(rows, k, ctx)
             spread.append((r["ask"] - r["bid"]) / m * 100)
-            _combos(acc, prefix, f, rr, short_ok=sok)
+            if full:
+                _combos(acc, prefix, f, rr, short_ok=sok)
+            else:                                   # 速い版：VWAPからの離れと、それとの組み合わせだけ
+                for a, va in f.items():
+                    _add(acc, f"{prefix}{a}={va}", rr, sok)
+                    if a != "vwap" and "vwap" in f:
+                        x, y = sorted(((a, va), ("vwap", f["vwap"])))
+                        _add(acc, f"{prefix}{x[0]}={x[1]}&{y[0]}={y[1]}", rr, sok)
         base += n
 
 
@@ -551,7 +559,7 @@ def decode(buf: bytes, codes: list[str], want: set):
 
 
 def _work(args) -> str:
-    data_dir, day, meta, path = args
+    data_dir, day, meta, path, full = args
     try:
         want = set(meta)
         trades = _trades_day(data_dir, day, want | set(INDEX))
@@ -571,7 +579,7 @@ def _work(args) -> str:
             b = m["band"]
             sp = spread.setdefault(str(b), [])
             hg = (idx.get(INDEX[0]) if b == 0 else idx.get(INDEX[1])) or idx.get(INDEX[0])
-            scan(board, t, acc, sp, prefix=f"b{b}|", meta=m, hedge=hg)
+            scan(board, t, acc, sp, prefix=f"b{b}|", meta=m, hedge=hg, full=full)
             npre += preopen(board, t, acc, m, hg)
             used[str(b)] = used.get(str(b), 0) + 1
         tmp = path + ".part"
@@ -771,13 +779,15 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     from .reversal import load_all
     from .s3lab import s3_dir
     workers = max(1, int(p.get("workers", WORKERS)))
+    full = not p.get("quick")
+    name = "" if full else ".quick"
     progress("板データのある日を確かめています")
     days = sorted(board_days(cfg.data_dir))
     if len(days) < 6:
         return dict(error=f"板データの日が足りません（{len(days)}日）")
     cache = s3_dir(cfg.data_dir) / "boardmine"
     cache.mkdir(parents=True, exist_ok=True)
-    need = [d for d in days if _load(str(cache / f"{d}.json.gz")) is None]
+    need = [d for d in days if _load(str(cache / f"{d}{name}.json.gz")) is None]
     notes = []
     if need:
         progress("日足（前の日の終値・売買代金）を読んでいます")
@@ -799,14 +809,14 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         progress(f"読み終わっている日：{len(days) - len(need)}/{len(days)}日。残り {len(need)}日を S3 から読みます"
                  f"（1日 約{sum(len(m) for m in metas.values()) // max(1, len(need))}銘柄・全部の板と歩み値。1日 十数分〜数十分）")
         t0, done = time.time(), 0
-        jobs = [(str(cfg.data_dir), d, metas[d], str(cache / f"{d}.json.gz")) for d in need if metas[d]]
+        jobs = [(str(cfg.data_dir), d, metas[d], str(cache / f"{d}{name}.json.gz"), full) for d in need if metas[d]]
         for d, err in _parallel(jobs, workers):
             done += 1
             left = (time.time() - t0) / done * (len(jobs) - done) / 60
             progress(f"{d} を調べました（{done}/{len(jobs)}日・残り約{left:.0f}分）" if not err else f"{d} を読めませんでした（{err}）")
     per_day, used, spreads, pre, miss = {}, {}, {}, 0, set()
     for d in days:
-        g = _load(str(cache / f"{d}.json.gz"))
+        g = _load(str(cache / f"{d}{name}.json.gz"))
         if g:
             per_day[d] = g["acc"]
             if len(g.get("index", [])) < len(INDEX):
@@ -842,5 +852,5 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 if k.startswith("j|d=") and "&" not in k:
                     tot += a[0]
         s["count"] = int(tot)
-    return dict(title=f"板の小さな偏りさがし {ds[0]}〜{ds[-1]}（{len(ds)}日）", days=len(ds), half=[ds[0], ds[len(ds) // 2], ds[-1]],
+    return dict(title=f"板の小さな偏りさがし{'' if full else '（速い版：VWAPと寄り前の板だけ）'} {ds[0]}〜{ds[-1]}（{len(ds)}日）", days=len(ds), half=[ds[0], ds[len(ds) // 2], ds[-1]],
                 sections=sections, holds=list(HS), step=STEP, notes=[n for n in notes if n])
