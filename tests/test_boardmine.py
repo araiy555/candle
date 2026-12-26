@@ -47,21 +47,80 @@ def test_evaluate_picks_planted_pattern_and_tests_second_half():
     assert "1段目の板の偏り" in top["name"]
 
 
-def test_scan_runs_on_synthetic_board():
+def _day(jump_at=None, pre=True):
     from candle.boardread import CLOSE, OPEN
     random.seed(1)
     board, trades, px = [], [], 1000.0
-    for t in range(OPEN - 60, CLOSE):
+    if pre:
+        for t in range(OPEN - 900, OPEN):
+            board.append([t, 1001.0, 999.0, 300, 300, 2000, 2000, 4000, 7000 if t > OPEN - 300 else 4000, 500.0, 900.0])
+    for t in range(OPEN, CLOSE):
         if 11 * 3600 + 1800 <= t < 12 * 3600 + 1800:
             continue
-        px = max(500, px + random.choice((-1, 0, 0, 0, 1)))
-        board.append([t, px + 1, px, 300, 300, 2000, 2000 + random.randint(-800, 800), 4000, 4000])
-        if random.random() < 0.3:
-            trades.append([t + 0.5, px + random.choice((0, 1)), 100])
+        if jump_at and jump_at <= t < jump_at + 40:
+            px += 1.5
+        else:
+            px = max(500, px + random.choice((-1, 0, 0, 0, 1)))
+        board.append([t, px + 1, px, 300, 300, 2000, 2000 + random.randint(-800, 800), 4000, 4000, 0.0, 0.0])
+        if random.random() < 0.3 or (jump_at and jump_at <= t < jump_at + 60):
+            q = 5000 if jump_at and jump_at <= t < jump_at + 60 else 100
+            trades.append([t + 0.5, px + random.choice((0, 1)), q])
+    trades.append([15 * 3600 + 1800, px, 1000])     # 引けの板寄せ
+    return board, trades
+
+
+def test_scan_runs_on_synthetic_board():
+    board, trades = _day()
     acc, sp = {}, []
-    bm.scan(board, trades, acc, sp)
-    assert acc and sp and all(v[0] > 0 for v in acc.values())
+    bm.scan(board, trades, acc, sp, prefix="b1|")
+    assert acc and sp and all(k.startswith("b1|") for k in acc)
     assert any("&" in k for k in acc)
+    # 引けまで持つ（HS の最後）も数えている
+    assert any(v[4 * (len(bm.HS) - 1)] > 0 for v in acc.values())
+
+
+def test_jump_is_found():
+    board, trades = _day(jump_at=10 * 3600 + 600)
+    acc = {}
+    bm.scan(board, trades, acc, [], prefix="b0|", meta=dict(prev=1000.0, band=0, disc=1))
+    assert "j|d=0" in acc and acc["j|d=0"][0] >= 1
+    assert any(k.startswith("j|d=0&disc=1") for k in acc)
+    assert "急に上げた" in bm.name_of("j|d=0&size=0")
+
+
+def test_preopen():
+    board, trades = _day()
+    acc = {}
+    assert bm.preopen(board, trades, acc, dict(prev=995.0, band=2, disc=0, tv=1e9))
+    assert "p|imb=3" in acc            # 買い板 7000 ÷ 11000 = 64%
+    assert "p|mkt=3" in acc            # 成行の買い 900 ÷ 1400 = 64%
+    assert "p|dimb=2" in acc           # 10分前より買いが増えた
+    assert "p|gap=2" in acc            # 1000 ÷ 995 = +0.5%
+    assert "寄り前の板の偏り" in bm.name_of("p|imb=3")
+
+
+def test_decode_board_file():
+    import struct
+    rows = []
+    for t, code_i, ask in ((3600, 1, 101.0), (3601, 0, 50.0), (3602, 1, 102.0)):
+        vals = [(t << 16) | code_i] + [ask, ask - 1, 1, 2, 3, 4, 5, 6, 7, 8] + [0.0] * 9
+        rows.append(struct.pack("I" + "f" * 19, *vals))
+    got = dict(bm.decode(b"".join(rows), ["1111", "2222"], {"2222"}))
+    assert list(got) == ["2222"] and [r[0] for r in got["2222"]] == [8 * 3600 + 3600, 8 * 3600 + 3602]
+    assert got["2222"][0][1] == 101.0 and got["2222"][0][10] == 8.0
+
+
+def test_universe_uses_previous_days_only():
+    from array import array
+    cal = [f"2026-05-{d:02d}" for d in range(1, 31)]
+    n = len(cal)
+    big = (array("d", [1.0] * n), array("d", [100.0] * n), array("d", [5e9] * n))
+    tv = [2e8] * n
+    tv[-1] = 9e12                               # その日だけ大きい（使ってはいけない）
+    small = (array("d", [1.0] * n), array("d", [50.0] * n), array("d", tv))
+    u = bm.universe(cal, {"1111": big, "2222": small}, cal[-1], {"2222": {cal[-1]: 2}})
+    assert u["1111"]["band"] == 0 and u["2222"]["band"] == 0
+    assert u["1111"]["tv"] > u["2222"]["tv"] and u["2222"]["disc"] == 2 and u["2222"]["prev"] == 50.0
 
 
 def test_rets_skips_no_trade():
@@ -73,4 +132,6 @@ def test_rets_skips_no_trade():
     assert _rets(rows, 10, live) is None            # 入る時に約定が無い
     live[10] = True
     live[10 + 1 + 300] = False
-    assert _rets(rows, 10, live) is None            # 出る時に約定が無い
+    r = _rets(rows, 10, live, close=103.0)
+    assert r[1] is None and r[0] is not None        # 出る時に約定が無い持ち方だけ数えない
+    assert abs(r[-1][0] - (103 / 101 - 1)) < 1e-9   # 引けまで：売り気配で買って引けの値段で閉じる

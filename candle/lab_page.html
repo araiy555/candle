@@ -353,11 +353,13 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div id="gmResult" hidden><section><h2 id="gmTitle"></h2><div id="gmNote" style="margin-bottom:6px;line-height:1.8"></div>
 <div class="scroll" style="max-height:none"><table id="gmTable"></table></div></section></div>
 <section><h2>小さな偏りさがし ⑥板（研究専用）</h2>
-<p class="mut" style="margin:0 0 8px">①〜⑤と同じやり方を、S3の板（2026年6月・1秒ごと）と歩み値でやります。30秒おきに、その時点までの<b>板の偏り（1段目・5段目まで）・板の増減・約定の買いの割合・出来高・直前1分と5分の値動き・スプレッド・VWAPからの離れ・直前30分の高値安値の中の位置・時間帯</b>を条件にし（1つ、または2つの組み合わせ）、<b>アルゴの予想の形</b>（分・継・支・周・撤・往・終・抜・鈍・底）と、記事の<b>ストップ狩り</b>（直前30分の安値を売りの大商いで割ったのに60秒以内に戻った＝下抜けのダマシ、その逆の上抜けのダマシ、割れたまま・抜けたままの形）も条件にします。それぞれ買い・売り × 1分・5分・10分持つ。<b>売買は次の1秒の気配で成行</b>（スプレッドは全部払う。仲値で売買できた場合も参考に出します）。<b>直前60秒に約定が無い時（特別気配・売買停止など、気配が出ていてもそこで売買できない時）は、入る時も出る時も数えません</b>。前半の日だけで選び（費用を引いてプラス・t 2.5以上）、後半の日でそのまま試します。t は日ごとにまとめて出します。1日の銘柄は売買代金の上位50。1回目はS3から板と歩み値を読むので時間がかかります（読んだ日は次から速い）。売買はしません。</p>
+<p class="mut" style="margin:0 0 8px">①〜⑤と同じやり方を、S3の板（2026年6月・全銘柄・1秒ごと）と歩み値でやります。銘柄は<b>前の20日の平均売買代金</b>（その日のことは使いません）が1億円以上の株で、<b>上位1〜50位・51〜300位（小型株）・301〜1000位（もっと小さい株）</b>に分けて別々に調べます。<br>
+<b>板の形</b>：30秒おきに、その時点までの板の偏り（1段目・5段目まで）・板の増減・約定の買いの割合・出来高・直前1分と5分の値動き・スプレッド・VWAPからの離れ・直前30分の高値安値の中の位置・時間帯を条件にし（1つ、または2つの組み合わせ）、アルゴの予想の形（分・継・支・周・撤・往・終・抜・鈍・底）と、記事のストップ狩り（直前30分の安値を売りの大商いで割ったのに60秒以内に戻った＝下抜けのダマシ、その逆、割れたまま・抜けたままの形）も条件にします。<br>
+<b>寄り前の板</b>：8:59:50 の板（10段目までの買い板・売り板）と寄り前の成行の買い・売り、気配の窓、8:50からの変化で条件を作り、<b>寄り付き（板寄せ）で成行</b>で入ります。<br>
+<b>急変の直後</b>：直前1分の出来高がその日の平均の10倍以上で、1分で2%以上動いた時（材料が出たらしい動き）。急変の向き・大きさ・その時の板・値幅制限までの近さ・開示（前の日の良い／悪い開示、その日の開示）で分け、ついていく（買い・売り）か逆に入るかを見ます。開示の時刻はS3に無いので、「その日に開示」は急変の後の開示のこともあります。<br>
+どれも買い・売り × 1分・5分・10分・30分・引けまで持つ。<b>売買は次の1秒の気配で成行</b>（スプレッドは全部払う。仲値で売買できた場合も参考に出します。引けまでは引けの板寄せの値段で閉じます）。<b>直前60秒に約定が無い時（特別気配・売買停止など、気配が出ていてもそこで売買できない時）は、入る時も出る時も数えません</b>。売りは空売りできるかを見ていません。前半の日だけで選び（費用を引いてプラス・t 2.5以上）、後半の日でそのまま試します。t は日ごとにまとめて出します。全部の板と歩み値をS3から読むので、1回目は数時間かかります（途中で止めても、読んだ日は次から速い）。売買はしません。</p>
 <div class="form"><button class="main" id="runBm">分析する</button><span id="bmStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="bmPast"></select></label></div></section>
-<div id="bmResult" hidden><section><h2 id="bmTitle"></h2><div id="bmNote" style="margin-bottom:6px;line-height:1.8"></div>
-<div class="scroll" style="max-height:none"><table id="bmTable"></table></div>
-<h3>アルゴの予想の形・ストップ狩りの形（選ばれたかどうかに関係なく全部）</h3><div class="scroll" style="max-height:none"><table id="bmEv"></table></div></section></div>
+<div id="bmResult" hidden><section><h2 id="bmTitle"></h2><div id="bmNote" style="margin-bottom:6px;line-height:1.8"></div><div id="bmBody"></div></section></div>
 </div>
 <div id="tab-pred" hidden>
 <section><h2>配信で予測して、照合して、改善する</h2>
@@ -769,14 +771,18 @@ function showBm(r){if(r.error){$('bmStatus').textContent=r.error;return}$('bmRes
 $('bmTitle').textContent=`${r.title}（${r.finished} 計算）`;
 const Q=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v}%</span>`;
 const S=x=>x&&x.n?`${x.n.toLocaleString()}回・${x.days}日（プラスの日 ${x.up}）・1回 ${Q(x.avg)}（t ${x.t??'—'}）`:'0回';
-const H=h=>h>=60?(h/60)+'分':h+'秒',sd=s=>s>0?'買い':'売り',b=r.book||{};
-$('bmNote').innerHTML=`前半 ${r.half[0]}〜${r.half[1]}の前の日（選んだ期間）　後半 ${r.half[1]}〜${r.half[2]}（本当の試し）　${r.days}日・調べたパターン ${r.n_tested.toLocaleString()}個・前半で選んだ ${r.n_picked}個・そのうち後半もプラス ${r.second_pos}個　入るときのスプレッドの平均 ${r.spread??'—'}%（成行の往復で、だいたいこの分を払う）`+
-`<br><b>選んだパターンを全部まとめて後半に回すと：</b>${b.days?`${b.days}日（プラスの日 ${b.up}）・1回の平均 ${Q(b.avg)}（t ${b.t??'—'}）`:'選んだパターンなし'}`+
+const H=h=>h===0?'引けまで':h>=60?(h/60)+'分':h+'秒',sd=s=>s>0?'買い':'売り';
+if(!r.sections){$('bmNote').textContent='前の版の結果です。もう一度「分析する」を押してください。';$('bmBody').innerHTML='';return}
+$('bmNote').innerHTML=`前半 ${r.half[0]}〜${r.half[1]}の前の日（選んだ期間）　後半 ${r.half[1]}〜${r.half[2]}（本当の試し）　${r.days}日`+(r.notes&&r.notes.length?'　'+esc(r.notes.join('・')):'')+
 '<br><span class="mut">後半は10日ほどしかないので、t が2より小さいものは偶然と区別できません。</span>';
 const row=p=>`<tr><td class="l" style="white-space:normal;min-width:260px">${esc(p.name)}</td><td>${sd(p.side)}</td><td>${H(p.hold)}</td><td class="l">${S(p.first)}</td><td class="l">${S(p.second)}</td><td class="l">${S(p.second_mid)}</td><td class="l">${(p.second.avg||0)>0?'<b class="pos">後半もプラス</b>':'✕'}</td></tr>`;
 const hd='<tr><th class="l">パターン</th><th>向き</th><th>持つ</th><th class="l">前半（成行）</th><th class="l">後半（成行）</th><th class="l">後半（仲値で売買できたら）</th><th class="l">判定</th></tr>';
-$('bmTable').innerHTML=hd+(r.picked.length?r.picked.map(row).join(''):'<tr><td colspan="7" class="l">前半で選ばれたパターンはありません</td></tr>');
-$('bmEv').innerHTML=hd+r.events.map(row).join('')}
+$('bmBody').innerHTML=r.sections.map(x=>{const b=x.book||{};
+return `<h3 style="margin:14px 0 4px">${esc(x.title)}</h3><div style="line-height:1.8">`+
+(x.symbols?`1日 約${x.symbols}銘柄・`:'')+(x.count!=null?`件数 ${x.count.toLocaleString()}・`:'')+`調べたパターン ${x.n_tested.toLocaleString()}個・前半で選んだ ${x.n_picked}個・そのうち後半もプラス ${x.second_pos}個`+(x.spread!=null?`・入るときのスプレッドの平均 ${x.spread}%`:'')+
+`<br><b>選んだパターンを全部まとめて後半に回すと：</b>${b.days?`${b.days}日（プラスの日 ${b.up}）・1回の平均 ${Q(b.avg)}（t ${b.t??'—'}）`:'選んだパターンなし'}</div>`+
+`<div class="scroll" style="max-height:600px"><table>${hd}${x.picked.length?x.picked.map(row).join(''):'<tr><td colspan="7" class="l">前半で選ばれたパターンはありません</td></tr>'}</table></div>`+
+(x.events&&x.events.length?`<details style="margin-top:6px"><summary>アルゴの予想の形・ストップ狩りの形（選ばれたかどうかに関係なく全部）</summary><div class="scroll" style="max-height:600px"><table>${hd}${x.events.map(row).join('')}</table></div></details>`:'')}).join('')}
 $('gmPast').onchange=e=>show('gapmin',e.target.value);
 $('runGm').onclick=()=>run('gapmin',{cost:+$('gmCost').value},$('gmStatus'));
 function showGm(r){if(r.error){$('gmStatus').textContent=r.error;return}$('gmResult').hidden=false;
