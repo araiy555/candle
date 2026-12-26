@@ -21,7 +21,8 @@ import time
 from .boardread import AUCTION, END, _mid, series
 from .trade import tick_size
 
-VERSION = 3          # 3: 前の日までの売買代金で銘柄を選ぶ・小型株・寄り前の板・急変・30分と引けまで持つ
+VERSION = 4          # 3: 前の日までの売買代金で銘柄を選ぶ・小型株・寄り前の板・急変・30分と引けまで持つ
+#                      4: 相場（TOPIX・小型株はグロース250）の上げ下げを引いた成績・売りは空売りできた株だけ
 STEP = 30
 HS = (60, 300, 600, 1800, 0)           # 持つ秒数。0 は引けまで（引けの板寄せの値段で閉じる）
 WARM = 300
@@ -30,6 +31,8 @@ MIN_T = 2.5
 BANDS = ((0, 50, "売買代金の上位1〜50位"), (50, 300, "売買代金の上位51〜300位"), (300, 1000, "売買代金の上位301〜1000位"))
 MIN_TV = 1e8                          # 前の20日の平均売買代金が1億円以上
 MIN_N = dict(b=300, p=200, j=100)
+W = 7                                 # 持ち方ごと：[件数, 買い, 仲値, 買い−相場, 売りの件数, 売り, 売り＋相場]
+INDEX = ("1306", "2516")              # 相場：TOPIX（1306）・小型株はグロース250（2516）
 JUMP_VOL, JUMP_MOVE, JUMP_GAP = 10, 0.02, 1800    # 急変：直前1分の出来高がその日の平均の10倍以上・1分で2%以上動いた・同じ向きは30分あける
 
 FEATS = {
@@ -164,11 +167,12 @@ def _ok(x) -> bool:
     return x["ask"] > 0 and x["bid"] > 0 and x["ask"] >= x["bid"]
 
 
-def _rets(rows, k, live=None, close=None):
+def _rets(rows, k, live=None, close=None, hedge=None):
     """次の1秒の気配で入り、h 秒後の気配で出る。HS ごとに (買いで, 売りで, 仲値で)。取れない持ち方は None。
     h=0 は引けまで（引けの値段 close で閉じる）。入れなければ None。
     live（秒ごとに、直前60秒に約定があったか）を渡すと、入る時・出る時に約定が無い売買は数えない
-    （特別気配・売買停止の気配は、そこで売買できないため）。"""
+    （特別気配・売買停止の気配は、そこで売買できないため）。
+    hedge(入った秒, 出た秒 か None＝引け) は同じ間の相場の上げ下げ。持ち方ごとに (買いで, 売りで, 仲値で, 相場)。"""
     if live is not None and not live[k]:
         return None
     e = rows[k + 1] if k + 1 < len(rows) else None
@@ -178,7 +182,8 @@ def _rets(rows, k, live=None, close=None):
     out = []
     for h in HS:
         if h == 0:
-            out.append(((close - e["ask"]) / e["ask"], (e["bid"] - close) / e["bid"], close / me - 1) if close else None)
+            out.append(((close - e["ask"]) / e["ask"], (e["bid"] - close) / e["bid"], close / me - 1,
+                        hedge(e["t"], None) if hedge else 0.0) if close else None)
             continue
         j = k + 1 + h
         if j >= len(rows) or rows[j]["t"] >= AUCTION:
@@ -188,7 +193,8 @@ def _rets(rows, k, live=None, close=None):
         if not _ok(x) or (live is not None and not live[j]):
             out.append(None)
             continue
-        out.append(((x["bid"] - e["ask"]) / e["ask"], (e["bid"] - x["ask"]) / e["bid"], (x["ask"] + x["bid"]) / 2 / me - 1))
+        out.append(((x["bid"] - e["ask"]) / e["ask"], (e["bid"] - x["ask"]) / e["bid"], (x["ask"] + x["bid"]) / 2 / me - 1,
+                    hedge(e["t"], x["t"]) if hedge else 0.0))
     return out if any(out) else None
 
 
@@ -250,36 +256,42 @@ def hunts(rows, avg60_at) -> list[tuple[int, str]]:
     return out
 
 
-def _add(acc, key, rr):
-    """acc[key] = HS ごとに [件数, 買いの合計, 売りの合計, 仲値の合計]。"""
+def _add(acc, key, rr, short_ok=True):
+    """acc[key] = 持ち方ごとに W 個の合計（W の説明のとおり）。short_ok が False なら売りは数えない（空売りできない株）。"""
     a = acc.get(key)
     if a is None:
-        a = acc[key] = [0.0] * (4 * len(HS))
+        a = acc[key] = [0.0] * (W * len(HS))
     for i, x in enumerate(rr):
         if x is None:
             continue
-        a[4 * i] += 1
-        a[4 * i + 1] += x[0]
-        a[4 * i + 2] += x[1]
-        a[4 * i + 3] += x[2]
+        lg, sh, md, ir = x
+        j = W * i
+        a[j] += 1
+        a[j + 1] += lg
+        a[j + 2] += md
+        a[j + 3] += lg - ir
+        if short_ok:
+            a[j + 4] += 1
+            a[j + 5] += sh
+            a[j + 6] += sh + ir
 
 
-def _combos(acc, prefix, f, rr, base=None):
+def _combos(acc, prefix, f, rr, base=None, short_ok=True):
     """1つ、2つの組み合わせ（base を渡すと、base は必ず入れて、残りの1つ・2つ）。"""
     items = sorted(f.items())
     if base:
         b = f"{base[0]}={base[1]}"
-        _add(acc, prefix + b, rr)
+        _add(acc, prefix + b, rr, short_ok)
         items = [x for x in items if x[0] != base[0]]
         for i, (a, va) in enumerate(items):
-            _add(acc, f"{prefix}{b}&{a}={va}", rr)
+            _add(acc, f"{prefix}{b}&{a}={va}", rr, short_ok)
             for c, vc in items[i + 1:]:
-                _add(acc, f"{prefix}{b}&{a}={va}&{c}={vc}", rr)
+                _add(acc, f"{prefix}{b}&{a}={va}&{c}={vc}", rr, short_ok)
         return
     for i, (a, va) in enumerate(items):
-        _add(acc, f"{prefix}{a}={va}", rr)
+        _add(acc, f"{prefix}{a}={va}", rr, short_ok)
         for c, vc in items[i + 1:]:
-            _add(acc, f"{prefix}{a}={va}&{c}={vc}", rr)
+            _add(acc, f"{prefix}{a}={va}&{c}={vc}", rr, short_ok)
 
 
 def close_price(trades) -> float | None:
@@ -291,7 +303,7 @@ def close_price(trades) -> float | None:
     return None
 
 
-def scan(board, trades, acc: dict, spread: list, prefix: str = "b0|", meta: dict | None = None) -> None:
+def scan(board, trades, acc: dict, spread: list, prefix: str = "b0|", meta: dict | None = None, hedge=None) -> None:
     """1銘柄・1日。acc（条件 → 合計）に足す。spread には入るときのスプレッド（%）を足す。
     meta（前の日の終値 prev・銘柄の大きさ band・開示 disc）を渡すと、急変（j|）も調べる。"""
     from .algoread import detect
@@ -310,6 +322,7 @@ def scan(board, trades, acc: dict, spread: list, prefix: str = "b0|", meta: dict
     for e in detect(board, trades):
         evs.setdefault(int(e["t"]), set()).add(e["kind"])
     prev = (meta or {}).get("prev")
+    sok = meta is None or meta.get("short") is True       # 空売りできた株（その週に信用売り残があった）だけ、売りを数える
     lim = limit_of(prev) if prev else None
     jlast, jcount = {}, 0
     base = 0
@@ -346,11 +359,11 @@ def scan(board, trades, acc: dict, spread: list, prefix: str = "b0|", meta: dict
             sample = k >= WARM and r["t"] % STEP == 0
             if not tagged and not sample and not jump:
                 continue
-            rr = _rets(rows, k, live, close)
+            rr = _rets(rows, k, live, close, hedge)
             if rr is None:
                 continue
             for kind in tagged:
-                _add(acc, prefix + "ev:" + kind, rr)
+                _add(acc, prefix + "ev:" + kind, rr, sok)
             if jump:
                 d, mv = jump
                 m = mids[k]
@@ -366,7 +379,7 @@ def scan(board, trades, acc: dict, spread: list, prefix: str = "b0|", meta: dict
                     edge = prev + lim if d == 0 else prev - lim
                     f["lim"] = 0 if abs(edge - m) / m < 0.03 else 1
                 jcount += 1
-                _combos(acc, "j|", f, rr, base=("d", d))
+                _combos(acc, "j|", f, rr, base=("d", d), short_ok=sok)
             if not sample:
                 continue
             m = mids[k]
@@ -374,11 +387,11 @@ def scan(board, trades, acc: dict, spread: list, prefix: str = "b0|", meta: dict
                        vwap=cum_pv / cum_v if cum_v else None, lo30=lo30s[k], hi30=hi30s[k])
             f = _features(rows, k, ctx)
             spread.append((r["ask"] - r["bid"]) / m * 100)
-            _combos(acc, prefix, f, rr)
+            _combos(acc, prefix, f, rr, short_ok=sok)
         base += n
 
 
-def preopen(board, trades, acc: dict, meta: dict) -> bool:
+def preopen(board, trades, acc: dict, meta: dict, hedge=None) -> bool:
     """寄り前の板（8:59:50 の時点）で条件を作り、寄り付き（板寄せ）で成行で入る。出るのは寄ってから h 秒後の気配か引け。"""
     OPEN = 9 * 3600
     pre = [r for r in board if r[0] < OPEN]
@@ -400,7 +413,8 @@ def preopen(board, trades, acc: dict, meta: dict) -> bool:
     rr = []
     for h in HS:
         if h == 0:
-            rr.append(((close - px0) / px0, (px0 - close) / px0, close / px0 - 1) if close else None)
+            rr.append(((close - px0) / px0, (px0 - close) / px0, close / px0 - 1,
+                       hedge(t0, None) if hedge else 0.0) if close else None)
             continue
         j = int(t0) + h - OPEN
         if j >= len(rows) or rows[j]["t"] > END:
@@ -410,7 +424,8 @@ def preopen(board, trades, acc: dict, meta: dict) -> bool:
         if not _ok(x) or cb[j + 1] - cb[max(0, j - 59)] <= 0:
             rr.append(None)
             continue
-        rr.append(((x["bid"] - px0) / px0, (px0 - x["ask"]) / px0, (x["ask"] + x["bid"]) / 2 / px0 - 1))
+        rr.append(((x["bid"] - px0) / px0, (px0 - x["ask"]) / px0, (x["ask"] + x["bid"]) / 2 / px0 - 1,
+                   hedge(t0, x["t"]) if hedge else 0.0))
     if not any(rr):
         return False
     ask, bid = s[1], s[2]
@@ -431,7 +446,7 @@ def preopen(board, trades, acc: dict, meta: dict) -> bool:
         f["dimb"] = 0 if di < -0.1 else 2 if di > 0.1 else 1
         x = (aq + bq) / (s0[7] + s0[8])
         f["dbook"] = 0 if x < 0.7 else 2 if x > 1.3 else 1
-    _combos(acc, "p|", f, rr)
+    _combos(acc, "p|", f, rr, short_ok=meta.get("short") is True)
     return True
 
 
@@ -539,7 +554,9 @@ def _work(args) -> str:
     data_dir, day, meta, path = args
     try:
         want = set(meta)
-        trades = _trades_day(data_dir, day, want)
+        trades = _trades_day(data_dir, day, want | set(INDEX))
+        idx = {c: make_hedge(_rows_of(trades.pop(c, None))) for c in INDEX}
+        idx = {c: h for c, h in idx.items() if h}
         acc, spread, used, npre = {}, {}, {}, 0
         for c, board in _boards_day(data_dir, day, want):
             t = _rows_of(trades.pop(c, None))
@@ -553,17 +570,37 @@ def _work(args) -> str:
                     m["prev"] *= k
             b = m["band"]
             sp = spread.setdefault(str(b), [])
-            scan(board, t, acc, sp, prefix=f"b{b}|", meta=m)
-            npre += preopen(board, t, acc, m)
+            hg = (idx.get(INDEX[0]) if b == 0 else idx.get(INDEX[1])) or idx.get(INDEX[0])
+            scan(board, t, acc, sp, prefix=f"b{b}|", meta=m, hedge=hg)
+            npre += preopen(board, t, acc, m, hg)
             used[str(b)] = used.get(str(b), 0) + 1
         tmp = path + ".part"
         with gzip.open(tmp, "wt", encoding="utf-8") as f:
-            json.dump(dict(v=VERSION, used=used, pre=npre, acc=acc,
+            json.dump(dict(v=VERSION, used=used, pre=npre, acc=acc, index=sorted(idx),
                            spread={b: sum(v) / len(v) for b, v in spread.items() if v}), f)
         os.replace(tmp, path)
         return ""
     except Exception as e:
         return f"{type(e).__name__}: {e}"
+
+
+def make_hedge(trades):
+    """相場の歩み値から、(入った秒, 出た秒 か None＝引け) → その間の上げ下げ。歩み値が無ければ None。"""
+    import bisect
+    if not trades:
+        return None
+    ts, px = [x[0] for x in trades], [x[1] for x in trades]
+    close = px[-1]
+
+    def at(t):
+        i = bisect.bisect_right(ts, t) - 1
+        return px[i] if i >= 0 else None
+
+    def f(t0, t1):
+        p0 = at(t0)
+        p1 = close if t1 is None else at(t1)
+        return p1 / p0 - 1 if p0 and p1 else 0.0
+    return f
 
 
 def _load(path):
@@ -596,14 +633,23 @@ def evaluate(per_day: dict, days: list[str], prefix: str = "", min_n: int = 300)
     for d in days:
         keys |= {k for k in per_day[d] if k.startswith(prefix)}
 
-    def series_of(key, side, hi, ds, mid_px=False):
-        col = 4 * hi + (3 if mid_px else 1 if side > 0 else 2)
+    def series_of(key, side, hi, ds, mode="raw"):
+        """日ごとの (平均, 件数)。mode：raw 成行・mid 仲値・hedge 相場の上げ下げを引いて。売りは空売りできた株だけ。"""
+        j = W * hi
         out = []
         for d in ds:
             a = per_day[d].get(key)
-            if a and a[4 * hi]:
-                v = a[col] / a[4 * hi]
-                out.append((v * (side if mid_px else 1), a[4 * hi]))
+            if not a:
+                continue
+            if side > 0:
+                n = a[j]
+                v = a[j + (1 if mode == "raw" else 2 if mode == "mid" else 3)] / n if n else None
+            else:
+                n = a[j + 4]
+                v = (a[j + 5] if mode == "raw" else a[j + 6]) / n if n and mode != "mid" else (
+                    -a[j + 2] / a[j] if n and a[j] else None)
+            if n and v is not None:
+                out.append((v, n))
         return out
     picked, events = [], []
     need_days = max(3, len(halves[0]) * 0.6)
@@ -618,26 +664,31 @@ def evaluate(per_day: dict, days: list[str], prefix: str = "", min_n: int = 300)
                     continue
                 row = dict(key=key, name=name_of(key), side=side, hold=h, first=s1,
                            second=_stat(series_of(key, side, hi, halves[1])),
-                           first_mid=_stat(series_of(key, side, hi, halves[0], True)),
-                           second_mid=_stat(series_of(key, side, hi, halves[1], True)))
+                           second_mid=_stat(series_of(key, side, hi, halves[1], "mid")),
+                           first_h=_stat(series_of(key, side, hi, halves[0], "hedge")),
+                           second_h=_stat(series_of(key, side, hi, halves[1], "hedge")))
                 if ev:
                     events.append(row)
                 if ok:
                     picked.append(row)
     picked.sort(key=lambda r: -(r["first"].get("t") or 0))
-    book = []
-    for d in halves[1]:
-        vs = []
-        for r in picked:
-            s = series_of(r["key"], r["side"], HS.index(r["hold"]), [d])
-            if s:
-                vs.append(s[0][0])
-        if vs:
-            book.append((sum(vs) / len(vs), len(vs)))
+    def book_of(mode):
+        out = []
+        for d in halves[1]:
+            vs = []
+            for r in picked:
+                s = series_of(r["key"], r["side"], HS.index(r["hold"]), [d], mode)
+                if s:
+                    vs.append(s[0][0])
+            if vs:
+                out.append((sum(vs) / len(vs), len(vs)))
+        return out
+    book = book_of("raw")
     second_pos = sum(1 for r in picked if (r["second"].get("avg") or 0) > 0)
     events.sort(key=lambda r: (r["key"], -r["side"], HS.index(r["hold"])))
     return dict(picked=picked[:60], n_picked=len(picked), n_tested=len(keys) * 2 * len(HS),
-                second_pos=second_pos, book=_stat(book), book_days=len(book), events=events,
+                second_pos=second_pos, second_pos_h=sum(1 for r in picked if (r["second_h"].get("avg") or 0) > 0),
+                book=_stat(book), book_h=_stat(book_of("hedge")), book_days=len(book), events=events,
                 half=[days[0], days[mid], days[-1]])
 
 
@@ -735,6 +786,16 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         notes.append(note)
         metas = {d: universe(cal, data, d, disc) for d in need}
         del data
+        try:
+            from .fundamental import sync_files
+            from .gapmin import short_table, shortable
+            sync_files(cfg.data_dir, progress)
+            tab = short_table(cfg.data_dir, sorted({c for m in metas.values() for c in m}))
+            for d, m in metas.items():
+                for c, x in m.items():
+                    x["short"] = shortable(tab, c, d)
+        except Exception as e:
+            notes.append(f"信用残を取れませんでした（{e}）。売りは数えていません")
         progress(f"読み終わっている日：{len(days) - len(need)}/{len(days)}日。残り {len(need)}日を S3 から読みます"
                  f"（1日 約{sum(len(m) for m in metas.values()) // max(1, len(need))}銘柄・全部の板と歩み値。1日 十数分〜数十分）")
         t0, done = time.time(), 0
@@ -743,11 +804,13 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
             done += 1
             left = (time.time() - t0) / done * (len(jobs) - done) / 60
             progress(f"{d} を調べました（{done}/{len(jobs)}日・残り約{left:.0f}分）" if not err else f"{d} を読めませんでした（{err}）")
-    per_day, used, spreads, pre = {}, {}, {}, 0
+    per_day, used, spreads, pre, miss = {}, {}, {}, 0, set()
     for d in days:
         g = _load(str(cache / f"{d}.json.gz"))
         if g:
             per_day[d] = g["acc"]
+            if len(g.get("index", [])) < len(INDEX):
+                miss.add(d)
             pre += g.get("pre", 0)
             for b, n in g.get("used", {}).items():
                 used.setdefault(b, []).append(n)
@@ -756,6 +819,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     ds = sorted(per_day)
     if len(ds) < 6:
         return dict(error=f"読めた日が足りません（{len(ds)}日）")
+    if miss:
+        notes.append(f"相場の歩み値（1306・2516）が足りない日 {len(miss)}日（足りない方は 1306 で引きました。どちらも無い日は引いていません）")
     progress("前半で選んで、後半で試しています")
     sections = []
     for b, (_lo, _hi, label) in enumerate(BANDS):

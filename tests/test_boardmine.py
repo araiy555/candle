@@ -36,7 +36,7 @@ def test_evaluate_picks_planted_pattern_and_tests_second_half():
                 rr = []
                 for _h in bm.HS:
                     x = edge + random.gauss(0, 0.001)
-                    rr.append((x, -x - 0.0005, x))
+                    rr.append((x, -x - 0.0005, x, 0.0))
                 bm._add(acc, key, rr)
         per[f"2026-06-{d + 1:02d}"] = acc
     r = bm.evaluate(per, sorted(per))
@@ -76,7 +76,7 @@ def test_scan_runs_on_synthetic_board():
     assert acc and sp and all(k.startswith("b1|") for k in acc)
     assert any("&" in k for k in acc)
     # 引けまで持つ（HS の最後）も数えている
-    assert any(v[4 * (len(bm.HS) - 1)] > 0 for v in acc.values())
+    assert any(v[bm.W * (len(bm.HS) - 1)] > 0 for v in acc.values())
 
 
 def test_jump_is_found():
@@ -135,3 +135,16 @@ def test_rets_skips_no_trade():
     r = _rets(rows, 10, live, close=103.0)
     assert r[1] is None and r[0] is not None        # 出る時に約定が無い持ち方だけ数えない
     assert abs(r[-1][0] - (103 / 101 - 1)) < 1e-9   # 引けまで：売り気配で買って引けの値段で閉じる
+
+
+def test_hedge_and_short_only_when_shortable():
+    acc = {}
+    rr = [(0.01, -0.012, 0.011, 0.004)] + [None] * (len(bm.HS) - 1)
+    bm._add(acc, "k", rr, short_ok=False)
+    a = acc["k"]
+    assert a[0] == 1 and abs(a[3] - 0.006) < 1e-12        # 買い − 相場
+    assert a[4] == 0 and a[5] == 0                         # 空売りできない株の売りは数えない
+    bm._add(acc, "k", rr, short_ok=True)
+    assert a[4] == 1 and abs(a[6] - (-0.008)) < 1e-12     # 売り ＋ 相場
+    h = bm.make_hedge([[36000.0, 100.0, 1], [36060.0, 101.0, 1], [55800.0, 99.0, 1]])
+    assert abs(h(36030, 36070) - 0.01) < 1e-12 and abs(h(36030, None) - (-0.01)) < 1e-12
