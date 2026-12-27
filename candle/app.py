@@ -51,6 +51,7 @@ class App:
         from .hmmlive import LiveHMM
         self.hmmlive = LiveHMM(cfg.data_dir)           # 今の相場の状態（隠れマルコフ）を出す。表示だけ
         self.gapfwd = None                             # 窓売りの前向きの検証（記録だけ）
+        self.vwapfwd = None                            # 小型株のVWAP売りの前向きの検証（記録だけ）
 
     # --- 受信側（collector）から呼ばれる ---------------------------------------
     def setup(self, store) -> None:
@@ -63,6 +64,12 @@ class App:
                 self.gapfwd = GapForward(store.path, lambda: self.client, exchange=self.cfg.exchange_division)
             except Exception:
                 log.exception("窓売りの前向きの検証を始められませんでした")
+            try:
+                from .vwapfwd import VwapForward
+                # 小型株のVWAP売りを、これからのデータで確かめる（記録だけ・売買はしない）
+                self.vwapfwd = VwapForward(store.path, lambda: self.client, self.cfg.data_dir)
+            except Exception:
+                log.exception("VWAP売りの前向きの検証を始められませんでした")
 
     def on_bar(self, bar) -> None:
         try:
@@ -97,6 +104,11 @@ class App:
                 self.gapfwd.on_clock(now)
             except Exception:
                 log.exception("窓売りの前向きの検証でエラーが発生しました")
+        if self.vwapfwd is not None:
+            try:
+                self.vwapfwd.on_clock(now)
+            except Exception:
+                log.exception("VWAP売りの前向きの検証でエラーが発生しました")
         try:
             self.autolab.on_clock(now)
         except Exception:
