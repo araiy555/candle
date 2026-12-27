@@ -212,6 +212,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     gapband: dict = {}
     openband: dict = {}
     check = []
+    risk_days, risk_trades = [], []         # 空売りできた株・寄りから3分後（フォワードテストと同じ）の1日・1回
     used = bad = 0
     for d in days:
         g = _load(cache / f"{d}.json.gz")
@@ -248,6 +249,15 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                     if r["pc"] >= lo and e:
                         xs.append(-(r["cl"] / e - 1) - cost - lend)
                 res.setdefault((band, dl, h), []).append(xs)
+        rx = []
+        for r in srows:
+            e = r["ent"].get("3")
+            if e:
+                v = -(r["cl"] / e - 1) - cost - lend
+                rx.append(v)
+                risk_trades.append((v, d, r["c"], e, r["cl"]))
+        if rx:
+            risk_days.append((sum(rx) / len(rx), d, len(rx)))
         for r in rows:
             e = r["ent"].get("5")
             if not e:
@@ -268,7 +278,17 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                avg=round(sum(v) / len(v) * 100, 3)) for x, v in sorted(gapband.items())]
     ob = [dict(band=k, n=len(v), win=round(sum(1 for r in v if r > 0) / len(v) * 100, 1),
                avg=round(sum(v) / len(v) * 100, 3)) for k, v in sorted(openband.items())]
-    return dict(short=sh, openband=ob, title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,
+    risk_days.sort()
+    risk_trades.sort()
+    dm = [v for v, *_ in risk_days]
+    risk = dict(days=len(dm), trades=len(risk_trades),
+                worst_days=[dict(day=d, n=n, pct=round(v * 100, 2), yen=round(v * 1_000_000)) for v, d, n in risk_days[:10]],
+                worst_trades=[dict(day=d, code=c, entry=e, close=cl, pct=round(v * 100, 2), yen=round(v * 100_000))
+                              for v, d, c, e, cl in risk_trades[:15]],
+                lose2=sum(1 for v in dm if v <= -0.02), lose5=sum(1 for v in dm if v <= -0.05),
+                trade10=sum(1 for v, *_ in risk_trades if v <= -0.10), trade20=sum(1 for v, *_ in risk_trades if v <= -0.20),
+                best_day=round(max(dm) * 1_000_000) if dm else None)
+    return dict(short=sh, openband=ob, risk=risk, title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,
                 half=[days[0], mid, days[-1]], table=table, gapband=gb, mismatch=len(check), bad=bad,
                 mismatch_ex=[dict(day=a, code=b, daily=c, minute=e) for a, b, c, e in check[:10]],
                 notes="　".join(notes))

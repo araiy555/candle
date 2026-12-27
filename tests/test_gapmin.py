@@ -74,3 +74,12 @@ def test_shortable_uses_only_weeks_known_before_the_day():
     assert gapmin.shortable(tab, "1", "2025-01-10") is False
     assert gapmin.shortable(tab, "1", "2025-01-16") is True
     assert gapmin.shortable(tab, "1", "2025-01-01") is None and gapmin.shortable(tab, "2", "2025-01-16") is None
+
+
+def test_risk_section(monkeypatch, tmp_path):
+    monkeypatch.setattr(gapmin, "short_table", lambda dd, codes: {c: [("2000-01-01", 100.0)] for c in codes})
+    r = _run(monkeypatch, tmp_path, 1.0)
+    k = r["risk"]
+    assert k["days"] > 0 and k["trades"] > 0 and k["worst_days"] and k["worst_trades"]
+    assert k["worst_days"][0]["yen"] <= k["worst_days"][-1]["yen"]
+    assert k["worst_trades"][0]["pct"] <= k["worst_trades"][-1]["pct"]

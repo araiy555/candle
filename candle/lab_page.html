@@ -796,6 +796,12 @@ const S=x=>x&&x.trades?`${x.days}日・売買 ${x.trades}回・勝率 ${x.win}%�
 $('gmNote').innerHTML=`前の日に日経が下げた日 ${r.days}日（分足を読めた日 ${r.used}日）・前半 ${r.half[0]}〜${r.half[1]}の前の日・後半 ${r.half[1]}〜${r.half[2]}・費用 ${r.cost}%${r.notes?'　'+esc(r.notes):''}`+
 `<br>日足は株式分割を直した値段なので、分足（実際の値段）に合わせて直した売買：${r.mismatch}回・値幅制限より外に動いていて使わなかった売買：${r.bad??'—'}回`+
 '<br>窓の大きさごと（寄ってから5分後に売ったとき）：'+(r.gapband||[]).map(x=>`${x.band} ${x.n}回 勝率${x.win}% 平均${Q(x.avg)}`).join('　')+'<br>寄った時刻ごと（寄ってから5分後に売ったとき）：'+(r.openband||[]).map(x=>`${x.band} ${x.n}回 勝率${x.win}% 平均${Q(x.avg)}`).join('　')+
+(r.risk&&r.risk.days?`<div style="margin-top:6px;padding:6px;border:1px solid #c66"><b>どれくらい負けることがあるか</b>（空売りできた株だけ・寄りから3分後に売って引けで買い戻す＝フォワードテストと同じ。100万円を10銘柄に分ける。<b>損切りなし</b>）<br>
+${r.risk.days}日のうち、1日で −2%（−2万円）以上負けた日 ${r.risk.lose2}日・−5%（−5万円）以上負けた日 ${r.risk.lose5}日。いちばん勝った日 ${Y(r.risk.best_day)}<br>
+${r.risk.trades}回の売りのうち、1銘柄で −10%以上負けた ${r.risk.trade10}回・−20%以上負けた ${r.risk.trade20}回<br>
+<b>いちばん負けた日：</b>${r.risk.worst_days.map(x=>`${esc(x.day)} ${Y(x.yen)}（${x.n}銘柄）`).join('　')}<br>
+<b>いちばん負けた1銘柄（10万円で）：</b>${r.risk.worst_trades.map(x=>`${esc(x.day)} ${esc(x.code)} ${x.entry}→${x.close}円 ${Y(x.yen)}`).join('　')}<br>
+<span class="mut">引けの値段で数えています。途中でもっと上がって、引けまでに戻った分は入っていません。</span></div>`:'')+
 (r.short?`<br>選んだ10銘柄のうち、空売りできた株（その週に信用売り残があった）：${r.short.yes}回・できなかった株：${r.short.no}回・信用残のデータが無い株：${r.short.unk}回`:'');
 $('gmTable').innerHTML='<tr><th class="l">株</th><th>売る時刻</th><th class="l">前半</th><th class="l">後半</th></tr>'+r.table.map(x=>`<tr><td class="l">${esc(x.band)}</td><td>寄り${x.delay?'から'+x.delay+'分後':'（寄り値）'}</td><td class="l">${S(x.first)}</td><td class="l">${S(x.second)}</td></tr>`).join('')}
 $('mdPast').onchange=e=>show('mined',e.target.value);
