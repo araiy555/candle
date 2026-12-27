@@ -98,7 +98,7 @@ def hit(b: dict, now: datetime) -> dict | None:
 class VwapForward:
     """candle を動かしている間、1日1回だけ別スレッドで記録する。"""
 
-    def __init__(self, db_path, client, data_dir, sleep=_time.sleep, clock=None, uni=None):
+    def __init__(self, db_path, client, data_dir, sleep=_time.sleep, clock=None, uni=None, notify=None):
         self.db_path = str(db_path)
         self.client = client
         self.data_dir = data_dir
@@ -106,11 +106,20 @@ class VwapForward:
         self.clock = clock or (lambda: datetime.now(JST))
         self.uni = uni or (lambda today: universe(self.data_dir, today))
         self._day = None
+        self.prices: dict = {}                     # 持っている株の今の値段（管理画面の含み損益用）
+        self.notify = notify
         with self._conn() as c:
             c.executescript(SCHEMA)
 
     def _conn(self):
         return sqlite3.connect(self.db_path, timeout=10)
+
+    def _say(self, title, body):
+        if self.notify:
+            try:
+                self.notify(title, body, None)
+            except Exception:
+                log.exception("通知を送れませんでした")
 
     def on_clock(self, now: datetime) -> bool:
         now = now.astimezone(JST)
@@ -176,6 +185,14 @@ class VwapForward:
                 ix = live_price(cl.board(INDEX), self.clock())
             except Exception:
                 ix = None
+            for s in list(done):                  # 持っている株の今の値段（管理画面用）
+                try:
+                    px = _f(cl.board(s).get("CurrentPrice"))
+                except Exception:
+                    px = None
+                if px:
+                    self.prices[s] = px
+                self.sleep(GAP)
             for s, rank, tv in syms:
                 if s in done:
                     continue
@@ -197,11 +214,17 @@ class VwapForward:
                 except Exception:
                     info = {}
                 done.add(s)
+                self.prices[s] = h["last"]
+                sk = shortable(info)
+                self._say(f"【テスト・空売り】VWAP売り {s} {b.get('SymbolName') or ''}（記録だけ）",
+                          f"{now:%H:%M} {h['bid'] or h['last']}円で売り（VWAP {h['vwap']}円の"
+                          f"+{(h['last'] / h['vwap'] - 1) * 100:.1f}%）{'' if sk == 1 else '・空売りできない株' if sk == 0 else ''}"
+                          "\n引け（15:30）で買い戻します。10万円で数えます。")
                 with self._conn() as c:
                     c.execute("INSERT OR IGNORE INTO vwapfwd (day,symbol,name,rank,tv20,prev,time,vwap,last,bid,ask,ix,"
                               "shortable) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                               (day, s, b.get("SymbolName") or "", rank, tv, h["prev"], now.strftime("%H:%M:%S"),
-                               h["vwap"], h["last"], h["bid"], h["ask"], ix, shortable(info)))
+                               h["vwap"], h["last"], h["bid"], h["ask"], ix, sk))
             sweeps += 1
             self._set_day(day, "watching", f"301〜1000位 {len(syms)}銘柄を見ています（{sweeps}周・記録 {len(done)}件）",
                           sweeps=sweeps)
@@ -240,6 +263,14 @@ class VwapForward:
             n = c.execute("SELECT COUNT(*) FROM vwapfwd WHERE day=?", (day,)).fetchone()[0]
         self._set_day(day, "done" if not syms else "incomplete",
                       f"記録 {n}件" + ("" if not syms else f"・引けの値段が取れなかった銘柄 {len(syms)}件"))
+        with self._conn() as c:
+            rs = c.execute("SELECT symbol,name,bid,last,close FROM vwapfwd WHERE day=? AND close IS NOT NULL ORDER BY time",
+                           (day,)).fetchall()
+        ys = [(s, nm, round(_ret(b or l, cl) * LOT)) for s, nm, b, l, cl in rs if _ret(b or l, cl) is not None]
+        if ys:
+            tot = sum(y for *_x, y in ys)
+            self._say(f"【テスト・空売り】VWAP売りの結果 {tot:+,}円（{sum(1 for *_x, y in ys if y > 0)}勝{sum(1 for *_x, y in ys if y <= 0)}敗）",
+                      "\n".join(f"{s} {nm or ''} {y:+,}円" for s, nm, y in ys[:40]) + "\n1銘柄10万円・費用と貸株料を引いて")
 
 
 def _ret(entry, close, ix=None, ixc=None):

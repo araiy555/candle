@@ -96,7 +96,7 @@ def pick(cands: list[dict]) -> list[dict]:
 class GapForward:
     """candle を動かしている間、1日1回だけ別スレッドで記録する。client() は kabu の窓口（無ければ None）。"""
 
-    def __init__(self, db_path, client, daily=None, sleep=_time.sleep, clock=None, exchange="T"):
+    def __init__(self, db_path, client, daily=None, sleep=_time.sleep, clock=None, exchange="T", notify=None):
         from .yahoo import fetch_history
         self.db_path = str(db_path)
         self.client = client
@@ -105,11 +105,37 @@ class GapForward:
         self.clock = clock or (lambda: datetime.now(JST))
         self.exchange = exchange
         self._day = None
+        self.prices: dict = {}                     # 持っている株の今の値段（管理画面の含み損益用）
+        self.notify = notify
         with self._conn() as c:
             c.executescript(SCHEMA)
 
     def _conn(self):
         return sqlite3.connect(self.db_path, timeout=10)
+
+    def _say(self, title, body):
+        if self.notify:
+            try:
+                self.notify(title, body, None)
+            except Exception:
+                log.exception("通知を送れませんでした")
+
+    def _hold_until(self, day: str, t: time):
+        """引けまで待つ間、持っている株の今の値段を1分ごとに読む。"""
+        while self.clock().time() < t:
+            cl = self.client()
+            if cl is not None:
+                with self._conn() as c:
+                    syms = [r[0] for r in c.execute("SELECT symbol FROM gapfwd WHERE day=?", (day,))]
+                for s in syms:
+                    try:
+                        px = _f(cl.board(s).get("CurrentPrice"))
+                    except Exception:
+                        px = None
+                    if px:
+                        self.prices[s] = px
+                    self.sleep(0.2)
+            self.sleep(60)
 
     def on_clock(self, now: datetime) -> bool:
         now = now.astimezone(JST)
@@ -148,6 +174,7 @@ class GapForward:
             return
         if not down:
             self._set_day(day, "skip", "前の日に日経が上げたので休み", c1, c2)
+            self._say("【テスト・空売り】窓売りは今日は休み", "前の日に日経が上げたので、今日は売りません")
             return
         with self._conn() as c:
             have = c.execute("SELECT COUNT(*) FROM gapfwd WHERE day=?", (day,)).fetchone()[0]
@@ -157,7 +184,7 @@ class GapForward:
                 return
             self._set_day(day, "picking", "", c1, c2)
             self.collect_and_pick(day)
-        self._wait_until(CLOSE_AT)
+        self._hold_until(day, CLOSE_AT)
         self.record_close(day)
 
     def collect_and_pick(self, day: str):
@@ -224,6 +251,10 @@ class GapForward:
             cn.executemany("INSERT OR REPLACE INTO gapfwd (day,symbol,name,prev,open,open_time,gap,tv20,shortable,unit,"
                            "entry_time,entry_last,entry_bid) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", out)
         self._set_day(day, "holding", f"候補 {len(seen)}銘柄・条件に合った {len(out)}銘柄")
+        lines = [f"{o[1]} {o[2] or ''} 窓+{o[6] * 100:.1f}% {o[12] or o[11] or '-'}円で売り"
+                 f"{'' if o[8] == 1 else '（空売りできない）' if o[8] == 0 else ''}" for o in out[:N]]
+        self._say(f"【テスト・空売り】窓売り {min(len(out), N)}銘柄を売りました（記録だけ）",
+                  "\n".join(lines) + "\n引け（15:30）で買い戻します。1銘柄10万円で数えます。" if lines else "条件に合う株がありませんでした")
 
     def record_close(self, day: str):
         with self._conn() as c:
@@ -248,6 +279,18 @@ class GapForward:
             self.sleep(60)
         self._set_day(day, "done" if not syms else "incomplete",
                       "" if not syms else f"引けの値段が取れなかった銘柄 {len(syms)}件")
+        self._say_result(day)
+
+    def _say_result(self, day):
+        with self._conn() as c:
+            rs = c.execute("SELECT symbol,name,entry_bid,entry_last,close FROM gapfwd WHERE day=? AND close IS NOT NULL "
+                           "ORDER BY gap DESC LIMIT ?", (day, N)).fetchall()
+        if not rs:
+            return
+        ys = [(s, nm, round(_ret(b or l, cl) * 100_000)) for s, nm, b, l, cl in rs if _ret(b or l, cl) is not None]
+        tot = sum(y for *_x, y in ys)
+        self._say(f"【テスト・空売り】窓売りの結果 {tot:+,}円（{sum(1 for *_x, y in ys if y > 0)}勝{sum(1 for *_x, y in ys if y <= 0)}敗）",
+                  "\n".join(f"{s} {nm or ''} {y:+,}円" for s, nm, y in ys) + "\n1銘柄10万円・費用と貸株料を引いて")
 
 
 def _ret(entry, close):

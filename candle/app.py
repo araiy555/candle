@@ -61,13 +61,14 @@ class App:
             try:
                 from .gapfwd import GapForward
                 # 窓売りを、これからのデータで確かめる（記録だけ・売買はしない）
-                self.gapfwd = GapForward(store.path, lambda: self.client, exchange=self.cfg.exchange_division)
+                self.gapfwd = GapForward(store.path, lambda: self.client, exchange=self.cfg.exchange_division,
+                                         notify=self.notify)
             except Exception:
                 log.exception("窓売りの前向きの検証を始められませんでした")
             try:
                 from .vwapfwd import VwapForward
                 # 小型株のVWAP売りを、これからのデータで確かめる（記録だけ・売買はしない）
-                self.vwapfwd = VwapForward(store.path, lambda: self.client, self.cfg.data_dir)
+                self.vwapfwd = VwapForward(store.path, lambda: self.client, self.cfg.data_dir, notify=self.notify)
             except Exception:
                 log.exception("VWAP売りの前向きの検証を始められませんでした")
 
