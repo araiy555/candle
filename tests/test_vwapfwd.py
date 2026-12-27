@@ -68,3 +68,10 @@ def test_universe_previous_days(monkeypatch, tmp_path):
     monkeypatch.setattr(R, "load_all", lambda d, p: (cal, data, [], {}))
     out, basis = V.universe(tmp_path, "2026-11-25")
     assert basis == "2026-11-24" and len(out) == 700 and out[0][0] == "1300" and out[0][1] == 301
+
+
+def test_yen(tmp_path):
+    test_day(tmp_path)
+    s = V.summary(sqlite3.connect(tmp_path / "x.db"))
+    want = round((-(1000 / 1019 - 1) - V.COST - V.LEND) * V.LOT)
+    assert s["books"]["s_bid"]["yen"] == want and s["days"][0]["yen"] == want and s["trades"][0]["yen"] == want

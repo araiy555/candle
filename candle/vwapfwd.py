@@ -33,6 +33,7 @@ INDEX = "2516"
 GAP = 0.15                    # 板を1つ読むごとに待つ秒（kabu の情報系は1秒10回まで。売買の分を残す）
 RESEARCH = dict(avg=0.834, avg_h=0.867, t=7.02, t_h=7.26)    # ⑥ v4 後半（成行・1回あたり%）
 MIN_DAYS = 20
+LOT = 100_000                 # 1回あたりの金額（円）。合計の円はこれで数える
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS vwapfwd_days (
@@ -271,9 +272,11 @@ def summary(conn) -> dict:
             books["s_bid"].append([v for v in (_ret(r[7], r[11]) for r in sh) if v is not None])
             books["s_bid_h"].append([v for v in (_ret(r[7], r[11], r[9], r[12]) for r in sh) if v is not None])
         x = books["s_bid"][-1] if rs else []
-        per_day.append(dict(day=d, status=st, note=note, n=len(rs), ns=len(sh),
+        per_day.append(dict(day=d, status=st, note=note, n=len(rs), ns=len(sh), yen=round(sum(x) * LOT) if x else None,
                             avg=round(sum(x) / len(x) * 100, 3) if x else None))
     res = {k: _book(v) for k, v in books.items()}
+    for k, v in books.items():
+        res[k]["yen"] = round(sum(sum(x) for x in v) * LOT)
     nd = res["s_bid"].get("days", 0)
     if nd < MIN_DAYS:
         verdict = f"まだ {nd}日。{MIN_DAYS}日（約1か月）たまるまで判断しない"
@@ -282,9 +285,10 @@ def summary(conn) -> dict:
         verdict = (f"空売りできる株・最良買い気配で売って、相場を引いて 1回 {a:+.3f}%。" +
                    ("研究（+0.87%）に近い。本物の可能性が高い" if a >= 0.4 else
                     "プラスだが研究より小さい" if a > 0 else "マイナス。研究の結果は再現していない"))
-    return dict(title="これからのデータで確かめる（小型株のVWAP売り）", fixed_since=FIXED_SINCE, research=RESEARCH,
+    return dict(title="これからのデータで確かめる（小型株のVWAP売り）", fixed_since=FIXED_SINCE, research=RESEARCH, lot=LOT,
                 verdict=verdict, books=res, days=list(reversed(per_day)),
                 trades=[dict(day=r[0], symbol=r[1], name=r[2], rank=r[3], time=r[4], vwap=r[5], last=r[6], bid=r[7],
                              shortable=r[10], close=r[11], ret_bid=_ret(r[7], r[11]),
+                             yen=round(_ret(r[7], r[11]) * LOT) if _ret(r[7], r[11]) is not None else None,
                              ret_h=_ret(r[7], r[11], r[9], r[12]))
                         for r in reversed(rows[-500:])])
