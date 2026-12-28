@@ -72,12 +72,8 @@ class App:
                 self.gap3fwd = Gap3Forward(store.path, lambda: self.client, self.cfg.data_dir, notify=self.notify)
             except Exception:
                 log.exception("窓+3%のテスト売買を始められませんでした")
-            try:
-                from .vwapfwd import VwapForward
-                # 小型株のVWAP売りを、これからのデータで確かめる（記録だけ・売買はしない）
-                self.vwapfwd = VwapForward(store.path, lambda: self.client, self.cfg.data_dir, notify=self.notify)
-            except Exception:
-                log.exception("VWAP売りの前向きの検証を始められませんでした")
+            # VWAP売りのテストは止めた（14:00〜15:20に板を読み続けて、売買の問い合わせを遅らせるため）。
+            # 今までの記録は管理画面にそのまま出る。
 
     def on_bar(self, bar) -> None:
         try:
