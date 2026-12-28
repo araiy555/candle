@@ -215,3 +215,16 @@ def test_exit_pass_cost_and_slot_risk(monkeypatch):
         if k.get("days"):
             assert k["max_dd"] >= 0 and k["max_open"] >= 1 and k["need_yen"] == k["max_open"] * 50_000
             assert k["worst_day"] <= k["best_day"]
+
+
+def test_index_split_is_adjusted():
+    from array import array
+    from candle import minedaily as md
+    o = array("d", [100, 101, 102, 10.3, 10.4, 10.5])     # 4日目から 1/10（分割）
+    c = array("d", [101, 102, 103, 10.35, 10.45, 10.6])
+    md.fix_jumps(o, c)
+    assert abs(o[0] - 10.0) < 1e-9 and abs(c[2] - 10.3) < 1e-9 and o[3] == 10.3
+    o = array("d", [100, 101, 1010, 102, 103])             # 1日だけおかしい値段
+    c = array("d", [101, 102, 1020, 103, 104])
+    md.fix_jumps(o, c)
+    assert o[2] != o[2] and o[0] == 100 and c[4] == 104

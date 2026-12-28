@@ -50,6 +50,9 @@ WORKERS = 3
 ADOPT = ("up3", 20, "tp5")    # 採用したルール：寄り値から3%上がったら売る・5%下がったら買い戻す（下がらなければ引け）・20銘柄
 ADOPT_COSTS = (0.15, 0.25)    # 採用したルールで、1回の費用（手数料・スリッページ・貸株料をまとめて）をこれにした場合も出す
 OPEN_MIN = 9 * 60             # 9:00 の1分（分足の時刻は 0 時からの分）
+A_GAPS = (0.02, 0.03)         # 寄った順の版：窓がこれ以上で寄った株だけ
+A_LAST = 11 * 60 + 30         # 寄った順の版：前場（11:30 まで）に寄った株だけ
+X_MAX = 400                   # 寄った順の版で、窓の大きい順 CAND より後ろも読む数（窓が A_GAPS の小さいほう以上の株だけ）
 
 
 def _ok(x) -> bool:
@@ -296,15 +299,28 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 continue
             out.append((c, op / pc - 1, op, ce, pc))
         out.sort(key=lambda x: -x[1])
-        return out[:CAND]
+        return out
+
+    def more_of(d):
+        """寄った順の版のため、窓の大きい順で CAND より後ろでも、窓が A_GAPS の小さいほう以上の株。"""
+        return [x for x in cands_of(d)[CAND:CAND + X_MAX] if x[1] >= min(A_GAPS) - 0.005]
     need = [d for d in days if _load(cache / f"{d}.json.gz") is None]
     progress(f"読み終わっている日：{len(days) - len(need)}/{len(days)}日。残り {len(need)}日を S3 から読みます")
     t0, done = time.time(), 0
-    jobs = ((str(cfg.data_dir), d, cands_of(d), str(cache / f"{d}.json.gz")) for d in need)
+    jobs = ((str(cfg.data_dir), d, cands_of(d)[:CAND], str(cache / f"{d}.json.gz")) for d in need)
     for d, err in _parallel(jobs, workers):
         done += 1
         left = (time.time() - t0) / done * (len(need) - done) / 60
         progress(f"{d} を読みました（{done}/{len(need)}日・残り約{left:.0f}分）" if not err else f"{d} を読めませんでした（{err}）")
+    # 寄った順の版：窓の大きい順で CAND より後ろの株も読む（その日に窓が2%以上の株が多い日だけ）
+    xjobs = [(d, more_of(d)) for d in days if _load(cache / f"{d}.x.json.gz") is None]
+    xjobs = [(d, m) for d, m in xjobs if m]
+    progress(f"寄った順の版のために、もっと多くの株を読む日：残り {len(xjobs)}日")
+    t0, done = time.time(), 0
+    for d, err in _parallel(((str(cfg.data_dir), d, m, str(cache / f"{d}.x.json.gz")) for d, m in xjobs), workers):
+        done += 1
+        left = (time.time() - t0) / done * (len(xjobs) - done) / 60
+        progress(f"{d} の残りの株を読みました（{done}/{len(xjobs)}日・残り約{left:.0f}分）" if not err else f"{d} を読めませんでした（{err}）")
     lend = LEND / 100 / 365 * 7 / 5
     mid = days[len(days) // 2]
     span = [(idx[mid] - idx[days[0]]) / 245, (idx[days[-1]] - idx[mid] + 1) / 245]
@@ -323,6 +339,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     nmax = max(NS)
     used = bad = 0
     tr9: list = []                          # 採用したルールを、9:00 に寄った株だけで：[(日, [売買], 9:00 に寄った空売りできた株の数)]
+    tra = {g_: [] for g_ in A_GAPS}         # 採用したルールを、寄った順に：[(日, [売買], 条件に合って前場に寄った株の数)]
+    a_short = 0                             # 寄った順の版で、読んだ株が足りなかったかもしれない日
     for d in days:
         g = _load(cache / f"{d}.json.gz")
         if not g:
@@ -330,7 +348,13 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         used += 1
         h = 0 if d < mid else 1
         rows, srows, srows9 = [], [], []
-        for r in g["rows"]:
+        pool_a = []                         # 寄った順の版：空売りできた・前場に寄った・窓が A_GAPS の小さいほう以上の株（全部）
+        gx = _load(cache / f"{d}.x.json.gz")
+        more = gx["rows"] if gx else []
+        if not gx and more_of(d):
+            a_short += 1
+        n_main = len(g["rows"])
+        for k_r, r in enumerate(g["rows"] + more):
             if "0" not in r["ent"]:
                 continue
             # 日足は株式分割を直した値段、分足は実際の値段。寄り値どうしの比で日足を実際の値段に戻す
@@ -342,6 +366,10 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 bad += len(rows) < N           # 値幅制限より外に動いた＝日足か分足がおかしい
                 continue
             ok = shortable(stab, r["c"], d)
+            if ok and r.get("t0", 9999) <= A_LAST and r["gap"] >= min(A_GAPS):
+                pool_a.append(dict(r, pc=pc, cl=cl, f=f))
+            if k_r >= n_main:
+                continue
             if len(rows) < nmax:
                 if len(rows) < N:
                     sh["yes" if ok else "unk" if ok is None else "no"] += 1
@@ -350,12 +378,14 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 srows.append(dict(r, pc=pc, cl=cl, f=f))
             if ok and r.get("t0") == OPEN_MIN and len(srows9) < ADOPT[1]:
                 srows9.append(dict(r, pc=pc, cl=cl, f=f))     # 9:00 の1分に寄った株だけ（本番で 9:00 に注文を置ける株）
-            if len(rows) >= nmax and len(srows) >= nmax and len(srows9) >= ADOPT[1]:
-                break
         # 売り方（値段の条件）× 買い戻し方 × 銘柄の数・相場を引く
         ixs = g.get("ix", {})
         done_: dict = {}
-        for r in {id(x): x for x in rows + srows + srows9}.values():
+        pick_a = {}
+        for g_ in A_GAPS:                   # 寄った時刻の順（同じ1分なら窓の大きい順）に、上から最大 20 銘柄
+            xs_ = sorted((r for r in pool_a if r["gap"] >= g_), key=lambda r: (r["t0"], -r["gap"]))
+            pick_a[g_] = (xs_[:ADOPT[1]], len(xs_))
+        for r in {id(x): x for x in rows + srows + srows9 + pool_a}.values():
             b = r.get("b") or []
             res_r = {}
             for ent, (i0, e) in entries(b, r["m0"]).items():
@@ -388,6 +418,9 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         ae_, an_, ar_ = ADOPT
         pk9 = [(r["c"], done_[id(r)].get(ae_)) for r in srows9[:an_]]
         tr9.append((d, [(x[ar_][0], c, x[ar_][3], x[ar_][4], x[ar_][1], x[ar_][2]) for c, x in pk9 if x], len(srows9)))
+        for g_, (lst_, k_) in pick_a.items():
+            pk = [(r["c"], done_[id(r)].get(ae_), r["t0"]) for r in lst_]
+            tra[g_].append((d, [(x[ar_][0], c, x[ar_][3], x[ar_][4], x[ar_][1], x[ar_][2], t0_) for c, x, t0_ in pk if x], k_))
     if not used:
         return dict(error="分足を読めた日がありません")
     names_e, names_r = dict(ENTRIES), dict(RULES)
@@ -476,6 +509,20 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     n9 = [k for _d, _x, k in tr9]
     adopt9["pool"] = dict(avg=round(sum(n9) / len(n9), 1) if n9 else None, short=sum(1 for k in n9 if k < an), days=len(n9))
     adopt["alt9"] = adopt9
+    alt_a = []
+    for g_ in A_GAPS:
+        a_ = adopt_of(tra[g_], f"前の20日の平均売買代金が{MIN_TV / 1e8:g}億円以上・前の日の終値が{MIN_PX}円以上・寄りでストップ高でない・"
+                               f"空売りできた株のうち、前場（11:30 まで）に窓 +{g_ * 100:g}%以上で寄った株を、寄った時刻の順"
+                               f"（同じ1分なら窓の大きい順）に上から最大{an}銘柄。その中で「{names_e[ae]}」の条件に届いた株だけを売る。"
+                               f"その時に分かっていることだけで選ぶので、本番でそのまま動かせます")
+        ks = [k for _d, _x, k in tra[g_]]
+        a_["gap"] = round(g_ * 100, 2)
+        a_["log"] = [[d, c, t0_, round(v * 100, 3), round(e, 1), round(px, 1)] for d, xs, _k in tra[g_]
+                     for v, c, e, px, _h1, _h2, t0_ in xs]          # 1回ずつ：日・銘柄・寄った分・損益%・売り値・買い戻し値
+        a_["pool"] = dict(avg=round(sum(ks) / len(ks), 1) if ks else None, short=sum(1 for k in ks if k < an), days=len(ks),
+                          missing=a_short)
+        alt_a.append(a_)
+    adopt["alt_a"] = alt_a
     trg = [dict(entry=k, name=names_e[k], hit=trig[k][0], picked=trig[k][1]) for k, _n in ENTRIES]
     return dict(adopt=adopt, best=best, combos=combos, top=top, ns=nsr, grid=grid, trig=trg, short=sh, risk=risk,
                 title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,

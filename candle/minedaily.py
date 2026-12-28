@@ -543,6 +543,36 @@ def sim_exits(o, c, i: int, side: int, last: int, inside=None) -> dict:
     return out
 
 
+IX_JUMP = 0.25         # 相場（ETF）の値段が1日でこれより大きく動いたら、分割か値段の誤りとみなす
+
+
+def fix_jumps(o, c):
+    """相場（ETF）の日足の、分割（値段が何分の1になる）と1日だけの誤った値段を直す（その場で書き換えて o を返す）。
+    前の日の終値から寄り値・終値が IX_JUMP より大きく動いたとき：次の日も同じ水準なら分割として、それより前の値段をその比で直す。
+    次の日に元に戻るなら、その日だけの誤りとして消す。"""
+    nan = float("nan")
+    ks = [k for k in range(len(c)) if _ok(o[k]) and _ok(c[k])]
+    prev = None
+    for n_, k in enumerate(ks):
+        if prev is not None:
+            r = o[k] / c[prev]
+            if abs(r - 1) > IX_JUMP or abs(c[k] / c[prev] - 1) > IX_JUMP:
+                nx = ks[n_ + 1] if n_ + 1 < len(ks) else None
+                if nx is not None and abs(o[nx] / c[prev] - 1) <= IX_JUMP:
+                    o[k] = c[k] = nan                      # その日だけおかしい
+                    continue
+                if abs(r - 1) <= IX_JUMP:                  # 寄りは前の日と同じ水準で、引けだけ飛んだ：その日は使わない
+                    o[k] = c[k] = nan
+                    continue
+                for j in range(k):                         # 分割：それより前を今の値段にそろえる
+                    if _ok(o[j]):
+                        o[j] *= r
+                    if _ok(c[j]):
+                        c[j] *= r
+        prev = k
+    return o
+
+
 def index_series(data_dir, cal: list[str], bench: list) -> tuple:
     """相場の日足（暦にそろえた (始値, 終値)）と、その名前。TOPIX（1306）。無ければ日経（1321）。
     日足の全銘柄（data）からは ETF を外しているので、ここで別に読む。"""
@@ -557,7 +587,7 @@ def index_series(data_dir, cal: list[str], bench: list) -> tuple:
             i = idx.get(b[0])
             if i is not None:
                 o[i], c[i] = b[1], b[4]
-        return o, c
+        return fix_jumps(o, c), c
     try:
         bars, _tv = turtle.parse_csv_tv((Path(data_dir) / "s3" / "daily" / "1306.csv").read_text(encoding="utf-8", errors="replace"))
         if len(bars) >= 60:
@@ -571,6 +601,16 @@ def index_series(data_dir, cal: list[str], bench: list) -> tuple:
 
 X_COST = 0.15          # 出方の結果で、1回の費用をこれ（%・売りの貸株料は別に日数分）にした成績も出す
 SLOT_YEN = 50_000      # 1銘柄に入れる金額（負け方を出す）
+MAX_OPEN = 30          # 現実に持てる数：前半で同時に持った銘柄がこれ以下の入り方だけを別に出す（30銘柄×5万円＝150万円）
+
+
+def _max_open(opn, upto: int) -> int:
+    """upto 日目より前で、同時に持っていた銘柄の数のいちばん多いとき。"""
+    held = mx = 0
+    for k in range(min(upto, len(opn))):
+        held += opn[k]
+        mx = max(mx, held)
+    return mx
 
 
 def _slot_risk(pnl, opn, cal) -> dict:
@@ -633,7 +673,7 @@ def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=la
     # acc[入り方][出方][前半・後半][生／相場を引く] = _new()
     acc = {e: {mo: [[_new(), _new()], [_new(), _new()]] for mo, _n in XMODES} for e in entries}
     # 費用を X_COST にした成績（その行の「生／相場を引く」だけ）と、1銘柄 SLOT_YEN 円にした負け方（出た日にまとめて数える）
-    acc_c = {e: {mo: [_new(), _new()] for mo, _n in XMODES} for e in entries}
+    acc_c = {e: {mo: [[_new(), _new()], [_new(), _new()]] for mo, _n in XMODES} for e in entries}   # [前半・後半][生／相場を引く]
     nd = len(cal) + 1
     pnl = {e: {mo: array("f", bytes(4 * nd)) for mo, _n in XMODES} for e in entries}
     opn = {e: {mo: array("i", bytes(4 * nd)) for mo, _n in XMODES} for e in entries}
@@ -675,19 +715,19 @@ def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=la
                         g[0] += 1
                         g[1] += v
                         g[2] += v > 0
+                        vc = v + cost / 100 - X_COST / 100
+                        g = day_c.setdefault((e, mo, half, hv), [0, 0.0, 0, 0])
+                        g[0] += 1
+                        g[1] += vc
+                        g[2] += vc > 0
                         if hv == (1 if e[4] == "h" else 0):
-                            vc = v + cost / 100 - X_COST / 100
-                            g = day_c.setdefault((e, mo, half), [0, 0.0, 0, 0])
-                            g[0] += 1
-                            g[1] += vc
-                            g[2] += vc > 0
                             pnl[e][mo][j] += v * SLOT_YEN
                             opn[e][mo][i] += 1
                             opn[e][mo][j + 1] -= 1
         for (e, mo, half, hv), g in day.items():
             _add(acc[e][mo][half][hv], g, 1, 0.0, blk)
-        for (e, mo, half), g in day_c.items():
-            _add(acc_c[e][mo][half], g, 1, 0.0, blk)
+        for (e, mo, half, hv), g in day_c.items():
+            _add(acc_c[e][mo][half][hv], g, 1, 0.0, blk)
     rows = []
     for e, head in entries.items():
         fk, bk, mk, side, hd = e
@@ -702,13 +742,19 @@ def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=la
             ("・相場の上げ下げを引く" if hd == "h" else "")
         rows.append(dict(name=name, side=side, best=best, best_name=dict(XMODES)[best], ok=bool(good),
                          first=st[best][0], second=st[best][1], both=bool(good) and (st[best][1]["net"] or 0) > 0,
-                         cost_x=[_stat(acc_c[e][best][0], 0.0), _stat(acc_c[e][best][1], 0.0)],
+                         cost_x=[_stat(acc_c[e][best][0][hv], 0.0), _stat(acc_c[e][best][1][hv], 0.0)],
+                         cost_xh=[_stat(acc_c[e][best][0][1], 0.0), _stat(acc_c[e][best][1][1], 0.0)],
+                         hedged=[_stat(acc[e][best][0][1], 0.0), _stat(acc[e][best][1][1], 0.0)],
                          risk=_slot_risk(pnl[e][best], opn[e][best], cal),
+                         open_first=_max_open(opn[e][best], ev_mid if fk.startswith("ev:") else mid_i),
                          modes={mo: [a["net"], a["t"], b["net"], b["t"], a["n"]] for mo, (a, b) in st.items()}))
     rows.sort(key=lambda r: (not r["both"], -(r["second"]["t"] or -99)))
+    # 現実に持てる数：前半だけで数えて、同時に持つ銘柄が MAX_OPEN 以下の入り方（後半の数は選ぶのに使わない）
+    small = [r for r in rows if r["open_first"] <= MAX_OPEN and r["ok"]]
     pick_count = {}
     for r in rows:
         pick_count[r["best"]] = pick_count.get(r["best"], 0) + 1
-    return dict(rows=rows[:300], modes=dict(XMODES), n=len(rows), chosen_ok=sum(1 for r in rows if r["ok"]), x_cost=X_COST, slot=SLOT_YEN,
+    return dict(rows=rows[:300], small=small[:50], max_open=MAX_OPEN, modes=dict(XMODES), n=len(rows),
+                chosen_ok=sum(1 for r in rows if r["ok"]), x_cost=X_COST, slot=SLOT_YEN,
                 both=sum(1 for r in rows if r["both"]), pick_count=sorted(pick_count.items(), key=lambda x: -x[1]),
                 index=ix_name)

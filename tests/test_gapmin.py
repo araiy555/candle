@@ -154,3 +154,28 @@ def test_adopted_rule_only_stocks_opened_at_nine(monkeypatch, tmp_path):
     assert all((int(x["code"]) - 2000) % 3 for x in a9["risk_slot"]["worst_trades"])
     c0, c15, _c25 = a9["costs"]
     assert abs((c0["raw"]["all"]["avg"] - c15["raw"]["all"]["avg"]) - (0.15 - c0["cost"])) < 2e-3
+
+
+def test_first_come_order_uses_only_what_is_known(monkeypatch, tmp_path):
+    # 寄った順の版：寄った時刻の順に上から20銘柄。9:00 に寄った株が20銘柄以上あれば、9:20 に寄った株は入らない
+    monkeypatch.setattr(gapmin, "short_table", lambda dd, codes: {c: [("2000-01-01", 100.0)] for c in codes})
+    monkeypatch.setattr(gapmin, "ADOPT", ("open", 20, "tp1"))
+    r = _run(monkeypatch, tmp_path, 1.0, late=True)
+    alts = r["adopt"]["alt_a"]
+    assert [a["gap"] for a in alts] == [2.0, 3.0]
+    for a in alts:
+        assert a["risk_slot"]["trades"] > 0 and a["pool"]["missing"] == 0 and len(a["costs"]) == 3
+        c0, c15, _c = a["costs"]
+        assert abs((c0["raw"]["all"]["avg"] - c15["raw"]["all"]["avg"]) - (0.15 - c0["cost"])) < 2e-3
+    # 窓の大きい順で40銘柄より後ろの株も読んでいる（.x のファイル）
+    assert any(p.name.endswith(".x.json.gz") for p in (tmp_path / "gapmin").iterdir())
+    for a in alts:
+        log = a["log"]
+        assert log and all(t0 <= gapmin.A_LAST for _d, _c, t0, *_x in log)
+        by_day = {}
+        for d, c, t0, *_x in log:
+            by_day.setdefault(d, []).append((int(c), t0))
+        # 9:00 に寄った株だけで20銘柄そろう日は、9:20 に寄った株（コードが3で割り切れる）は入らない
+        full = [d for d, xs in by_day.items() if sum(1 for _c, t in xs if t == 540) >= 20]
+        assert all(t == 540 for d in full for _c, t in by_day[d])
+        assert all(len(xs) <= 20 for xs in by_day.values())
