@@ -353,10 +353,15 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         return list(df), df, conds
 
     acc: dict = {}
+    bad_ev: list = []                       # 悪い開示の空売りをくわしく見る：(日, 株, 種類, 空売りできたか, 金曜か, 前の20日の売買代金)
     for step, i in enumerate(days):
         if step % 50 == 0:
             progress(f"{cal[i]} を計算しています（{step + 1}/{len(days)}日）")
         codes, df, conds = prepare(i)
+        for cd in codes:
+            e = df[cd].get("_ev")
+            if e and "悪い開示" in e:
+                bad_ev.append((i, cd, frozenset(e), bool(df[cd].get("_so")), "fri" in conds, _avg_tv(data[cd][2], i) or 0.0))
         h2 = 0 if i < mid_i else 1
         e2 = 0 if i < ev_mid else 1
         last = mid_i - 1 if h2 == 0 else len(cal) - 1
@@ -473,6 +478,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     book, book_h = make_book("all"), make_book("h")
     ixs, ix_name = index_series(cfg.data_dir, cal, bench)
     exits = exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress, ixs, ix_name)
+    progress("悪い開示の空売りをくわしく見ています")
+    deep = bad_deep(cal, data, bad_ev, ev_mid, [(ix_name, ixs), ("2516", index_one(cfg.data_dir, cal, "2516"))])
     picked.sort(key=lambda r: -(r["yen_year"] if r["yen_year"] is not None else -1e18))
     for r in picked:
         r.pop("base", None)
@@ -481,7 +488,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 picked=len(picked), chance=round(len(rows) * 0.025), passed=sum(1 for r in picked if r["both"]),
                 picked_hedged=sum(1 for r in hedged if r["picked"]), passed_hedged=sum(1 for r in hedged if r["both"]),
                 book=book, book_h=book_h, rows=picked[:400], half=[cal[WARM], mid, cal[-1]], days=len(days), note="　".join(notes),
-                min_tv=MIN_TV, capital=CAPITAL, exits=exits)
+                min_tv=MIN_TV, capital=CAPITAL, exits=exits, deep=deep)
 
 
 # ---------------------------------------------------------------- 出方を自動で選ぶ（前半で選んで、後半で試す）
@@ -571,6 +578,28 @@ def fix_jumps(o, c):
                         c[j] *= r
         prev = k
     return o
+
+
+def _index_arrays(cal: list[str], bars):
+    nan = float("nan")
+    idx = {d: i for i, d in enumerate(cal)}
+    o, c = array("d", [nan]) * len(cal), array("d", [nan]) * len(cal)
+    for b in bars:
+        i = idx.get(b[0])
+        if i is not None:
+            o[i], c[i] = b[1], b[4]
+    return fix_jumps(o, c), c
+
+
+def index_one(data_dir, cal: list[str], code: str):
+    """相場の ETF（1306・2516 など）の日足を、暦にそろえた (始値, 終値) で。無ければ None。"""
+    from pathlib import Path
+    from . import turtle
+    try:
+        bars, _tv = turtle.parse_csv_tv((Path(data_dir) / "s3" / "daily" / f"{code}.csv").read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    return _index_arrays(cal, bars) if len(bars) >= 60 else None
 
 
 def index_series(data_dir, cal: list[str], bench: list) -> tuple:
@@ -758,3 +787,165 @@ def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=la
                 chosen_ok=sum(1 for r in rows if r["ok"]), x_cost=X_COST, slot=SLOT_YEN,
                 both=sum(1 for r in rows if r["both"]), pick_count=sorted(pick_count.items(), key=lambda x: -x[1]),
                 index=ix_name)
+
+
+# ---------------------------------------------------------------- 悪い開示の空売りを、くわしく見る
+# 「前の取引日に悪い開示が出た株を、寄りで空売りする」を、入る日（金曜だけ／毎日）・開示の種類・1日に入る数・出方・費用で分けて、
+# 前半で選んで後半で試す。どれも空売りできた株だけ（その朝に分かっていた最新の週に信用売り残があった）。
+# 実際に売れない株は数えない：寄りが付かなかった株と、寄りが前の日の終値から −10% 以上（ストップ安の近く。
+# 空売りの値段の規制にもかかり、成行で売れないことがある）。同じ株を持っている間は、次の開示が出ても重ねて売らない。
+DEEP_COSTS = (0.15, 0.30, 0.50)       # 1回の費用（%）。売りの貸株料（年 LEND%）は別に持つ日数ぶん引く。逆日歩はここで見る
+DEEP_GAP = -0.10                      # 寄りがこれより下げた株は売れないとして外す
+DEEP_OPEN = 30                        # 「同時に30銘柄まで」（1銘柄5万円で150万円）
+
+
+def _deep_groups():
+    from .tdnet import BAD
+    lab = dict(BAD)
+    g = (("perf", "業績（下方修正・減配・無配・特別損失）", ("下方修正", "減配", "無配", "特別損失")),
+         ("fin", "お金集め（新株・新株予約権・行使価額修正・第三者割当）", ("新株式発行", "新株予約権の発行", "行使価額修正", "第三者割当")),
+         ("risk", "存続（継続企業の前提・債務超過）", ("継続企業の前提", "債務超過")))
+    return (("all", "悪い開示ぜんぶ", frozenset(["悪い開示"])),) + tuple((k, n, frozenset(lab[w] for w in ws)) for k, n, ws in g)
+
+
+DEEP_DAYS = (("fri", "金曜の寄りだけ（木曜に出た開示）"), ("every", "毎日（開示の次の取引日の寄り）"))
+DEEP_SLOTS = (("all", "全部"), ("d2", "1日2銘柄まで（前の20日の売買代金の大きい順）"), ("d1", "1日1銘柄まで（同じ順）"),
+              ("o30", f"同時に{DEEP_OPEN}銘柄まで（売買代金の大きい順）"))
+DEEP_EXITS = tuple(m for m, _n in XMODES if m not in WHY)
+
+
+def _deep_trades(cal, data, evs, ev_mid, gfilter, dayk, slot, mode, sims):
+    """方針どおりに順に売っていく。[(入った日, 出た日, 出た値段の種類, 株, 損益（費用の前）, 寄りの窓, 種類)]"""
+    last = len(cal) - 1
+    by_day: dict = {}
+    for ev in evs:
+        i, cd, labs, so, fri, tv = ev
+        if not so or not (labs & gfilter) or (dayk == "fri" and not fri):
+            continue
+        by_day.setdefault(i, []).append(ev)
+    busy: dict = {}
+    opened: list = []                       # 持っている売りの出る日
+    out = []
+    for i in sorted(by_day):
+        opened = [j for j in opened if j >= i]
+        cands = sorted(by_day[i], key=lambda x: -x[5])
+        took = 0
+        for _i, cd, labs, _so, _f, _tv in cands:
+            if busy.get(cd, -1) >= i:
+                continue
+            o, c, _t = data[cd]
+            if not (_ok(o[i]) and _ok(c[i - 1])):
+                continue
+            gap = o[i] / c[i - 1] - 1
+            if gap <= DEEP_GAP:
+                continue
+            key = (cd, i)
+            res = sims.get(key)
+            if res is None:
+                res = sims[key] = sim_exits(o, c, i, -1, last)
+            if mode not in res:
+                continue
+            r, j, kind = res[mode]
+            if i < ev_mid <= j:
+                continue                    # 前半の売買は前半のうちに閉じるものだけ
+            if slot == "d2" and took >= 2 or slot == "d1" and took >= 1 or slot == "o30" and len(opened) >= DEEP_OPEN:
+                continue
+            took += 1
+            busy[cd] = j
+            opened.append(j)
+            out.append((i, j, kind, cd, r, gap, labs))
+    return out
+
+
+def _deep_eval(cal, trades, ev_mid, ixs, days0):
+    """費用 DEEP_COSTS × （そのまま／相場を引く）× 前半・後半の成績。t は20日ずつのかたまりで数える（持つ期間が重なるため）。"""
+    out = {}
+    for cost in DEEP_COSTS:
+        row = {}
+        for hn, ix in [("raw", None)] + [(n, x) for n, x in ixs]:
+            if hn != "raw" and ix is None:
+                continue
+            acc = [_new(), _new()]
+            day: dict = {}
+            for i, j, kind, _cd, r, _g, _l in trades:
+                held = j - i + 1
+                v = r - cost / 100 - LEND / 100 * held * 7 / 5 / 365
+                if ix is not None:
+                    xp = ix[0][j] if kind == "o" else ix[1][j]
+                    if not (_ok(ix[0][i]) and _ok(xp)):
+                        continue
+                    v += xp / ix[0][i] - 1           # 売りなので、相場の上げは足す（下げは引く）
+                g = day.setdefault((0 if i < ev_mid else 1, i), [0, 0.0, 0, 0])
+                g[0] += 1
+                g[1] += v
+                g[2] += v > 0
+            for (h, i), g in sorted(day.items(), key=lambda x: x[0][1]):
+                _add(acc[h], g, 1, 0.0, (i - days0) // CAP)
+            row[hn] = [_stat(acc[0], 0.0), _stat(acc[1], 0.0)]
+        out[str(cost)] = row
+    return out
+
+
+def _deep_money(cal, trades, cost=0.15):
+    """1銘柄 SLOT_YEN 円（そのまま・費用 cost%）。負け方・同時に持つ数・年ごと（出た日の年）。"""
+    nd = len(cal) + 1
+    pnl, opn = array("f", bytes(4 * nd)), array("i", bytes(4 * nd))
+    yearly: dict = {}
+    for i, j, _k, _cd, r, _g, _l in trades:
+        v = (r - cost / 100 - LEND / 100 * (j - i + 1) * 7 / 5 / 365) * SLOT_YEN
+        pnl[j] += v
+        opn[i] += 1
+        opn[j + 1] -= 1
+        yearly[cal[j][:4]] = yearly.get(cal[j][:4], 0.0) + v
+    risk = _slot_risk(pnl, opn, cal)
+    risk["yearly"] = {y: round(v) for y, v in sorted(yearly.items())}
+    return risk
+
+
+def bad_deep(cal, data, evs, ev_mid, ixs) -> dict:
+    """悪い開示の空売り（空売りできた株だけ）を、入る日 × 種類 × 1日の数 × 出方 × 費用で。出方は前半の成績で選ぶ。"""
+    if not evs:
+        return dict(rows=[])
+    days0 = min(e[0] for e in evs)
+    ixs = [(n, x) for n, x in ixs if n and x is not None]
+    sims: dict = {}
+    rows = []
+    groups = _deep_groups()
+    base = {}
+    for gk, gname, gf in groups:
+        for dk, dname in DEEP_DAYS:
+            for sk, sname in DEEP_SLOTS:
+                st = {}
+                for mo in DEEP_EXITS:
+                    tr = _deep_trades(cal, data, evs, ev_mid, gf, dk, sk, mo, sims)
+                    st[mo] = (tr, _deep_eval(cal, tr, ev_mid, ixs, days0))
+                    if (gk, sk, mo) == ("all", "all", "h20"):
+                        base[dk] = tr
+                # 出方は前半だけで選ぶ：費用0.15%・相場（1つ目）を引いた前半の t がいちばん大きいもの（売買50回以上）
+                hn = ixs[0][0] if ixs else "raw"
+                ok = [mo for mo in DEEP_EXITS if st[mo][1]["0.15"].get(hn, st[mo][1]["0.15"]["raw"])[0]["n"] >= MIN_N]
+                best = max(ok or DEEP_EXITS, key=lambda mo: st[mo][1]["0.15"].get(hn, st[mo][1]["0.15"]["raw"])[0]["t"] or -99)
+                tr, ev = st[best]
+
+                def pick(mo, h):
+                    x = st[mo][1]["0.15"].get(hn, st[mo][1]["0.15"]["raw"])[h]
+                    return x["net"], x["t"]
+                rows.append(dict(group=gk, gname=gname, days=dk, dname=dname, slot=sk, sname=sname, best=best,
+                                 best_name=dict(XMODES)[best], stats=ev, risk=_deep_money(cal, tr),
+                                 exits={mo: [*pick(mo, 0), *pick(mo, 1)] for mo in DEEP_EXITS}))
+    # 種類ごと・寄りの窓ごと（毎日・全部・20日目の引け）
+    every = base.get("every", [])
+    from .tdnet import BAD
+    known = [v for _k, v in BAD]
+    labs = [x for x in known if any(x in t[6] for t in every)]
+    by_lab = [dict(name=lab, stats=_deep_eval(cal, [t for t in every if lab in t[6]], ev_mid, ixs, days0)) for lab in labs]
+    gaps = (("up", "寄りが上げた（0%より上）", 0.0, 9.0), ("g3", "0〜−3%", -0.03, 0.0), ("g6", "−3〜−6%", -0.06, -0.03),
+            ("g10", "−6〜−10%", DEEP_GAP, -0.06))
+    by_gap = [dict(name=n, stats=_deep_eval(cal, [t for t in every if lo < t[5] <= hi], ev_mid, ixs, days0)) for _k, n, lo, hi in gaps]
+    skipped = sum(1 for i, cd, _l, so, _f, _t in evs if so and _ok(data[cd][0][i]) and _ok(data[cd][1][i - 1])
+                  and data[cd][0][i] / data[cd][1][i - 1] - 1 <= DEEP_GAP)
+    trades = {dk: [[cal[i], cal[j], kind, cd, round(r * 100, 3), round(g * 100, 2), [x for x in known if x in l]]
+                   for i, j, kind, cd, r, g, l in tr] for dk, tr in base.items()}
+    return dict(rows=rows, by_lab=by_lab, by_gap=by_gap, costs=list(DEEP_COSTS), index=[n for n, _x in ixs], slot=SLOT_YEN,
+                skipped_gap=skipped, gap=DEEP_GAP, half=[cal[days0], cal[ev_mid], cal[-1]], trades=trades,
+                modes=dict(XMODES), n_events=len(evs), n_short=sum(1 for e in evs if e[3]))

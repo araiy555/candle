@@ -228,3 +228,36 @@ def test_index_split_is_adjusted():
     c = array("d", [101, 102, 1020, 103, 104])
     md.fix_jumps(o, c)
     assert o[2] != o[2] and o[0] == 100 and c[4] == 104
+
+
+def test_bad_disclosure_deep_short(monkeypatch):
+    # 悪い開示の次の日から20日かけて下がる（埋めた偏り）。空売りできない株・寄りで−10%以上下げた株は数えない
+    cal, data, earn, _marg, *rest = _fake(seed=11)
+    rnd = random.Random(3)
+    evs, marg = {}, {}
+    codes = list(data)
+    ok = set(codes[: len(codes) * 3 // 4])
+    for code in codes:
+        marg[code] = [(1, 1.0, 2.0 if code in ok else None)]
+    for code, (o, c, _t) in data.items():
+        for i in range(300, len(cal) - 25, 37):
+            if rnd.random() < 0.5:
+                lab = rnd.choice(["下方修正", "第三者割当"])
+                evs.setdefault(code, {})[i] = {lab, "悪い開示"}
+                for k in range(i, i + 20):
+                    o[k] *= 0.997 ** (k - i)
+                    c[k] *= 0.997 ** (k - i + 1)
+    monkeypatch.setattr(md, "daily_tables", lambda dd, pr: (cal, data, earn, marg, *rest))
+    monkeypatch.setattr(md, "night_moves", lambda dd, days, pr: ({}, ""))
+    monkeypatch.setattr(md, "disclosure_events", lambda dd, cl, codes, pr: (evs, {}, ""))
+    r = md.run(types.SimpleNamespace(data_dir="x"), {}, lambda m: None)
+    d = r["deep"]
+    rows = {(x["group"], x["days"], x["slot"]): x for x in d["rows"]}
+    a = rows[("all", "every", "all")]
+    assert a["stats"]["0.15"]["raw"][1]["net"] > a["stats"]["0.5"]["raw"][1]["net"]
+    assert a["stats"]["0.15"]["raw"][1]["n"] > rows[("all", "fri", "all")]["stats"]["0.15"]["raw"][1]["n"]
+    assert rows[("all", "every", "d1")]["risk"]["max_open"] <= a["risk"]["max_open"]
+    assert rows[("all", "every", "o30")]["risk"]["max_open"] <= md.DEEP_OPEN
+    assert a["risk"]["yearly"] and {x["name"] for x in d["by_lab"]} == {"下方修正", "第三者割当"}
+    assert all(t[3] in ok for t in d["trades"]["every"])
+    assert ("fin" in {x["group"] for x in d["rows"]})

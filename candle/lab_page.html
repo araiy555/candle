@@ -350,7 +350,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 毎日入ります（条件のある日を取りこぼさないため）。持つ期間が重なるので、t は持つ日数ごとのかたまり（20日なら20日ずつ）の平均で数えます（重なったまま数えると t が大きく出すぎるため）。前半の売買は前半のうちに閉じるものだけです。売りは<b>貸株料（年1.15%）</b>を持つ日数ぶん引きます。前半で選んで、選んだものを全部まとめて後半に回します。<br><b>出方も自動で選びます</b>：前半で選んだ入り方ごとに、出方13通り（1日・5日・20日の引け／理由が消えたら＝上位・下位2割から外れたら／損切り−3%・−5%／利確+3%・+5%／利確と損切り／トレーリング3%・5%／理由と損切り・理由とトレーリング）を前半の成績でくらべて1つ選び、後半で試します。どれも起きなければ20日目の引けで出ます。売買はしません。</p>
 <div class="form"><label>1回の売買の費用（%） <input id="mdCost" type="number" value="0.05" step="0.05" style="width:60px"></label><button class="main" id="runMd">分析する</button><span id="mdStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="mdPast"></select></label></div></section>
 <div id="mdResult" hidden><section><h2 id="mdTitle"></h2><div id="mdNote" style="margin-bottom:6px;line-height:1.8"></div>
-<div class="scroll" style="max-height:none"><table id="mdTable"></table></div><div id="mdExits" style="margin-top:12px"></div>
+<div class="scroll" style="max-height:none"><table id="mdTable"></table></div><div id="mdExits" style="margin-top:12px"></div><div id="mdDeep" style="margin-top:12px"></div>
 <div class="mut" style="margin-top:6px">「1年」＝100万円をそのパターンだけに使い、持つ日数ぶんに分けて毎日入れ替えて、後半の成績のまま1年続けたときの円（費用を引いたあと）。後半でだめだったものも隠さずに出します。</div></section></div>
 <section><h2>小さな偏りさがし ③ペアトレード（サヤ取り・日足・研究専用）</h2>
 <p class="mut" style="margin:0 0 8px">記事の「歪み」の代表です。20営業日ごとに、それまでの1年（250日）の日足だけで、<b>同じ業種の中から一緒に動いてきた2銘柄</b>を選びます（1つの銘柄は1つのペアだけ）。毎日の引けで2銘柄の値段の差が、直前の平均から何σ離れたか（z）を出し、<b>離れが大きくなったら、次の日の寄りで高いほうを売り・安いほうを買い</b>（同じ金額）、差が戻ったら（または決めた日数たったら）次の日の寄りで閉じます。買いと売りを同じだけ持つので、相場全体の上げ下げに左右されません。<b>100万円で同時に10ペアまで</b>（1ペア10万円）。売りは費用と貸株料（年1.15%）を引きます。入る線（1.5・2・2.5σ）・出る線（0・0.5σ）・平均を取る日数（20・60日）・業種ごとのペアの数（1・3）・持つ上限（10・20日）の48通りを全部回し、<b>前半の成績だけで1つ選んで、後半で試します</b>。全部の通りの前半・後半も隠さずに出します。業種は今の業種を使います。売買はしません。</p>
@@ -918,7 +918,23 @@ const BK=(t,b)=>`<br><b>${t}：</b>`+(b.by_hold&&b.by_hold.length?b.by_hold.map(
 $('mdNote').innerHTML=`前半 ${r.half[0]}〜${r.half[1]}の前の日（選んだ期間）　後半 ${r.half[1]}〜${r.half[2]}（本当の試し）　${r.days}日・パターン ${r.patterns}個・前半で選んだ ${r.picked}個（偏りが全く無くても偶然選ばれる数の目安 ${r.chance}個）・後半もプラス ${r.passed}個（うち市場の上げ下げを引いたもの：選んだ ${r.picked_hedged}個・後半もプラス ${r.passed_hedged}個）　費用 ${r.cost}%・売りの貸株料 年${r.lend}%${r.note?'　'+esc(r.note):''}`+BK('選んだパターンを全部まとめて後半に回すと',b)+BK('市場の上げ下げを引いたものだけをまとめて回すと（後半は上げ相場だったので、こちらが本当の偏り）',r.book_h||{});
 $('mdTable').innerHTML='<tr><th class="l">パターン</th><th class="l">前半（選んだ期間）</th><th class="l">後半（本当の試し）</th><th>1年</th><th class="l">判定</th></tr>'+
 r.rows.map(p=>`<tr><td class="l" style="white-space:normal;min-width:260px">${esc(p.name)}</td><td class="l">${S(p.first)}</td><td class="l">${S(p.second)}</td><td>${Y(p.yen_year)}</td><td class="l">${p.both?'<b class="pos">後半もプラス</b>':'✕'}</td></tr>`).join('');
-$('mdExits').innerHTML=exitsHtml(r.exits,Q,S,'毎日の引けで見て、出ると決めたら次の日の寄りで出ます。「理由が消えたら」は、毎朝その特徴で並べ直して上位・下位2割から外れたら、その寄りで出ます。どれも起きなければ20日目の引けで出ます。');}
+$('mdExits').innerHTML=exitsHtml(r.exits,Q,S,'毎日の引けで見て、出ると決めたら次の日の寄りで出ます。「理由が消えたら」は、毎朝その特徴で並べ直して上位・下位2割から外れたら、その寄りで出ます。どれも起きなければ20日目の引けで出ます。');
+$('mdDeep').innerHTML=deepHtml(r.deep,Q);}
+function deepHtml(d,Q){if(!d||!d.rows||!d.rows.length)return '';const N=v=>v==null?'—':Q(v),IX=d.index||[],M=d.modes||{};
+const YN=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v.toLocaleString()}円</span>`;
+const HN=h=>h==='raw'?'そのまま':h==='2516'?'グロースを引く':h==='1321'?'日経を引く':'TOPIXを引く';
+const P=x=>x&&x.n?`${N(x.net)}（t ${x.t??'—'}・${x.n}回・勝率 ${x.win}%）`:'—';
+const C=st=>(d.costs||[]).map(c=>{const o=st[String(c)]||{};return `<td class="l">${['raw',...IX].filter(h=>o[h]).map(h=>`${HN(h)}：${P(o[h][0])}／${P(o[h][1])}`).join('<br>')}</td>`}).join('');
+const HD=`<th class="l">前半（選んだ期間）／後半（本当の試し）：費用 `;
+const head=`<tr><th class="l">入る日</th><th class="l">開示の種類</th><th class="l">1日に入る数</th><th class="l">前半で選んだ出方</th>${(d.costs||[]).map(c=>HD+c+'%（＋貸株料）</th>').join('')}<th class="l">1銘柄 ${(d.slot||0).toLocaleString()}円・費用0.15%で（出た日にまとめて）</th><th class="l">出方ぜんぶ（費用0.15%・${HN(IX[0]||'raw')}・前半／後半）</th></tr>`;
+const RK=k=>k&&k.days?`合計 ${YN(k.total)}・いちばん悪い日 ${YN(k.worst_day)}（${esc(k.worst_date||'')}）・いちばん減った幅 ${YN(k.max_dd?-k.max_dd:0)}・同時に最大 ${k.max_open}銘柄（${k.need_yen.toLocaleString()}円）<br>年ごと ${Object.entries(k.yearly||{}).map(([y,v])=>`${y}年 ${YN(v)}`).join('・')}`:'—';
+const row=r=>`<tr><td class="l">${esc(r.dname)}</td><td class="l">${esc(r.gname)}</td><td class="l">${esc(r.sname)}</td><td class="l">${esc(r.best_name)}</td>${C(r.stats)}<td class="l">${RK(r.risk)}</td><td class="l"><details><summary class="mut">見る</summary>${Object.entries(r.exits).map(([k,v])=>`${esc(M[k]||k)}：${N(v[0])}（t ${v[1]??'—'}）／${N(v[2])}（t ${v[3]??'—'}）`).join('<br>')}</details></td></tr>`;
+const sub=(t,xs)=>`<h3>${t}</h3><div class="scroll" style="max-height:none"><table><tr><th class="l"></th>${(d.costs||[]).map(c=>HD+c+'%</th>').join('')}</tr>`+xs.map(x=>`<tr><td class="l">${esc(x.name)}</td>${C(x.stats)}</tr>`).join('')+'</table></div>';
+const main=d.rows.filter(r=>r.slot==='all'),rest=d.rows.filter(r=>r.slot!=='all');
+return `<h3>悪い開示の空売りを、くわしく（空売りできた株だけ）</h3><div class="mut" style="margin-bottom:6px">前の取引日に悪い開示が出た株を、寄りで成行で空売りします。前半 ${esc(d.half[0])}〜${esc(d.half[1])}の前の日・後半 ${esc(d.half[1])}〜${esc(d.half[2])}。寄りが付かなかった株と、寄りが前の日の終値から ${Math.round(-d.gap*100)}%以上下げた株（ストップ安の近く・空売りの値段の規制にかかる）は売れないとして外しました（${d.skipped_gap}回）。同じ株を持っている間は重ねて売りません。出方は、費用0.15%・${HN(IX[0]||'raw')}の前半の t で1つ選んでいます。費用は1回分（手数料・すべり・逆日歩のつもり）で、貸株料（年1.15%）は別に持つ日数ぶん引いています。t は20日ずつのかたまりで数えます。</div>
+<div class="scroll" style="max-height:none"><table>${head}${main.map(row).join('')}</table></div>
+<h3>1日に入る数を絞ったとき</h3><div class="scroll" style="max-height:none"><table>${head}${rest.map(row).join('')}</table></div>`+
+sub('開示の種類ごと（毎日・全部・20日目の引け）',d.by_lab||[])+sub('寄りの窓ごと（毎日・悪い開示ぜんぶ・20日目の引け）',d.by_gap||[])}
 function exitsHtml(x,Q,S,how){if(!x||!x.rows)return '';const M=x.modes||{};const N=v=>v==null?'—':Q(v);
 const YN=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v.toLocaleString()}円</span>`;
 const RK=k=>k&&k.days?`合計 ${YN(k.total)}・いちばん悪い日 ${YN(k.worst_day)}（${esc(k.worst_date||'')}）・いちばん減った幅 ${YN(k.max_dd?-k.max_dd:0)}・同時に最大 ${k.max_open}銘柄（必要なお金 ${k.need_yen.toLocaleString()}円）`:'—';
