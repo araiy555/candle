@@ -36,29 +36,28 @@ def _run(monkeypatch, tmp_path, scale, late=False):
     return r
 
 
-def _avg(r, dl):
-    return next(x for x in r["table"] if x["delay"] == dl and x["band"].startswith("300"))["second"]["avg"]
+def _combo(r, ent, rule):
+    return next(x for x in r["combos"] if x["entry"] == ent and x["rule"] == rule)
 
 
-def test_runs_and_fades(monkeypatch, tmp_path):
+def test_runs_and_picks_best_rule_from_first_half(monkeypatch, tmp_path):
+    monkeypatch.setattr(gapmin, "short_table", lambda dd, codes: {c: [("2000-01-01", 100.0)] for c in codes})
     r = _run(monkeypatch, tmp_path, 1.0)
-    row0 = next(x for x in r["table"] if x["delay"] == 0 and x["band"].startswith("300"))
-    row30 = next(x for x in r["table"] if x["delay"] == 30 and x["band"].startswith("300"))
-    assert row0["second"]["avg"] > row30["second"]["avg"] > 0
+    b = r["best"]
+    assert b["rule"] != "close" and b["raw"]["first"]["trades"] >= gapmin.MIN_FIRST
+    assert b["raw"]["second"]["trades"] > 0
+    assert all(x["rule"] != "close" for x in r["combos"] + r["grid"])       # 引けまで持つは選べない
+    assert all(not x["rule"].startswith("t") or x["rule"].startswith("tp") or x["rule"].startswith("tr") for x in r["combos"])
     assert r["mismatch"] == 0
 
 
 def test_split_adjusted_daily_matches_raw_minutes(monkeypatch, tmp_path):
+    monkeypatch.setattr(gapmin, "short_table", lambda dd, codes: {c: [("2000-01-01", 100.0)] for c in codes})
     a = _run(monkeypatch, tmp_path / "a", 1.0)
-    b = _run(monkeypatch, tmp_path / "b", 0.2)          # 日足が分割で 1/5 に直されていても、結果は同じ
-    assert abs(_avg(a, 0) - _avg(b, 0)) < 1e-6 and abs(_avg(a, 30) - _avg(b, 30)) < 1e-6
+    b = _run(monkeypatch, tmp_path / "b", 0.5)          # 日足が分割で 1/2 に直されていても、結果は同じ
+    x, y = _combo(a, "open", "tp1")["raw"]["all"], _combo(b, "open", "tp1")["raw"]["all"]
+    assert abs(x["avg"] - y["avg"]) < 1e-6 and x["trades"] == y["trades"] > 0
     assert b["mismatch"] > 0 and b["bad"] == 0
-
-
-def test_late_openers_are_kept_and_timed_from_their_open(monkeypatch, tmp_path):
-    r = _run(monkeypatch, tmp_path, 1.0, late=True)
-    bands = {x["band"]: x["n"] for x in r["openband"]}
-    assert bands.get("9:05より後に寄った", 0) > 0 and bands.get("9:05までに寄った", 0) > 0
 
 
 def test_shortable_only_reselects_from_short_sellable(monkeypatch, tmp_path):
@@ -66,8 +65,7 @@ def test_shortable_only_reselects_from_short_sellable(monkeypatch, tmp_path):
                         lambda dd, codes: {c: [("2000-01-01", 100.0 if int(c) % 2 else 0.0)] for c in codes})
     r = _run(monkeypatch, tmp_path, 1.0)
     assert r["short"]["yes"] > 0 and r["short"]["no"] > 0
-    row = next(x for x in r["table"] if x["band"].startswith("300円以上・空売り") and x["delay"] == 5)
-    assert row["second"]["trades"] > 0
+    assert _combo(r, "open", "tp1")["raw"]["second"]["trades"] > 0
 
 
 def test_shortable_uses_only_weeks_known_before_the_day():
@@ -103,11 +101,22 @@ def test_exits_trailing_and_stops():
 def test_exit_table_and_hedge(monkeypatch, tmp_path):
     monkeypatch.setattr(gapmin, "short_table", lambda dd, codes: {c: [("2000-01-01", 100.0)] for c in codes})
     r = _run(monkeypatch, tmp_path, 1.0)
-    rules = {x["rule"] for x in r["exits"]}
-    assert {"close", "t600", "tp3", "sl5", "tr2", "tp3sl5"} <= rules
-    close = next(x for x in r["exits"] if x["rule"] == "close")
-    assert close["raw"]["second"]["trades"] > 0
+    rules = {x["rule"] for x in r["combos"]}
+    assert {"tp3", "sl5", "tr2", "tp3sl5"} <= rules and not any(k.startswith("t") and k[1].isdigit() for k in rules)
+    x = _combo(r, "open", "sl5")
+    assert x["raw"]["second"]["trades"] > 0
     assert [x["n"] for x in r["ns"]] == list(gapmin.NS)
-    assert r["grid"]
-    h = close["h1306"]["all"]
-    assert h["trades"] > 0 and h["avg"] < close["raw"]["all"]["avg"]     # 相場が下げた分を引くと減る
+    assert r["grid"] and r["top"] and r["trig"]
+    h = x["h1306"]["all"]
+    assert h["trades"] > 0 and h["avg"] < x["raw"]["all"]["avg"]     # 相場が下げた分を引くと減る
+
+
+def test_entries_by_price_conditions():
+    # 寄り 1000 → 1025 まで上げ（+2.5%）→ 990 まで下げ → 1000 に戻す
+    b = [[540, 1000, 1005, 998, 1004], [541, 1004, 1012, 1003, 1011], [542, 1011, 1026, 1010, 1025],
+         [543, 1025, 1025, 1000, 1002], [544, 1002, 1003, 990, 991], [545, 991, 1001, 990, 1000], [546, 1000, 1001, 999, 1000]]
+    e = gapmin.entries(b, 1000.0)
+    assert e["open"] == (0, 1000)
+    assert e["up1"] == (2, 1011) and e["up2"] == (3, 1025) and "up3" not in e   # 終値で見て、次の1分の始値で売る
+    assert e["fail"] == (4, 1002)                         # +1% 以上のあと、前の1分の安値（1010）を終値で割った
+    assert e["rb1"] == (6, 1000) and "rb2" not in e      # 安値 990 から +1% 戻した（寄りより下げてから）

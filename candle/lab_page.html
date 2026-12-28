@@ -363,7 +363,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <div id="hfResult" hidden><section><h2 id="hfTitle"></h2><div id="hfNote" style="margin-bottom:6px;line-height:1.8"></div>
 <div class="scroll" style="max-height:none"><table id="hfTable"></table></div></section></div>
 <section><h2>小さな偏りさがし ⑤窓売りを分足で確かめる（研究専用）</h2>
-<p class="mut" style="margin:0 0 8px">④の C（窓売り）は、本当の寄り値を見てから銘柄を選び、その寄り値で売ったことにしていました。ここでは、前の日に日経が下げた日に、寄り値で窓の一番大きい10銘柄を選び、<b>その株が寄ってから 0・1・3・5・10・15・30 分後の値段で売って（窓の大きい株は寄りが遅れるので、寄った時刻から数えます）、引けで買い戻します</b>（S3の分足）。300円より安い株と、寄りでストップ高の株は外します。<b>空売りできたか</b>も見ます：S3の信用残で、その日より前の最新の週に信用売り残があった株を「空売りできた株」とし、空売りできた株だけで窓の大きい順に10銘柄を選び直した成績も出します。<b>どこで買い戻すか</b>（決まった時刻・利益確定・損切り・トレーリングストップ）、<b>相場（TOPIX・グロース250）の上げ下げを引いた成績</b>、<b>何銘柄売るか</b>（3〜20銘柄）もくらべます。費用と貸株料を引きます。1回目はS3から分足を読むので時間がかかります（途中で止めても、読んだ日は次から速い）。売買はしません。</p>
+<p class="mut" style="margin:0 0 8px">④の C（窓売り）は、本当の寄り値を見てから銘柄を選び、その寄り値で売ったことにしていました。ここでは、前の日に日経が下げた日に、寄り値で窓の一番大きい10銘柄を選び、<b>時間ではなく値段の動きで売ります</b>：寄り値で売る・寄り値から +1・2・3% 上がったら売る・寄りから1%以上下げたあと安値から +1・2・3% 戻ったら売る・1%以上上がったあと前の1分の安値を割ったら売る。<b>買い戻すのも値段の動きで</b>：利益確定・損切り・両方・トレーリングストップ（どれにも届かなければ引け）。300円より安い株と、寄りでストップ高の株は外します。<b>空売りできた株だけ</b>（S3の信用残で、その日より前の最新の週に信用売り残があった株）で、窓の大きい順に選びます。売り方 × 買い戻し方 × 銘柄の数（3〜20）を全部回し、<b>前半でいちばん良かったルールを自動で1つ選んで、後半で試します</b>。相場（TOPIX・グロース250）の上げ下げを引いた成績も出します。費用と貸株料を引きます。1回目はS3から分足を読むので時間がかかります（途中で止めても、読んだ日は次から速い）。売買はしません。</p>
 <div class="form"><label>1回の売買の費用（%） <input id="gmCost" type="number" value="0.05" step="0.05" style="width:60px"></label><button class="main" id="runGm">分析する</button><span id="gmStatus" class="mut"></span><span style="flex:1"></span><label class="mut">前の結果 <select id="gmPast"></select></label></div></section>
 <div id="gmResult" hidden><section><h2 id="gmTitle"></h2><div id="gmNote" style="margin-bottom:6px;line-height:1.8"></div>
 <div id="gmExits"></div><div class="scroll" style="max-height:none"><table id="gmTable"></table></div></section></div>
@@ -866,27 +866,33 @@ $('runGm').onclick=()=>run('gapmin',{cost:+$('gmCost').value},$('gmStatus'));
 function showGm(r){if(r.error){$('gmStatus').textContent=r.error;return}$('gmResult').hidden=false;
 $('gmTitle').textContent=`${r.title}（${r.finished} 計算）`;
 const Y=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v.toLocaleString()}円</span>`,Q=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v}%</span>`;
-const S=x=>x&&x.trades?`${x.days}日・売買 ${x.trades}回・勝率 ${x.win}%・1回 費用を引いて ${Q(x.avg)}・100万円で1年 ${Y(x.yen_year)}（t ${x.t??'—'}）・いちばん減った幅 ${Y(x.max_dd?-x.max_dd:0)}`:'売買なし';
-$('gmNote').innerHTML=`前の日に日経が下げた日 ${r.days}日（分足を読めた日 ${r.used}日）・前半 ${r.half[0]}〜${r.half[1]}の前の日・後半 ${r.half[1]}〜${r.half[2]}・費用 ${r.cost}%${r.notes?'　'+esc(r.notes):''}`+
-`<br>日足は株式分割を直した値段なので、分足（実際の値段）に合わせて直した売買：${r.mismatch}回・値幅制限より外に動いていて使わなかった売買：${r.bad??'—'}回`+
-'<br>窓の大きさごと（寄ってから5分後に売ったとき）：'+(r.gapband||[]).map(x=>`${x.band} ${x.n}回 勝率${x.win}% 平均${Q(x.avg)}`).join('　')+'<br>寄った時刻ごと（寄ってから5分後に売ったとき）：'+(r.openband||[]).map(x=>`${x.band} ${x.n}回 勝率${x.win}% 平均${Q(x.avg)}`).join('　')+
-(r.risk&&r.risk.days?`<div style="margin-top:6px;padding:6px;border:1px solid #c66"><b>どれくらい負けることがあるか</b>（空売りできた株だけ・寄りから3分後に売って引けで買い戻す＝フォワードテストと同じ。100万円を10銘柄に分ける。<b>損切りなし</b>）<br>
-${r.risk.days}日のうち、1日で −2%（−2万円）以上負けた日 ${r.risk.lose2}日・−5%（−5万円）以上負けた日 ${r.risk.lose5}日。いちばん勝った日 ${Y(r.risk.best_day)}<br>
-${r.risk.trades}回の売りのうち、1銘柄で −10%以上負けた ${r.risk.trade10}回・−20%以上負けた ${r.risk.trade20}回<br>
-<b>いちばん負けた日：</b>${r.risk.worst_days.map(x=>`${esc(x.day)} ${Y(x.yen)}（${x.n}銘柄）`).join('　')}<br>
-<b>いちばん負けた1銘柄（10万円で）：</b>${r.risk.worst_trades.map(x=>`${esc(x.day)} ${esc(x.code)} ${x.entry}→${x.close}円 ${Y(x.yen)}`).join('　')}<br>
-<span class="mut">引けの値段で数えています。途中でもっと上がって、引けまでに戻った分は入っていません。</span></div>`:'')+
-(r.short?`<br>選んだ10銘柄のうち、空売りできた株（その週に信用売り残があった）：${r.short.yes}回・できなかった株：${r.short.no}回・信用残のデータが無い株：${r.short.unk}回`:'');
 const T=x=>x&&x.trades?`${Q(x.avg)}<span class="mut">（t ${x.t??'—'}・${x.trades}回）</span>`:'—';
-$('gmExits').innerHTML=r.exits?`<h3>どこで買い戻すか（空売りできた株だけ・窓の大きい10銘柄・寄りから3分後に売る＝テスト売買と同じ）</h3>
-<p class="mut" style="margin:0 0 4px">1回の損益（費用・貸株料を引いた後）。「相場を引く」は、同じ時間に相場（TOPIX 1306・グロース250 2516）が下げた分を除いたもの（相場が下げたから勝っただけ、の分を除く）。同じ1分で損切りと利益確定の両方に届いたら、損切りが先だったとして数えます。前半で一番よかった決まり：<b>${esc((r.exits.find(x=>x.rule===r.best_rule)||{}).name||'')}</b>（後半で確かめてください）</p>
-<div class="scroll" style="max-height:none"><table><tr><th class="l">買い戻し方</th><th>前半</th><th>後半</th><th>全部</th><th>全部・TOPIXを引く</th><th>全部・グロースを引く</th><th>後半・TOPIXを引く</th></tr>`+
-r.exits.map(x=>`<tr${x.rule===r.best_rule?' style="background:#ffd"':''}><td class="l">${esc(x.name)}</td><td>${T(x.raw.first)}</td><td>${T(x.raw.second)}</td><td>${T(x.raw.all)}</td><td>${T(x.h1306.all)}</td><td>${T(x.h2516.all)}</td><td>${T(x.h1306.second)}</td></tr>`).join('')+`</table></div>
-<h3>何銘柄売るか（引けで買い戻す・空売りできた株だけ）</h3><div class="scroll" style="max-height:none"><table><tr><th>銘柄の数</th><th>前半</th><th>後半</th><th>全部</th><th>全部・TOPIXを引く</th><th>全部・グロースを引く</th></tr>`+
-r.ns.map(x=>`<tr><td>${x.n}銘柄</td><td>${T(x.raw.first)}</td><td>${T(x.raw.second)}</td><td>${T(x.raw.all)}</td><td>${T(x.h1306.all)}</td><td>${T(x.h2516.all)}</td></tr>`).join('')+`</table></div>
-<details><summary>全部の組み合わせ（株・売る時刻・銘柄の数・買い戻し方）</summary><div class="scroll"><table><tr><th class="l">株</th><th>売る時刻</th><th>銘柄の数</th><th class="l">買い戻し方</th><th>前半</th><th>後半</th><th>後半・TOPIXを引く</th></tr>`+
-r.grid.map(x=>`<tr><td class="l">${x.sel==='s'?'空売りできた株だけ':'全部の株'}</td><td>${x.delay?'寄りから'+x.delay+'分後':'寄り値'}</td><td>${x.n}</td><td class="l">${esc(x.name)}</td><td>${T(x.first)}</td><td>${T(x.second)}</td><td>${T(x.second_h)}</td></tr>`).join('')+'</table></div></details><h3>売る時刻ごと（引けで買い戻す）</h3>':'';
-$('gmTable').innerHTML='<tr><th class="l">株</th><th>売る時刻</th><th class="l">前半</th><th class="l">後半</th></tr>'+r.table.map(x=>`<tr><td class="l">${esc(x.band)}</td><td>寄り${x.delay?'から'+x.delay+'分後':'（寄り値）'}</td><td class="l">${S(x.first)}</td><td class="l">${S(x.second)}</td></tr>`).join('')}
+if(!r.best){$('gmNote').innerHTML='この結果は古い形です（時間で売る・買い戻す）。もう一度「分析する」を押してください（保存したデータで数分です）。';$('gmExits').innerHTML='';$('gmTable').innerHTML='';return}
+const b=r.best,k=r.risk||{};
+$('gmNote').innerHTML=`前の日に日経が下げた日 ${r.days}日（分足を読めた日 ${r.used}日）・前半 ${r.half[0]}〜${r.half[1]}の前の日・後半 ${r.half[1]}〜${r.half[2]}・費用 ${r.cost}%・売りの貸株料 年1.15%${r.notes?'　'+esc(r.notes):''}`+
+`<br>日足は株式分割を直した値段なので、分足（実際の値段）に合わせて直した売買：${r.mismatch}回・値幅制限より外に動いていて使わなかった売買：${r.bad??'—'}回`+
+(r.short?`<br>選んだ10銘柄のうち、空売りできた株：${r.short.yes}回・できなかった株：${r.short.no}回・信用残のデータが無い株：${r.short.unk}回`:'')+
+`<div style="margin-top:8px;padding:8px;border:2px solid #36c"><b>前半で選んだいちばん良いルール</b>（空売りできた株だけ・前半の t がいちばん大きいもの）<br>
+売り方：<b>${esc(b.ename)}</b>　買い戻し方：<b>${esc(b.name)}</b>　銘柄の数：<b>${b.n}</b><br>
+<table style="margin-top:4px"><tr><th></th><th>前半（選んだ期間）</th><th>後半（本当の試し）</th><th>後半・TOPIXを引く</th><th>後半・グロースを引く</th><th>全部・TOPIXを引く</th></tr>
+<tr><td>1回の損益</td><td>${T(b.raw.first)}</td><td>${T(b.raw.second)}</td><td>${T(b.h1306.second)}</td><td>${T(b.h2516.second)}</td><td>${T(b.h1306.all)}</td></tr>
+<tr><td>100万円で1年</td><td>${Y(b.raw.first.yen_year)}</td><td>${Y(b.raw.second.yen_year)}</td><td colspan="3"></td></tr></table></div>`+
+(k.days?`<div style="margin-top:6px;padding:6px;border:1px solid #c66"><b>このルールで、どれくらい負けることがあるか</b>（100万円を${b.n}銘柄に分ける）<br>
+${k.days}日のうち、1日で −2%以上負けた日 ${k.lose2}日・−5%以上負けた日 ${k.lose5}日。いちばん勝った日 ${Y(k.best_day)}<br>
+${k.trades}回の売りのうち、1銘柄で −10%以上負けた ${k.trade10}回・−20%以上負けた ${k.trade20}回<br>
+<b>いちばん負けた日：</b>${k.worst_days.map(x=>`${esc(x.day)} ${Y(x.yen)}（${x.n}銘柄）`).join('　')}<br>
+<b>いちばん負けた1銘柄（10万円で）：</b>${k.worst_trades.map(x=>`${esc(x.day)} ${esc(x.code)} ${x.entry}→${x.exit}円 ${Y(x.yen)}`).join('　')}</div>`:'');
+const H='<tr><th class="l">売り方</th><th class="l">買い戻し方</th><th>銘柄の数</th><th>前半</th><th>後半</th><th>後半・TOPIXを引く</th><th>後半・グロースを引く</th></tr>',
+RW=x=>`<tr${x.entry===b.entry&&x.rule===b.rule&&x.n===b.n?' style="background:#ffd"':''}><td class="l">${esc(x.ename)}</td><td class="l">${esc(x.name)}</td><td>${x.n}</td><td>${T(x.raw.first)}</td><td>${T(x.raw.second)}</td><td>${T(x.h1306.second)}</td><td>${T(x.h2516.second)}</td></tr>`;
+$('gmExits').innerHTML=`<h3>前半で良かった順 20個（売り方 × 買い戻し方 × 銘柄の数）</h3>
+<p class="mut" style="margin:0 0 4px">1回の損益（費用・貸株料を引いた後）。売る・買い戻す条件は、その1分の終値で見て次の1分の始値で売買します（利益確定・損切り・トレーリングは分足の高値・安値で見て、その値段で）。同じ1分で損切りと利益確定の両方に届いたら、損切りが先だったとして数えます。どの条件にも届かなければ引けで買い戻します（日をまたいで持たないため）。前半の売買が${100}回より少ないものは選びません。</p>
+<div class="scroll" style="max-height:none"><table>${H}${r.top.map(RW).join('')}</table></div>
+<h3>売り方ごとに、条件に届いた割合（空売りできた株・10銘柄）</h3><div>${r.trig.map(x=>`${esc(x.name)}：${x.hit}/${x.picked}（${x.picked?Math.round(x.hit/x.picked*100):0}%）`).join('<br>')}</div>
+<h3>銘柄の数（選んだ売り方・買い戻し方）</h3><div class="scroll" style="max-height:none"><table>${H}${r.ns.map(RW).join('')}</table></div>
+<h3>売り方 × 買い戻し方（空売りできた株・10銘柄・前半の t の順）</h3><div class="scroll"><table>${H}${r.combos.map(RW).join('')}</table></div>
+<details><summary>全部の組み合わせ（株・売り方・銘柄の数・買い戻し方）</summary><div class="scroll"><table><tr><th class="l">株</th><th class="l">売り方</th><th>銘柄の数</th><th class="l">買い戻し方</th><th>前半</th><th>後半</th><th>後半・TOPIXを引く</th></tr>`+
+r.grid.map(x=>`<tr><td class="l">${x.sel==='s'?'空売りできた株だけ':'全部の株'}</td><td class="l">${esc(x.ename)}</td><td>${x.n}</td><td class="l">${esc(x.name)}</td><td>${T(x.first)}</td><td>${T(x.second)}</td><td>${T(x.second_h)}</td></tr>`).join('')+'</table></div></details>';
+$('gmTable').innerHTML=''}
 $('mdPast').onchange=e=>show('mined',e.target.value);
 $('runMd').onclick=()=>run('mined',{cost:+$('mdCost').value},$('mdStatus'));
 function showMd(r){if(r.error){$('mdStatus').textContent=r.error;return}$('mdResult').hidden=false;
