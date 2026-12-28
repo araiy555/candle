@@ -164,3 +164,35 @@ def test_disclosure_sells_also_shown_for_shortable_only_and_book_uses_them(monke
     assert so["second"]["n"] < on["second"]["n"]
     assert "空売りできた株だけ" in so["name"]
     assert "ev:業務提携|so|1|all|1|r" not in by          # 空売りできた株だけの買いは作らない
+
+
+def test_exit_pass_hedged_rows_subtract_the_index(monkeypatch):
+    # 相場（1306。無ければ1321）を日足の全銘柄とは別に読む。ETF は data に入っていないので、前は相場の動きが0になっていた
+    fake = _fake()
+    cal, data, *_x, bench = fake
+    bench[:] = [(d, 100 * 1.002 ** i, 0, 0, 100 * 1.002 ** i * 1.001) for i, (d, *_y) in enumerate(bench)]   # 毎日上げる相場
+    monkeypatch.setattr(md, "daily_tables", lambda dd, pr: fake)
+    monkeypatch.setattr(md, "night_moves", lambda dd, days, pr: ({}, ""))
+    monkeypatch.setattr(md, "disclosure_events", lambda dd, cal, codes, pr: ({}, {}, ""))
+    r = md.run(types.SimpleNamespace(data_dir="x"), {}, lambda m: None)
+    ex = r["exits"]
+    assert ex["index"] == "1321"
+    raw = {x["name"]: x for x in ex["rows"] if not x["name"].endswith("・相場の上げ下げを引く")}
+    pairs = [(raw[x["name"].replace("・相場の上げ下げを引く", "")], x) for x in ex["rows"]
+             if x["name"].endswith("・相場の上げ下げを引く") and x["name"].replace("・相場の上げ下げを引く", "") in raw]
+    assert pairs
+    for a, h in pairs:
+        mo = a["best"]
+        # 買いは相場の上げを引くので、相場を引いた方が小さい
+        if a["side"] > 0 and a["modes"][mo][0] is not None and h["modes"][mo][0] is not None:
+            assert h["modes"][mo][0] < a["modes"][mo][0]
+
+
+def test_index_series_reads_1306_apart_from_stocks(tmp_path):
+    d = tmp_path / "s3" / "daily"
+    d.mkdir(parents=True)
+    cal = [f"2024-01-{k:02d}" for k in range(1, 29)] + [f"2024-02-{k:02d}" for k in range(1, 29)] + [f"2024-03-{k:02d}" for k in range(1, 29)]
+    d.joinpath("1306.csv").write_text("Date,Open,High,Low,Close,Volume\n" + "".join(
+        f"{x},{2000 + i},{2010 + i},{1990 + i},{2005 + i},1000\n" for i, x in enumerate(cal)), encoding="utf-8")
+    (o, c), name = md.index_series(tmp_path, cal, [])
+    assert name == "1306" and o[0] == 2000 and c[-1] == 2005 + len(cal) - 1

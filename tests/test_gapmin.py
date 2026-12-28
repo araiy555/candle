@@ -120,3 +120,23 @@ def test_entries_by_price_conditions():
     assert e["up1"] == (2, 1011) and e["up2"] == (3, 1025) and "up3" not in e   # 終値で見て、次の1分の始値で売る
     assert e["fail"] == (4, 1002)                         # +1% 以上のあと、前の1分の安値（1010）を終値で割った
     assert e["rb1"] == (6, 1000) and "rb2" not in e      # 安値 990 から +1% 戻した（寄りより下げてから）
+
+
+def test_adopted_rule_costs_and_risk(monkeypatch, tmp_path):
+    monkeypatch.setattr(gapmin, "short_table", lambda dd, codes: {c: [("2000-01-01", 100.0)] for c in codes})
+    monkeypatch.setattr(gapmin, "ADOPT", ("open", 20, "tp1"))      # 作ったデータでは寄りから3%上がらないので、寄りで売るルールで確かめる
+    r = _run(monkeypatch, tmp_path, 1.0)
+    a = r["adopt"]
+    assert a["n"] == 20 and "窓" in a["how"] and len(a["costs"]) == 1 + len(gapmin.ADOPT_COSTS)
+    base = next(x for x in r["grid"] if x["sel"] == "s" and x["entry"] == "open" and x["n"] == 20 and x["rule"] == "tp1")
+    c0, c15, c25 = a["costs"]
+    assert c0["raw"]["first"]["avg"] == base["first"]["avg"] and c0["raw"]["second"]["trades"] == base["second"]["trades"]
+    # 費用を 0.15%・0.25%（貸株料もこの中）にすると、1回の平均がその差だけ減る
+    assert abs((c0["raw"]["all"]["avg"] - c15["raw"]["all"]["avg"]) - (0.15 - c0["cost"])) < 2e-3
+    assert abs((c15["raw"]["all"]["avg"] - c25["raw"]["all"]["avg"]) - 0.10) < 2e-3
+    assert c15["h1306"]["all"]["trades"] > 0 and c25["h2516"]["second"]["trades"] >= 0
+    s, e = a["risk_slot"], a["risk_split"]
+    assert s["days"] == e["days"] > 0 and s["trades"] == e["trades"]
+    # 1銘柄 5万円（100万円÷20）：1日の損益は、その日の売買の合計 × 5万円
+    assert s["worst_day"] <= 0 or s["lose2"] == 0
+    assert s["max_dd"] >= 0 and e["max_dd"] >= 0 and s["per_day"] > 0

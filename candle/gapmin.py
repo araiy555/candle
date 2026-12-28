@@ -47,6 +47,8 @@ MIN_TV = 3e8
 DELAYS = (0, 1, 3, 5, 10, 15, 30)   # 保存データ（ent）の形を変えないために残す。集計には使わない
 LEND = 1.15
 WORKERS = 3
+ADOPT = ("up3", 20, "tp5")    # 採用したルール：寄り値から3%上がったら売る・5%下がったら買い戻す（下がらなければ引け）・20銘柄
+ADOPT_COSTS = (0.15, 0.25)    # 採用したルールで、1回の費用（手数料・スリッページ・貸株料をまとめて）をこれにした場合も出す
 
 
 def _ok(x) -> bool:
@@ -377,7 +379,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                             xs = [x[rule][vi] for _c, x in pick_ if x[rule][vi] is not None]
                             ex.setdefault((sel, ent, n, rule, h, vi), []).append(xs)
                         if sel == "s":
-                            tr.setdefault((ent, n, rule), []).append((d, [(x[rule][0], c, x[rule][3], x[rule][4]) for c, x in pick_]))
+                            tr.setdefault((ent, n, rule), []).append(
+                                (d, [(x[rule][0], c, x[rule][3], x[rule][4], x[rule][1], x[rule][2]) for c, x in pick_]))
     if not used:
         return dict(error="分足を読めた日がありません")
     names_e, names_r = dict(ENTRIES), dict(RULES)
@@ -414,23 +417,53 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                  second_h=_book(ex.get((sel, ent, n, k, 1, 1), []), span[1]))
             for sel in ("s", "all") for ent, _e in ENTRIES for n in NS for k in xrules]
     # 選んだルールで、どれくらい負けることがあるか
-    rd, rt = [], []
-    for d, xs in tr.get((be, bn, br), []):
-        if xs:
-            rd.append((sum(v for v, *_ in xs) / len(xs), d, len(xs)))
-            rt += [(v, d, c, e, px) for v, c, e, px in xs]
-    rd.sort()
-    rt.sort()
-    dm = [v for v, *_ in rd]
-    risk = dict(days=len(dm), trades=len(rt),
-                worst_days=[dict(day=d, n=n, pct=round(v * 100, 2), yen=round(v * 1_000_000)) for v, d, n in rd[:10]],
-                worst_trades=[dict(day=d, code=c, entry=round(e, 1), exit=round(px, 1), pct=round(v * 100, 2), yen=round(v * 100_000))
-                              for v, d, c, e, px in rt[:15]],
-                lose2=sum(1 for v in dm if v <= -0.02), lose5=sum(1 for v in dm if v <= -0.05),
-                trade10=sum(1 for v, *_ in rt if v <= -0.10), trade20=sum(1 for v, *_ in rt if v <= -0.20),
-                best_day=round(max(dm) * 1_000_000) if dm else None)
+    def risk_of(key, slot=None):
+        """slot：1銘柄に入れる割合（None＝100万円をその日に売れた銘柄で等分）。"""
+        rd, rt = [], []
+        for d, xs in tr.get(key, []):
+            if xs:
+                rd.append((sum(x[0] for x in xs) * slot if slot else sum(x[0] for x in xs) / len(xs), d, len(xs)))
+                rt += [(v, d, c, e, px) for v, c, e, px, *_h in xs]
+        rd.sort()
+        rt.sort()
+        dm = [v for v, *_ in rd]
+        eq = peak = dd = 0.0
+        for v in [v for _d, v in sorted((d, v) for v, d, _n in rd)]:
+            eq += v
+            peak = max(peak, eq)
+            dd = max(dd, peak - eq)
+        return dict(days=len(dm), trades=len(rt), per_day=round(len(rt) / len(dm), 1) if dm else None,
+                    worst_days=[dict(day=d, n=n, pct=round(v * 100, 2), yen=round(v * 1_000_000)) for v, d, n in rd[:10]],
+                    worst_trades=[dict(day=d, code=c, entry=round(e, 1), exit=round(px, 1), pct=round(v * 100, 2), yen=round(v * 100_000))
+                                  for v, d, c, e, px in rt[:15]],
+                    lose2=sum(1 for v in dm if v <= -0.02), lose5=sum(1 for v in dm if v <= -0.05),
+                    trade10=sum(1 for v, *_ in rt if v <= -0.10), trade20=sum(1 for v, *_ in rt if v <= -0.20),
+                    best_day=round(max(dm) * 1_000_000) if dm else None, worst_day=round(min(dm) * 1_000_000) if dm else None,
+                    max_dd=round(dd * 1_000_000), plus_days=sum(1 for v in dm if v > 0))
+    risk = risk_of((be, bn, br))
+    # 採用したルール：費用を変えた成績と、負け方（2通りのお金の分け方）
+    ae, an, ar = ADOPT
+    base_cost = cost + lend
+    lines = []
+    for label, cc in [(f"今の費用（{cost * 100:g}%＋貸株料）", base_cost)] + [(f"1回 {c_:g}%（手数料・スリッページ・貸株料をまとめて）", c_ / 100)
+                                                                     for c_ in ADOPT_COSTS]:
+        out_ = dict(label=label, cost=round(cc * 100, 4))
+        for vi, nm in ((0, "raw"), (4, "h1306"), (5, "h2516")):
+            per_h = [[], []]
+            for d, xs in tr.get(ADOPT, []):
+                vs = [x[vi] for x in xs]
+                vs = [v + base_cost - cc for v in vs if v is not None]
+                per_h[0 if d < mid else 1].append(vs)
+            out_[nm] = dict(first=_book(per_h[0], span[0]), second=_book(per_h[1], span[1]), all=_book(per_h[0] + per_h[1], span[0] + span[1]))
+        lines.append(out_)
+    adopt = dict(entry=ae, ename=names_e[ae], n=an, rule=ar, name=names_r[ar], costs=lines,
+                 risk_split=risk_of(ADOPT), risk_slot=risk_of(ADOPT, 1 / an),
+                 how=f"前の20日の平均売買代金が{MIN_TV / 1e8:g}億円以上・前の日の終値が{MIN_PX}円以上・寄りでストップ高でない株を、"
+                     f"窓（寄り値÷前の日の終値−1）の大きい順に並べ、空売りできた株（その日より前に分かっていた最新の週に信用売り残があった株）"
+                     f"だけで上から{an}銘柄。その{an}銘柄のうち、「{names_e[ae]}」の条件に届いた株だけを売る（届かなかった株は売らない）。"
+                     f"午後まで寄らなかった株は外す")
     trg = [dict(entry=k, name=names_e[k], hit=trig[k][0], picked=trig[k][1]) for k, _n in ENTRIES]
-    return dict(best=best, combos=combos, top=top, ns=nsr, grid=grid, trig=trg, short=sh, risk=risk,
+    return dict(adopt=adopt, best=best, combos=combos, top=top, ns=nsr, grid=grid, trig=trg, short=sh, risk=risk,
                 title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,
                 half=[days[0], mid, days[-1]], mismatch=len(check), bad=bad,
                 mismatch_ex=[dict(day=a, code=b, daily=c, minute=e) for a, b, c, e in check[:10]],

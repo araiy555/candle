@@ -863,6 +863,16 @@ $('vmBody').innerHTML=XHTML+'<div class="scroll" style="max-height:700px"><table
 r.table.map(x=>`<tr${x.primary?' style="font-weight:bold"':''}><td>${x.side}</td><td>${x.side==='売り'?'+':'−'}${x.k}%</td><td class="l">${esc(x.win)}</td><td class="l">${esc(x.band)}</td><td>${x.short_only?'○':''}</td><td>${x.hedge?'○':''}</td><td>${x.stop?'−'+x.stop+'%':'なし'}</td><td class="l">${S(x.first)}</td><td class="l">${S(x.second)}</td><td class="l">${S(x.all)}</td></tr>`).join('')+'</table></div>'}
 $('gmPast').onchange=e=>show('gapmin',e.target.value);
 $('runGm').onclick=()=>run('gapmin',{cost:+$('gmCost').value},$('gmStatus'));
+function gmAdopt(a,T,Y){if(!a)return '';
+const R=(k,how)=>k&&k.days?`<tr><td class="l">${how}</td><td>${k.days}日・${k.trades}回（1日 ${k.per_day}回）</td><td>${k.lose2}日</td><td>${k.lose5}日</td><td>${Y(k.worst_day)}</td><td>${Y(k.max_dd)}</td><td>${Y(k.best_day)}</td><td>${k.trade10}回</td></tr>`:'';
+return `<div style="margin-top:8px;padding:8px;border:3px solid #2a2"><b>採用したルール</b>：売り方 <b>${esc(a.ename)}</b>・買い戻し方 <b>${esc(a.name)}</b>・損切りなし・<b>${a.n}銘柄</b>（空売りできた株だけ）<br>
+<span class="mut">銘柄の選び方：${esc(a.how)}</span>
+<table style="margin-top:4px"><tr><th class="l">1回の費用</th><th>前半</th><th>後半</th><th>後半・TOPIXを引く</th><th>後半・グロースを引く</th><th>全部・TOPIXを引く</th></tr>
+${a.costs.map(c=>`<tr><td class="l">${esc(c.label)}</td><td>${T(c.raw.first)}</td><td>${T(c.raw.second)}</td><td>${T(c.h1306.second)}</td><td>${T(c.h2516.second)}</td><td>${T(c.h1306.all)}</td></tr>`).join('')}</table>
+<b>負け方</b>（今の費用・前半と後半の全部）
+<table style="margin-top:4px"><tr><th class="l">お金の分け方</th><th>売った日・回数</th><th>1日で−2%以上負けた日</th><th>−5%以上</th><th>いちばん悪い日</th><th>いちばん減った幅</th><th>いちばん良い日</th><th>1銘柄で−10%以上</th></tr>
+${R(a.risk_slot,`1銘柄 ${Math.round(1e6/a.n).toLocaleString()}円（100万円÷${a.n}・売れなかった分は使わない）`)}${R(a.risk_split,'100万円を、その日に売れた銘柄で等分')}</table>
+${a.risk_slot&&a.risk_slot.worst_days?'<b>いちばん負けた日（1銘柄 '+Math.round(1e6/a.n).toLocaleString()+'円）：</b>'+a.risk_slot.worst_days.map(x=>`${esc(x.day)} ${Y(x.yen)}（${x.n}銘柄）`).join('　'):''}</div>`}
 function showGm(r){if(r.error){$('gmStatus').textContent=r.error;return}$('gmResult').hidden=false;
 $('gmTitle').textContent=`${r.title}（${r.finished} 計算）`;
 const Y=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v.toLocaleString()}円</span>`,Q=v=>v==null?'—':`<span class="${cls(v)}">${v>=0?'+':''}${v}%</span>`;
@@ -872,6 +882,7 @@ const b=r.best,k=r.risk||{};
 $('gmNote').innerHTML=`前の日に日経が下げた日 ${r.days}日（分足を読めた日 ${r.used}日）・前半 ${r.half[0]}〜${r.half[1]}の前の日・後半 ${r.half[1]}〜${r.half[2]}・費用 ${r.cost}%・売りの貸株料 年1.15%${r.notes?'　'+esc(r.notes):''}`+
 `<br>日足は株式分割を直した値段なので、分足（実際の値段）に合わせて直した売買：${r.mismatch}回・値幅制限より外に動いていて使わなかった売買：${r.bad??'—'}回`+
 (r.short?`<br>選んだ10銘柄のうち、空売りできた株：${r.short.yes}回・できなかった株：${r.short.no}回・信用残のデータが無い株：${r.short.unk}回`:'')+
+gmAdopt(r.adopt,T,Y)+
 `<div style="margin-top:8px;padding:8px;border:2px solid #36c"><b>前半で選んだいちばん良いルール</b>（空売りできた株だけ・前半の t がいちばん大きいもの）<br>
 売り方：<b>${esc(b.ename)}</b>　買い戻し方：<b>${esc(b.name)}</b>　銘柄の数：<b>${b.n}</b><br>
 <table style="margin-top:4px"><tr><th></th><th>前半（選んだ期間）</th><th>後半（本当の試し）</th><th>後半・TOPIXを引く</th><th>後半・グロースを引く</th><th>全部・TOPIXを引く</th></tr>

@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import math
+from array import array
 
 from .mine import (CAPITAL, MIN_N, calendar_tags, daily_features, daily_tables, night_moves)
 from .mine import MKTS as _MINUTE_MKTS
@@ -470,7 +471,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                        yearly={y: round(x) for y, x in sorted(yearly.items())})
         return out
     book, book_h = make_book("all"), make_book("h")
-    exits = exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress)
+    ixs, ix_name = index_series(cfg.data_dir, cal, bench)
+    exits = exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress, ixs, ix_name)
     picked.sort(key=lambda r: -(r["yen_year"] if r["yen_year"] is not None else -1e18))
     for r in picked:
         r.pop("base", None)
@@ -541,8 +543,35 @@ def sim_exits(o, c, i: int, side: int, last: int, inside=None) -> dict:
     return out
 
 
-def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=lambda m: None) -> dict:
-    """前半で選んだパターン（入り方）ごとに、出方を XMODES の中から前半の成績で1つ選び、後半で試す。"""
+def index_series(data_dir, cal: list[str], bench: list) -> tuple:
+    """相場の日足（暦にそろえた (始値, 終値)）と、その名前。TOPIX（1306）。無ければ日経（1321）。
+    日足の全銘柄（data）からは ETF を外しているので、ここで別に読む。"""
+    from pathlib import Path
+    from . import turtle
+    nan = float("nan")
+    idx = {d: i for i, d in enumerate(cal)}
+
+    def arrays(bars):
+        o, c = array("d", [nan]) * len(cal), array("d", [nan]) * len(cal)
+        for b in bars:
+            i = idx.get(b[0])
+            if i is not None:
+                o[i], c[i] = b[1], b[4]
+        return o, c
+    try:
+        bars, _tv = turtle.parse_csv_tv((Path(data_dir) / "s3" / "daily" / "1306.csv").read_text(encoding="utf-8", errors="replace"))
+        if len(bars) >= 60:
+            return arrays(bars), "1306"
+    except (OSError, ValueError):
+        pass
+    if bench:
+        return arrays(bench), "1321"
+    return None, None
+
+
+def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=lambda m: None, ix=None, ix_name=None) -> dict:
+    """前半で選んだパターン（入り方）ごとに、出方を XMODES の中から前半の成績で1つ選び、後半で試す。
+    ix：相場の (始値, 終値)。「相場の上げ下げを引く」は、同じ日の寄りから出た時までの相場の動きを引く。"""
     entries: dict = {}
     for r in picked:
         fk, bk, _h, mk, side, hd = r["key"].split("|")
@@ -552,7 +581,6 @@ def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=la
     if not entries:
         return dict(rows=[], modes=dict(XMODES))
     need = {(fk, bk) for fk, bk, *_x in entries}
-    ix = data.get("1306") or data.get("1321")
     memb: dict = {}
     conds_of: dict = {}
     for step, i in enumerate(days):
@@ -604,12 +632,13 @@ def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=la
                         continue                              # 前半の売買は、前半のうちに閉じるものだけ
                     held = j - i + 1
                     net = r - cost / 100 - (LEND / 100 * held * 7 / 5 / 365 if side < 0 else 0.0)
+                    ir = None                                 # 相場の値段が無い日は「相場を引く」に数えない
                     if ix is not None and _ok(ix[0][i]):
                         xp = ix[0][j] if kind == "o" else ix[1][j]
-                        ir = xp / ix[0][i] - 1 if _ok(xp) else 0.0
-                    else:
-                        ir = 0.0
-                    for hv, v in ((0, net), (1, net - side * ir)):
+                        ir = xp / ix[0][i] - 1 if _ok(xp) else None
+                    for hv, v in ((0, net), (1, None if ir is None else net - side * ir)):
+                        if v is None:
+                            continue
                         g = day.setdefault((e, mo, half, hv), [0, 0.0, 0, 0])
                         g[0] += 1
                         g[1] += v
@@ -637,4 +666,4 @@ def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=la
         pick_count[r["best"]] = pick_count.get(r["best"], 0) + 1
     return dict(rows=rows[:300], modes=dict(XMODES), n=len(rows), chosen_ok=sum(1 for r in rows if r["ok"]),
                 both=sum(1 for r in rows if r["both"]), pick_count=sorted(pick_count.items(), key=lambda x: -x[1]),
-                index="1306" if data.get("1306") else "1321" if data.get("1321") else None)
+                index=ix_name)
