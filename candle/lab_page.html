@@ -188,8 +188,8 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <section><h2>アルゴの売買ルールを確かめる（研究専用。売買はしない）</h2>
 <p class="mut" style="margin:0 0 8px">2026年6月の板（1秒ごと）と歩み値（約定1回ずつ）で、<b>入る条件と出る条件をセットにした売買ルール</b>を、その通りに売買したらどうなるか見ます。<br>
 <b>A 順張り（アイスバーグの吸収）</b>：同じ売り気配の値段で買いの約定が10回以上続き、そこで約定した株数が見えていた売り板の2倍以上（見えている以上に湧いて出ていた）。その売り板が全部食われて売り気配が上がった次の1秒に成行で買う（売りはその反対）。<br>
-<b>B 逆張り（見せ板・一斉の薄化のダマシ）</b>：30秒で買い板が半分以上消えて3ティック以上下げたのに、歩み値に大口の売り（ふだんの5倍以上）が無い。そのあと30分の安値の近くで買い気配が上がった（反発した）次の1秒に成行で買う（売りはその反対）。<br>
-<b>出方（5通りくらべる）</b>：崩れたら出る（A は抜けた値段の内側に戻った・B は反発した安値を割った）に、損切り −3／−5ティック、利確 +5／+10ティック、歩み値が遅くなったら（直近10秒の約定の回数が入る前の3分の1より少ない）を組み合わせます。<b>時間では出ません</b>（どれも起きなければ引け）。<br>
+<b>B 逆張り（見せ板・一斉の薄化のダマシ）</b>：30秒で買い板が半分以上消えて3ティック以上下げたのに（大型は板が厚いので30%以上・2ティック以上）、歩み値に大口の売り（ふだんの5倍以上）が無い。そのあと30分の安値の近くで買い気配が上がった（反発した）次の1秒に成行で買う（売りはその反対）。<br>
+<b>出方（4通りくらべる）</b>：損切りと利確の幅だけ（−3/+3・−5/+5・−5/+10・−10/+10ティック）。入る条件そのものに勝ちがあるか（勝率が5割を超えるか）を見るため、1ティックの揺れで出てしまう「崩れたら」は使いません。<b>時間では出ません</b>（どちらも起きなければ引け）。<br>
 <b>銘柄（3つくらべる）</b>：大型（前の20日の売買代金の上位30位・1000〜5000円）／小型の人気株（301位より下で、その時点までの売買代金が前の20日の1日平均を超えた株。超えた時から）／小型すべて。<br>
 入るのも出るのも成行（スプレッドを全部払う）。特別気配・ストップ高安の近く・直前60秒に約定が無い時は入りません。<b>売りは空売りできた株だけ・貸株料を引く</b>。費用（上乗せ）も引き、<b>相場（大型は1306・小型は2516）の上げ下げを引いた成績</b>も出します。前半の日で合格（プラス・t 2.5以上・50回以上）したものを後半の日で試します。勝率・平均の勝ち・平均の負け・平均何ティック、1回ずつの売買も出します。<br>
 全部の板と歩み値をS3から読むので<b>5〜7時間</b>かかります（速い版は1日おきで3〜4時間：<code>py -m candle lab algorule --quick</code>）。</p>
@@ -823,7 +823,7 @@ $('arBody').innerHTML=r.sections.map(sec=>`<h3>${esc(sec.title)}（1日 約${sec
 <div style="margin:0 0 6px"><b>前半で合格 ${sec.n_passed}個</b>・そのうち後半もプラスで相場を引いてもプラス ${sec.n_ok}個</div>
 <div class="scroll" style="max-height:600px"><table><tr><th class="l">入る条件</th><th class="l">出方</th><th>前半</th><th>後半</th><th>後半・相場を引く</th><th>全部</th><th>勝率</th><th>平均の勝ち</th><th>平均の負け</th><th>平均ティック</th><th>判定</th><th class="l">出た理由</th><th>持った時間（真ん中）</th></tr>`+
 sec.rows.map(x=>`<tr${x.passed?' style="background:#ffd"':''}><td class="l">${esc(x.name)}</td><td class="l">${esc(x.mode_name)}</td><td>${T(x.first)}</td><td>${T(x.second)}</td><td>${T(x.second_h)}</td><td>${T(x.all)}</td><td>${x.win??'—'}%</td><td>${Q(x.avg_win)}</td><td>${Q(x.avg_loss)}</td><td>${x.ticks??'—'}</td><td>${x.passed?((x.second.avg||0)>0&&(x.second_h.avg||0)>0?'<b class="pos">前半合格・後半もプラス</b>':'<span class="neg">前半合格・後半はだめ</span>'):'前半で不合格'}</td><td class="l">${x.whys.map(w=>esc(w[0])+' '+w[1]).join('・')}</td><td>${HM(x.hold_med)}</td></tr>`).join('')+'</table></div>').join('')+
-`<details><summary>1回ずつの売買（新しい方から3000回・出方は「崩れたら・−3ティック・+5ティック」）</summary><div class="scroll"><table><tr><th>日</th><th>銘柄</th><th class="l">入る条件</th><th>入った時刻</th><th>入った値段</th><th>銘柄の分け方</th><th>出た時刻</th><th>出た値段</th><th class="l">出た理由</th><th>損益</th><th>ティック</th></tr>`+
+`<details><summary>1回ずつの売買（新しい方から3000回・出方は「${esc(r.show_mode||'崩れたら・−3ティック・+5ティック')}」）</summary><div class="scroll"><table><tr><th>日</th><th>銘柄</th><th class="l">入る条件</th><th>入った時刻</th><th>入った値段</th><th>銘柄の分け方</th><th>出た時刻</th><th>出た値段</th><th class="l">出た理由</th><th>損益</th><th>ティック</th></tr>`+
 r.trades.slice().reverse().map(t=>{const x=t[7]||[];return `<tr><td>${esc(t[0])}</td><td>${esc(t[1])}</td><td class="l">${esc(r.patterns[t[2]]||t[2])}</td><td>${hm(t[4])}</td><td>${t[5]}</td><td>${esc(t[6])}</td><td>${hm(x[0])}</td><td>${x[1]??'—'}</td><td class="l">${esc(x[2]||'')}</td><td>${x[3]==null?'—':Q(Math.round(x[3]*10000)/100)}</td><td>${x[5]??'—'}</td></tr>`}).join('')+'</table></div></details>'}
 $('bkPast').onchange=e=>show('boardlimit',e.target.value);
 $('runBk').onclick=()=>run('boardlimit',{},$('bkStatus'));

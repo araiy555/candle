@@ -25,19 +25,20 @@ def test_iceberg_absorbed_then_buy_next_second_and_exits():
     assert a, recs
     r = a[0]
     assert r[2] == 36046 and r[3] == 102.0                  # 見つけた次の秒の売り気配で買う
-    assert r[5]["m1"][2].startswith("利確") and r[5]["m1"][1] == 107.0
+    assert r[5]["s2"][2].startswith("利確") and r[5]["s2"][1] == 107.0
 
 
-def test_broken_and_stop_and_slow_exit():
+def test_stop_and_take_only_no_broken_exit():
     ps = ar._Pos("A_buy", 1, 36000, 102.0, 101.0, 1.0, 30)
     rows = [dict(t=36000 + i, ask=102.0, bid=101.0) for i in range(30)]
-    rows[5]["bid"], rows[5]["ask"] = 100.0, 101.0            # 抜けた値段 101 を割った
+    rows[5]["bid"], rows[5]["ask"] = 99.0, 100.0             # 抜けた値段 101 を割った（崩れた）が、−3ティック
+    rows[6]["bid"], rows[6]["ask"] = 99.0, 100.0
     cnt = list(range(31))
     live = [True] * 30
     for k in range(1, 7):
         ar._exit_step(ps, k, rows[k], live, cnt)
-    assert all(ps.out[m][2].startswith("崩れた") for m, *_ in ar.MODES)
-    assert all(ps.out[m][0] == 36006 for m, *_ in ar.MODES)  # 決めた次の秒に出る
+    assert ps.out["s1"][2].startswith("損切り（−3") and ps.out["s1"][0] == 36006   # 決めた次の秒に出る
+    assert all(ps.out.get(m) is None for m in ("s2", "s3", "s4"))                 # 崩れただけでは出ない
 
 
 def test_hot_group_only_after_turnover_exceeds():

@@ -6,15 +6,14 @@
     （見えている以上に湧いて出ていた）。その値段の売り板が全部食われて売り気配が上がった次の1秒に、成行で買う。
     売りはその反対（買い気配の値段で売りの約定が10回以上・見えていた買い板の2倍以上 → 買い気配が下がったら売る）。
   B 逆張り（見せ板・一斉の薄化によるダマシの下げ）：
-    30秒の中で、買い板（5段目まで）が半分以上消えて、仲値が3ティック以上下がったのに、
+    30秒の中で、買い板（5段目まで）が半分以上消えて、仲値が3ティック以上下がったのに
+    （大型は板が厚いので、30%以上消えて2ティック以上）、
     歩み値に大口の売り（ふだんの1回の株数の5倍以上）が無く、売りの約定も消えた買い板の半分より少ない。
     そのあと、直前30分の安値の近く（1ティック以内）まで来て、買い気配が上がった（反発した）次の1秒に、成行で買う
     （5分のうちに反発しなければ見送る。30分の安値を2ティック以上割ったら見送る）。売りはその反対。
 出る条件（入った次の秒から毎秒見て、出ると決めた次の約定のある秒に成行。時間では出ない）
-  - 崩れたら：A は抜けた値段の内側に戻った（買いなら買い気配がその値段を割った）。B は反発した安値を割った
-  - 損切り：入った値段から −3 ティック・−5 ティック
-  - 利確：+5 ティック・+10 ティック（その気配になったら成行）
-  - 歩み値が遅くなったら：直近10秒の約定の回数が、入る前の10秒の3分の1より少なくなった（入ってから10秒より後）
+  損切りと利確の幅だけ（−3/+3・−5/+5・−5/+10・−10/+10 ティック）。入る条件そのものに勝ちがあるかを見るため、
+  1ティックの揺れで出てしまう「崩れたら」は使わない。同じ秒に両方なら損切り。
   どれも起きなければ引けの板寄せで出る
 銘柄（その日より前の20日の平均売買代金で決める。その日のことは使わない）
   - 大型：上位30位まで・前の日の終値が1000〜5000円
@@ -39,12 +38,13 @@ from .boardmine import INDEX, MIN_T, _roll, _stat, close_price, make_hedge
 from .boardread import AUCTION, END, _mid, series
 from .trade import tick_size
 
-VERSION = 1
+VERSION = 2
 LEND = 0.0115 / 365
 WORKERS = 2
 MIN_N = 50
 A_RUN, A_HIDDEN = 10, 2.0            # A：同じ値段の約定が10回以上・見えていた板の2倍以上約定
 B_WIN, B_DROP, B_TICKS, B_BIG = 30, 0.5, 3, 5   # B：30秒・板が半分以上消えた・3ティック以上・大口＝ふだんの5倍
+B_DROP_L, B_TICKS_L = 0.3, 2         # B の大型：板が厚いので 30%以上消えた・2ティック以上
 B_ARM = 300                          # B：反発を待つのは5分まで（入るのを見送るだけ。出るのには使わない）
 SLOW_WIN = 10
 GROUPS = (("large", "大型（上位30位・1000〜5000円）"), ("hot", "小型の人気株（301位より下・その時点の売買代金が前の20日の1日平均を超えた）"),
@@ -55,10 +55,10 @@ PATTERNS = {
     "B_buy": (1, "B 逆張り買い：買い板が消えて下げたが大口の売りは無く、30分の安値の近くで反発した"),
     "B_sell": (-1, "B 逆張り売り：売り板が消えて上げたが大口の買いは無く、30分の高値の近くで反落した"),
 }
-MODES = (("m1", 3, 5, False), ("m2", 5, 10, False), ("m3", 3, None, True), ("m4", 5, None, True), ("m5", None, None, True))
-MODE_NAME = {"m1": "崩れたら・−3ティック・+5ティック", "m2": "崩れたら・−5ティック・+10ティック",
-             "m3": "崩れたら・−3ティック・歩み値が遅くなったら", "m4": "崩れたら・−5ティック・歩み値が遅くなったら",
-             "m5": "崩れたら・歩み値が遅くなったら"}
+MODES = (("s1", 3, 3, False, False), ("s2", 5, 5, False, False), ("s3", 5, 10, False, False), ("s4", 10, 10, False, False))
+MODE_NAME = {"s1": "損切り−3ティック・利確+3ティック", "s2": "損切り−5ティック・利確+5ティック",
+             "s3": "損切り−5ティック・利確+10ティック", "s4": "損切り−10ティック・利確+10ティック"}
+SHOW_MODE = "s2"                     # 1回ずつの売買に出す出方
 
 
 class _Pos:
@@ -104,6 +104,7 @@ def scan(board, trades, meta: dict, hedge=None) -> list:
     sok = meta.get("short") is True
     groups = set(meta.get("groups", ()))
     tv20 = meta.get("tv") or 0
+    b_drop, b_ticks = (B_DROP_L, B_TICKS_L) if "large" in groups else (B_DROP, B_TICKS)
     out, open_ = [], {}
     cum_tv = 0.0
     for rows in series(board, trades):
@@ -153,13 +154,13 @@ def scan(board, trades, meta: dict, hedge=None) -> list:
                 w = rows[k - B_WIN:k + 1]
                 m0, m1 = _mid(w[0]), _mid(x)
                 wp = [y for z in w for y in pr.get(z["t"], ())]
-                for side, q5, mv_ok in ((1, "bq5", m0 and m1 and m0 - m1 >= B_TICKS * tick),
-                                        (-1, "aq5", m0 and m1 and m1 - m0 >= B_TICKS * tick)):
+                for side, q5, mv_ok in ((1, "bq5", m0 and m1 and m0 - m1 >= b_ticks * tick),
+                                        (-1, "aq5", m0 and m1 and m1 - m0 >= b_ticks * tick)):
                     if side in arm or not mv_ok:
                         continue
                     top = max(z[q5] for z in w[:-5]) if len(w) > 5 else 0
                     drop = top - min(z[q5] for z in w[-6:])
-                    if top <= 0 or drop < B_DROP * top:
+                    if top <= 0 or drop < b_drop * top:
                         continue
                     opp = [q for _p, q, s in wp if s == -side]
                     if any(q >= B_BIG * med for q in opp) or sum(opp) >= 0.5 * drop:
@@ -223,11 +224,11 @@ def _exit_step(ps, k, x, live, cnt):
     gain = ps.side * (q - ps.px) / ps.tick
     rate = cnt[k + 1] - cnt[max(0, k + 1 - SLOW_WIN)]
     slow = x["t"] - ps.t0 > SLOW_WIN and rate * 3 < ps.rate0
-    for mode, sl, tp, use_slow in MODES:
+    for mode, sl, tp, use_broken, use_slow in MODES:
         if mode in ps.out:
             continue
         w = None
-        if broken:
+        if use_broken and broken:
             w = "崩れた（抜けた値段・反発した値段の内側に戻った）"
         elif sl and gain <= -sl:
             w = f"損切り（−{sl}ティック）"
@@ -250,8 +251,8 @@ def _record(ps, hedge, close, groups):
             continue
         r = ps.side * (px / ps.px - 1) - (LEND if ps.side < 0 else 0)
         ir = hedge(ps.t0, t1) if hedge else 0.0
-        res[mode] = [t1, px, why, round(r, 6), round(r - ps.side * ir, 6), round(ps.side * (px - ps.px) / ps.tick, 1)]
-    return [ps.pat, ps.side, ps.t0, ps.px, ps.out.get("_g", sorted(groups)), res]
+        res[mode] = [t1, round(px, 4), why, round(r, 6), round(r - ps.side * ir, 6), round(ps.side * (px - ps.px) / ps.tick, 1)]
+    return [ps.pat, ps.side, ps.t0, round(ps.px, 4), ps.out.get("_g", sorted(groups)), res]
 
 
 # ---------------------------------------------------------------- 読み込み・並列
@@ -460,6 +461,6 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     trades = [[d] + r for d in ds for r in by_day[d]]
     return dict(title=f"アルゴの売買ルール{'（速い版：1日おき）' if quick else ''} {ds[0]}〜{ds[-1]}（{len(ds)}日）",
                 days=len(ds), half=[ds[0], ds[len(ds) // 2], ds[-1]], cost=cost * 100, sections=sections,
-                patterns={k: v[1] for k, v in PATTERNS.items()}, modes=MODE_NAME, n_trades=len(trades),
-                trades=[[t[0], t[1], t[2], t[3], t[4], t[5], ",".join(t[6]), t[7].get("m1")] for t in trades[-3000:]],
+                patterns={k: v[1] for k, v in PATTERNS.items()}, modes=MODE_NAME, show_mode=MODE_NAME[SHOW_MODE], n_trades=len(trades),
+                trades=[[t[0], t[1], t[2], t[3], t[4], t[5], ",".join(t[6]), t[7].get(SHOW_MODE)] for t in trades[-3000:]],
                 notes=notes)
