@@ -87,6 +87,34 @@ def test_cost_adds_lending_for_shorts():
     assert md._cost(20, -1, 0.05) > 0.05 + 0.08
 
 
+def test_sim_exits_rules():
+    from array import array
+    o = array("d", [100, 100, 101, 104, 99, 98, 97, 96] + [96] * 30)
+    c = array("d", [100, 101, 103, 105, 98, 97, 96, 95] + [95] * 30)
+    r = md.sim_exits(o, c, 1, 1, len(o) - 1, inside=lambda j: j < 4)
+    assert r["h1"] == (c[1] / 100 - 1, 1, "c")
+    assert r["tp3"][1] == 3 and r["tp3"][2] == "o" and abs(r["tp3"][0] - 0.04) < 1e-9   # 2日目の引け +3% → 3日目の寄り
+    assert r["why"][1] == 4 and r["why"][0] == o[4] / 100 - 1                            # 4日目の朝に外れた → その寄り
+    assert r["tr5"][1] == 5                                                               # 最高 105 から 98 で −6.7% → 次の寄り
+    assert r["sl5"][1] == 8 and r["sl5"][0] == o[8] / 100 - 1                             # 7日目の引け 95（−5%）→ 8日目の寄り
+    assert r["h20"][1] == 20
+    r2 = md.sim_exits(o, c, 1, -1, len(o) - 1)
+    assert "why" not in r2 and r2["h1"][0] == -(c[1] / 100 - 1)
+
+
+def test_exit_pass_picks_exit_in_first_half(monkeypatch):
+    fake = _fake()
+    monkeypatch.setattr(md, "daily_tables", lambda dd, pr: fake)
+    monkeypatch.setattr(md, "night_moves", lambda dd, days, pr: ({}, ""))
+    monkeypatch.setattr(md, "disclosure_events", lambda dd, cal, codes, pr: ({}, {}, ""))
+    r = md.run(types.SimpleNamespace(data_dir="x"), {}, lambda m: None)
+    ex = r["exits"]
+    assert ex["rows"] and ex["n"] >= 1
+    row = next(x for x in ex["rows"] if "前の日の値動き" in x["name"] and "下位2割" in x["name"] and x["side"] > 0)
+    assert row["best"] in dict(md.XMODES) and set(row["modes"]) == set(dict(md.XMODES))
+    assert row["first"]["n"] and row["second"]["n"]
+
+
 def test_run_here_writes_a_result_the_lab_page_can_list(tmp_path, monkeypatch):
     from candle import lab
     monkeypatch.setattr(lab, "run_mined", lambda cfg, p, progress: (progress("計算中"), dict(title="t", rows=[]))[1])

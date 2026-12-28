@@ -470,6 +470,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                        yearly={y: round(x) for y, x in sorted(yearly.items())})
         return out
     book, book_h = make_book("all"), make_book("h")
+    exits = exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress)
     picked.sort(key=lambda r: -(r["yen_year"] if r["yen_year"] is not None else -1e18))
     for r in picked:
         r.pop("base", None)
@@ -478,4 +479,162 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 picked=len(picked), chance=round(len(rows) * 0.025), passed=sum(1 for r in picked if r["both"]),
                 picked_hedged=sum(1 for r in hedged if r["picked"]), passed_hedged=sum(1 for r in hedged if r["both"]),
                 book=book, book_h=book_h, rows=picked[:400], half=[cal[WARM], mid, cal[-1]], days=len(days), note="　".join(notes),
-                min_tv=MIN_TV, capital=CAPITAL)
+                min_tv=MIN_TV, capital=CAPITAL, exits=exits)
+
+
+# ---------------------------------------------------------------- 出方を自動で選ぶ（前半で選んで、後半で試す）
+# 毎日の引けで見て、出ると決めたら次の日の寄りで出る（引けの値段を見てから、その引けでは出られない）。
+# 「理由が消えたら」は、毎朝その特徴で並べ直して、上位2割・下位2割から外れていたら、その寄りで出る。
+# どれも起きなければ、入ってから20日目の引けで出る（いちばん長く持つのは20日まで）。
+CAP = 20
+XMODES = (("h1", "1日目の引け（今の決まり）"), ("h5", "5日目の引け（今の決まり）"), ("h20", "20日目の引け（今の決まり）"),
+          ("why", "理由が消えたら（上位・下位2割から外れたら次の寄り）"),
+          ("sl3", "損切り−3%"), ("sl5", "損切り−5%"), ("tp3", "利確+3%"), ("tp5", "利確+5%"),
+          ("tp5sl3", "利確+5%・損切り−3%"), ("tr3", "トレーリング3%（いちばん良い引けから3%戻ったら）"),
+          ("tr5", "トレーリング5%"), ("whysl5", "理由が消えたら・損切り−5%"), ("whytr5", "理由が消えたら・トレーリング5%"))
+XRULE = {"h1": (None, None, None, 1), "h5": (None, None, None, 5), "h20": (None, None, None, 20),
+         "sl3": (0.03, None, None, CAP), "sl5": (0.05, None, None, CAP), "tp3": (None, 0.03, None, CAP),
+         "tp5": (None, 0.05, None, CAP), "tp5sl3": (0.03, 0.05, None, CAP), "tr3": (None, None, 0.03, CAP),
+         "tr5": (None, None, 0.05, CAP), "why": (None, None, None, CAP), "whysl5": (0.05, None, None, CAP),
+         "whytr5": (None, None, 0.05, CAP)}
+WHY = {"why", "whysl5", "whytr5"}
+
+
+def _ok(x) -> bool:
+    return x == x and x > 0
+
+
+def sim_exits(o, c, i: int, side: int, last: int, inside=None) -> dict:
+    """i 日目の寄りに入る。{出方: (損益（費用の前）, 出た日の番号, 出た値段の種類 "o"/"c")}。
+    inside(j)：j 日目の朝も、まだ上位・下位2割にいるか（None なら「理由が消えたら」は数えない）。"""
+    e = o[i]
+    if not _ok(e):
+        return {}
+    out: dict = {}
+    best = e
+    modes = [m for m, _n in XMODES if inside is not None or m not in WHY]
+    for j in range(i, min(i + CAP - 1, last) + 1):
+        cj = c[j]
+        if not _ok(cj):
+            continue
+        best = max(best, cj) if side > 0 else min(best, cj)
+        r = side * (cj / e - 1)
+        nxt = o[j + 1] if j + 1 <= last and _ok(o[j + 1]) else None
+        gone = inside is not None and j + 1 <= last and j + 1 < i + CAP and not inside(j + 1)
+        for m in modes:
+            if m in out:
+                continue
+            sl, tp, tr, cap = XRULE[m]
+            if j - i + 1 >= cap:                            # 最長の日数（時間の決まりはここで出る）
+                out[m] = (r, j, "c")
+                continue
+            hit = (sl and r <= -sl) or (tp and r >= tp) or (tr and side * (cj / best - 1) <= -tr) or (m in WHY and gone)
+            if hit:
+                out[m] = (side * (nxt / e - 1), j + 1, "o") if nxt else (r, j, "c")
+        if len(out) == len(modes):
+            break
+    for m in modes:                                          # データが途中で終わった：最後の引け
+        if m not in out:
+            js = [j for j in range(i, min(i + CAP - 1, last) + 1) if _ok(c[j])]
+            if js:
+                out[m] = (side * (c[js[-1]] / e - 1), js[-1], "c")
+    return out
+
+
+def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=lambda m: None) -> dict:
+    """前半で選んだパターン（入り方）ごとに、出方を XMODES の中から前半の成績で1つ選び、後半で試す。"""
+    entries: dict = {}
+    for r in picked:
+        fk, bk, _h, mk, side, hd = r["key"].split("|")
+        if int(side) < 0 and fk.startswith("ev:") and bk == "on":
+            continue
+        entries.setdefault((fk, bk, mk, int(side), hd), r["name"].split("を、寄り付きで")[0])
+    if not entries:
+        return dict(rows=[], modes=dict(XMODES))
+    need = {(fk, bk) for fk, bk, *_x in entries}
+    ix = data.get("1306") or data.get("1321")
+    memb: dict = {}
+    conds_of: dict = {}
+    for step, i in enumerate(days):
+        if step % 100 == 0:
+            progress(f"出方をくらべる準備（毎朝の上位・下位2割）：{cal[i]}（{step + 1}/{len(days)}日）")
+        codes, df, conds = prepare(i)
+        conds_of[i] = set(conds)
+        ok = [cd for cd in codes if _ok(data[cd][0][i]) and df.get(cd)]
+        m: dict = {}
+        for fk, bk in need:
+            if fk.startswith("ev:"):
+                lab = fk[3:]
+                m[(fk, bk)] = frozenset(cd for cd in ok if lab in df[cd].get("_ev", ()) and (bk != "so" or df[cd].get("_so")))
+                continue
+            xs = sorted(((df[cd][fk], cd) for cd in ok if df[cd].get(fk) is not None), key=lambda x: x[0])
+            if len(xs) < 50:
+                m[(fk, bk)] = frozenset()
+                continue
+            q = len(xs) // 5
+            m[(fk, bk)] = frozenset(cd for _v, cd in (xs[:q] if bk == "lo" else xs[-q:]))
+        memb[i] = m
+    last = len(cal) - 1
+    # acc[入り方][出方][前半・後半][生／相場を引く] = _new()
+    acc = {e: {mo: [[_new(), _new()], [_new(), _new()]] for mo, _n in XMODES} for e in entries}
+    book = {}
+    for step, i in enumerate(days):
+        if step % 100 == 0:
+            progress(f"出方をくらべています：{cal[i]}（{step + 1}/{len(days)}日）")
+        blk = (i - days[0]) // CAP
+        sims: dict = {}
+        day: dict = {}
+        for e in entries:
+            fk, bk, mk, side, hd = e
+            if mk not in conds_of[i]:
+                continue
+            split = ev_mid if fk.startswith("ev:") else mid_i
+            half = 0 if i < split else 1
+            members = memb[i].get((fk, bk), ())
+            is_ev = fk.startswith("ev:")
+            for cd in members:
+                key = (cd, side, None if is_ev else (fk, bk))
+                res = sims.get(key)
+                if res is None:
+                    o, c, _t = data[cd]
+                    res = sims[key] = sim_exits(o, c, i, side, last,
+                                                None if is_ev else (lambda j, k=(fk, bk), cd=cd: cd in memb.get(j, {}).get(k, ())))
+                for mo, (r, j, kind) in res.items():
+                    if half == 0 and j >= split:
+                        continue                              # 前半の売買は、前半のうちに閉じるものだけ
+                    held = j - i + 1
+                    net = r - cost / 100 - (LEND / 100 * held * 7 / 5 / 365 if side < 0 else 0.0)
+                    if ix is not None and _ok(ix[0][i]):
+                        xp = ix[0][j] if kind == "o" else ix[1][j]
+                        ir = xp / ix[0][i] - 1 if _ok(xp) else 0.0
+                    else:
+                        ir = 0.0
+                    for hv, v in ((0, net), (1, net - side * ir)):
+                        g = day.setdefault((e, mo, half, hv), [0, 0.0, 0, 0])
+                        g[0] += 1
+                        g[1] += v
+                        g[2] += v > 0
+        for (e, mo, half, hv), g in day.items():
+            _add(acc[e][mo][half][hv], g, 1, 0.0, blk)
+    rows = []
+    for e, head in entries.items():
+        fk, bk, mk, side, hd = e
+        hv = 1 if hd == "h" else 0
+        st = {mo: (_stat(acc[e][mo][0][hv], 0.0), _stat(acc[e][mo][1][hv], 0.0)) for mo, _n in XMODES}
+        good = [mo for mo, (a, _b) in st.items() if a["n"] >= MIN_N and (a["net"] or 0) > 0 and (a["t"] or 0) >= 2]
+        pool = good or [mo for mo, (a, _b) in st.items() if a["n"]]
+        if not pool:
+            continue
+        best = max(pool, key=lambda mo: st[mo][0]["t"] if st[mo][0]["t"] is not None else -99)
+        name = f"{head}を{'買い' if side > 0 else '売り'}" + (f"（{dict(MKTS)[mk]}）" if mk != "all" else "") + \
+            ("・相場の上げ下げを引く" if hd == "h" else "")
+        rows.append(dict(name=name, side=side, best=best, best_name=dict(XMODES)[best], ok=bool(good),
+                         first=st[best][0], second=st[best][1], both=bool(good) and (st[best][1]["net"] or 0) > 0,
+                         modes={mo: [a["net"], a["t"], b["net"], b["t"], a["n"]] for mo, (a, b) in st.items()}))
+    rows.sort(key=lambda r: (not r["both"], -(r["second"]["t"] or -99)))
+    pick_count = {}
+    for r in rows:
+        pick_count[r["best"]] = pick_count.get(r["best"], 0) + 1
+    return dict(rows=rows[:300], modes=dict(XMODES), n=len(rows), chosen_ok=sum(1 for r in rows if r["ok"]),
+                both=sum(1 for r in rows if r["both"]), pick_count=sorted(pick_count.items(), key=lambda x: -x[1]),
+                index="1306" if data.get("1306") else "1321" if data.get("1321") else None)
