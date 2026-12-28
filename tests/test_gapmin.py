@@ -140,3 +140,17 @@ def test_adopted_rule_costs_and_risk(monkeypatch, tmp_path):
     # 1銘柄 5万円（100万円÷20）：1日の損益は、その日の売買の合計 × 5万円
     assert s["worst_day"] <= 0 or s["lose2"] == 0
     assert s["max_dd"] >= 0 and e["max_dd"] >= 0 and s["per_day"] > 0
+
+
+def test_adopted_rule_only_stocks_opened_at_nine(monkeypatch, tmp_path):
+    # 本番では 9:00 より前に注文を置くので、寄りが遅れた株は外した版も出す
+    monkeypatch.setattr(gapmin, "short_table", lambda dd, codes: {c: [("2000-01-01", 100.0)] for c in codes})
+    monkeypatch.setattr(gapmin, "ADOPT", ("open", 20, "tp1"))
+    r = _run(monkeypatch, tmp_path, 1.0, late=True)
+    a, a9 = r["adopt"], r["adopt"]["alt9"]
+    assert "9:00" in a9["how"] and len(a9["costs"]) == len(a["costs"])
+    # 3銘柄に1つ（コードが3で割り切れる株）は 9:20 に寄る。9:00 だけの版には出てこない
+    assert a9["risk_slot"]["trades"] > 0 and a9["pool"]["days"] >= a9["risk_slot"]["days"]
+    assert all((int(x["code"]) - 2000) % 3 for x in a9["risk_slot"]["worst_trades"])
+    c0, c15, _c25 = a9["costs"]
+    assert abs((c0["raw"]["all"]["avg"] - c15["raw"]["all"]["avg"]) - (0.15 - c0["cost"])) < 2e-3

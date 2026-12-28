@@ -196,3 +196,22 @@ def test_index_series_reads_1306_apart_from_stocks(tmp_path):
         f"{x},{2000 + i},{2010 + i},{1990 + i},{2005 + i},1000\n" for i, x in enumerate(cal)), encoding="utf-8")
     (o, c), name = md.index_series(tmp_path, cal, [])
     assert name == "1306" and o[0] == 2000 and c[-1] == 2005 + len(cal) - 1
+
+
+def test_exit_pass_cost_and_slot_risk(monkeypatch):
+    fake = _fake()
+    monkeypatch.setattr(md, "daily_tables", lambda dd, pr: fake)
+    monkeypatch.setattr(md, "night_moves", lambda dd, days, pr: ({}, ""))
+    monkeypatch.setattr(md, "disclosure_events", lambda dd, cal, codes, pr: ({}, {}, ""))
+    r = md.run(types.SimpleNamespace(data_dir="x"), {"cost": 0.05}, lambda m: None)
+    ex = r["exits"]
+    assert ex["x_cost"] == 0.15 and ex["slot"] == 50_000 and ex["rows"]
+    for x in ex["rows"]:
+        a15, b15 = x["cost_x"]
+        # 費用を 0.05% → 0.15% にすると、1回の平均がちょうど 0.1% 減る（同じ売買）
+        if a15["n"] and x["first"]["n"] == a15["n"]:
+            assert abs((x["first"]["net"] - a15["net"]) - 0.10) < 2e-3
+        k = x["risk"]
+        if k.get("days"):
+            assert k["max_dd"] >= 0 and k["max_open"] >= 1 and k["need_yen"] == k["max_open"] * 50_000
+            assert k["worst_day"] <= k["best_day"]

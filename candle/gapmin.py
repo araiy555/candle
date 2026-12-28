@@ -49,6 +49,7 @@ LEND = 1.15
 WORKERS = 3
 ADOPT = ("up3", 20, "tp5")    # 採用したルール：寄り値から3%上がったら売る・5%下がったら買い戻す（下がらなければ引け）・20銘柄
 ADOPT_COSTS = (0.15, 0.25)    # 採用したルールで、1回の費用（手数料・スリッページ・貸株料をまとめて）をこれにした場合も出す
+OPEN_MIN = 9 * 60             # 9:00 の1分（分足の時刻は 0 時からの分）
 
 
 def _ok(x) -> bool:
@@ -321,13 +322,14 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     trig = {k: [0, 0] for k, _n in ENTRIES}   # 売り方ごと：条件に届いた数・選んだ数
     nmax = max(NS)
     used = bad = 0
+    tr9: list = []                          # 採用したルールを、9:00 に寄った株だけで：[(日, [売買], 9:00 に寄った空売りできた株の数)]
     for d in days:
         g = _load(cache / f"{d}.json.gz")
         if not g:
             continue
         used += 1
         h = 0 if d < mid else 1
-        rows, srows = [], []
+        rows, srows, srows9 = [], [], []
         for r in g["rows"]:
             if "0" not in r["ent"]:
                 continue
@@ -346,12 +348,14 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 rows.append(dict(r, pc=pc, cl=cl, f=f))
             if ok and len(srows) < nmax:
                 srows.append(dict(r, pc=pc, cl=cl, f=f))
-            if len(rows) >= nmax and len(srows) >= nmax:
+            if ok and r.get("t0") == OPEN_MIN and len(srows9) < ADOPT[1]:
+                srows9.append(dict(r, pc=pc, cl=cl, f=f))     # 9:00 の1分に寄った株だけ（本番で 9:00 に注文を置ける株）
+            if len(rows) >= nmax and len(srows) >= nmax and len(srows9) >= ADOPT[1]:
                 break
         # 売り方（値段の条件）× 買い戻し方 × 銘柄の数・相場を引く
         ixs = g.get("ix", {})
         done_: dict = {}
-        for r in {id(x): x for x in rows + srows}.values():
+        for r in {id(x): x for x in rows + srows + srows9}.values():
             b = r.get("b") or []
             res_r = {}
             for ent, (i0, e) in entries(b, r["m0"]).items():
@@ -381,6 +385,9 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                         if sel == "s":
                             tr.setdefault((ent, n, rule), []).append(
                                 (d, [(x[rule][0], c, x[rule][3], x[rule][4], x[rule][1], x[rule][2]) for c, x in pick_]))
+        ae_, an_, ar_ = ADOPT
+        pk9 = [(r["c"], done_[id(r)].get(ae_)) for r in srows9[:an_]]
+        tr9.append((d, [(x[ar_][0], c, x[ar_][3], x[ar_][4], x[ar_][1], x[ar_][2]) for c, x in pk9 if x], len(srows9)))
     if not used:
         return dict(error="分足を読めた日がありません")
     names_e, names_r = dict(ENTRIES), dict(RULES)
@@ -420,7 +427,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     def risk_of(key, slot=None):
         """slot：1銘柄に入れる割合（None＝100万円をその日に売れた銘柄で等分）。"""
         rd, rt = [], []
-        for d, xs in tr.get(key, []):
+        for d, xs, *_k in (tr.get(key, []) if isinstance(key, tuple) else key):
             if xs:
                 rd.append((sum(x[0] for x in xs) * slot if slot else sum(x[0] for x in xs) / len(xs), d, len(xs)))
                 rt += [(v, d, c, e, px) for v, c, e, px, *_h in xs]
@@ -444,24 +451,31 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     # 採用したルール：費用を変えた成績と、負け方（2通りのお金の分け方）
     ae, an, ar = ADOPT
     base_cost = cost + lend
-    lines = []
-    for label, cc in [(f"今の費用（{cost * 100:g}%＋貸株料）", base_cost)] + [(f"1回 {c_:g}%（手数料・スリッページ・貸株料をまとめて）", c_ / 100)
-                                                                     for c_ in ADOPT_COSTS]:
-        out_ = dict(label=label, cost=round(cc * 100, 4))
-        for vi, nm in ((0, "raw"), (4, "h1306"), (5, "h2516")):
-            per_h = [[], []]
-            for d, xs in tr.get(ADOPT, []):
-                vs = [x[vi] for x in xs]
-                vs = [v + base_cost - cc for v in vs if v is not None]
-                per_h[0 if d < mid else 1].append(vs)
-            out_[nm] = dict(first=_book(per_h[0], span[0]), second=_book(per_h[1], span[1]), all=_book(per_h[0] + per_h[1], span[0] + span[1]))
-        lines.append(out_)
-    adopt = dict(entry=ae, ename=names_e[ae], n=an, rule=ar, name=names_r[ar], costs=lines,
-                 risk_split=risk_of(ADOPT), risk_slot=risk_of(ADOPT, 1 / an),
-                 how=f"前の20日の平均売買代金が{MIN_TV / 1e8:g}億円以上・前の日の終値が{MIN_PX}円以上・寄りでストップ高でない株を、"
-                     f"窓（寄り値÷前の日の終値−1）の大きい順に並べ、空売りできた株（その日より前に分かっていた最新の週に信用売り残があった株）"
-                     f"だけで上から{an}銘柄。その{an}銘柄のうち、「{names_e[ae]}」の条件に届いた株だけを売る（届かなかった株は売らない）。"
-                     f"午後まで寄らなかった株は外す")
+
+    def adopt_of(trs, how):
+        lines = []
+        for label, cc in [(f"今の費用（{cost * 100:g}%＋貸株料）", base_cost)] + [(f"1回 {c_:g}%（手数料・スリッページ・貸株料をまとめて）", c_ / 100)
+                                                                         for c_ in ADOPT_COSTS]:
+            out_ = dict(label=label, cost=round(cc * 100, 4))
+            for vi, nm in ((0, "raw"), (4, "h1306"), (5, "h2516")):
+                per_h = [[], []]
+                for d, xs, *_k in trs:
+                    vs = [x[vi] for x in xs]
+                    vs = [v + base_cost - cc for v in vs if v is not None]
+                    per_h[0 if d < mid else 1].append(vs)
+                out_[nm] = dict(first=_book(per_h[0], span[0]), second=_book(per_h[1], span[1]), all=_book(per_h[0] + per_h[1], span[0] + span[1]))
+            lines.append(out_)
+        return dict(entry=ae, ename=names_e[ae], n=an, rule=ar, name=names_r[ar], costs=lines,
+                    risk_split=risk_of(trs), risk_slot=risk_of(trs, 1 / an), how=how)
+    base_how = (f"前の20日の平均売買代金が{MIN_TV / 1e8:g}億円以上・前の日の終値が{MIN_PX}円以上・寄りでストップ高でない株を、"
+                f"窓（寄り値÷前の日の終値−1）の大きい順に並べ、空売りできた株（その日より前に分かっていた最新の週に信用売り残があった株）")
+    adopt = adopt_of(tr.get(ADOPT, []), base_how + f"だけで上から{an}銘柄。その{an}銘柄のうち、「{names_e[ae]}」の条件に届いた株だけを売る"
+                                                   f"（届かなかった株は売らない）。午後まで寄らなかった株は外す")
+    adopt9 = adopt_of(tr9, base_how + f"のうち、9:00 の1分に寄った株だけで上から{an}銘柄（9:01 より後に寄った株は外す）。"
+                                      f"その中で「{names_e[ae]}」の条件に届いた株だけを売る")
+    n9 = [k for _d, _x, k in tr9]
+    adopt9["pool"] = dict(avg=round(sum(n9) / len(n9), 1) if n9 else None, short=sum(1 for k in n9 if k < an), days=len(n9))
+    adopt["alt9"] = adopt9
     trg = [dict(entry=k, name=names_e[k], hit=trig[k][0], picked=trig[k][1]) for k, _n in ENTRIES]
     return dict(adopt=adopt, best=best, combos=combos, top=top, ns=nsr, grid=grid, trig=trg, short=sh, risk=risk,
                 title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,

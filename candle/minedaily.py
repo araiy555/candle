@@ -569,6 +569,33 @@ def index_series(data_dir, cal: list[str], bench: list) -> tuple:
     return None, None
 
 
+X_COST = 0.15          # 出方の結果で、1回の費用をこれ（%・売りの貸株料は別に日数分）にした成績も出す
+SLOT_YEN = 50_000      # 1銘柄に入れる金額（負け方を出す）
+
+
+def _slot_risk(pnl, opn, cal) -> dict:
+    """1銘柄 SLOT_YEN 円ずつ。損益は出た日にまとめて数える。同時に持っていた銘柄の数×SLOT_YEN＝必要なお金。"""
+    eq = peak = dd = best = 0.0
+    worst, wday = 0.0, None
+    days = held = mx = 0
+    for k in range(len(cal)):
+        held += opn[k]
+        mx = max(mx, held)
+        v = pnl[k]
+        if v:
+            days += 1
+            eq += v
+            peak = max(peak, eq)
+            dd = max(dd, peak - eq)
+            if v < worst:
+                worst, wday = v, cal[k]
+            best = max(best, v)
+    if not days:
+        return dict(days=0)
+    return dict(days=days, total=round(eq), worst_day=round(worst), worst_date=wday, best_day=round(best), max_dd=round(dd),
+                max_open=mx, need_yen=mx * SLOT_YEN)
+
+
 def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=lambda m: None, ix=None, ix_name=None) -> dict:
     """前半で選んだパターン（入り方）ごとに、出方を XMODES の中から前半の成績で1つ選び、後半で試す。
     ix：相場の (始値, 終値)。「相場の上げ下げを引く」は、同じ日の寄りから出た時までの相場の動きを引く。"""
@@ -605,13 +632,18 @@ def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=la
     last = len(cal) - 1
     # acc[入り方][出方][前半・後半][生／相場を引く] = _new()
     acc = {e: {mo: [[_new(), _new()], [_new(), _new()]] for mo, _n in XMODES} for e in entries}
-    book = {}
+    # 費用を X_COST にした成績（その行の「生／相場を引く」だけ）と、1銘柄 SLOT_YEN 円にした負け方（出た日にまとめて数える）
+    acc_c = {e: {mo: [_new(), _new()] for mo, _n in XMODES} for e in entries}
+    nd = len(cal) + 1
+    pnl = {e: {mo: array("f", bytes(4 * nd)) for mo, _n in XMODES} for e in entries}
+    opn = {e: {mo: array("i", bytes(4 * nd)) for mo, _n in XMODES} for e in entries}
     for step, i in enumerate(days):
         if step % 100 == 0:
             progress(f"出方をくらべています：{cal[i]}（{step + 1}/{len(days)}日）")
         blk = (i - days[0]) // CAP
         sims: dict = {}
         day: dict = {}
+        day_c: dict = {}
         for e in entries:
             fk, bk, mk, side, hd = e
             if mk not in conds_of[i]:
@@ -643,8 +675,19 @@ def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=la
                         g[0] += 1
                         g[1] += v
                         g[2] += v > 0
+                        if hv == (1 if e[4] == "h" else 0):
+                            vc = v + cost / 100 - X_COST / 100
+                            g = day_c.setdefault((e, mo, half), [0, 0.0, 0, 0])
+                            g[0] += 1
+                            g[1] += vc
+                            g[2] += vc > 0
+                            pnl[e][mo][j] += v * SLOT_YEN
+                            opn[e][mo][i] += 1
+                            opn[e][mo][j + 1] -= 1
         for (e, mo, half, hv), g in day.items():
             _add(acc[e][mo][half][hv], g, 1, 0.0, blk)
+        for (e, mo, half), g in day_c.items():
+            _add(acc_c[e][mo][half], g, 1, 0.0, blk)
     rows = []
     for e, head in entries.items():
         fk, bk, mk, side, hd = e
@@ -659,11 +702,13 @@ def exit_pass(cal, data, days, prepare, picked, cost, mid_i, ev_mid, progress=la
             ("・相場の上げ下げを引く" if hd == "h" else "")
         rows.append(dict(name=name, side=side, best=best, best_name=dict(XMODES)[best], ok=bool(good),
                          first=st[best][0], second=st[best][1], both=bool(good) and (st[best][1]["net"] or 0) > 0,
+                         cost_x=[_stat(acc_c[e][best][0], 0.0), _stat(acc_c[e][best][1], 0.0)],
+                         risk=_slot_risk(pnl[e][best], opn[e][best], cal),
                          modes={mo: [a["net"], a["t"], b["net"], b["t"], a["n"]] for mo, (a, b) in st.items()}))
     rows.sort(key=lambda r: (not r["both"], -(r["second"]["t"] or -99)))
     pick_count = {}
     for r in rows:
         pick_count[r["best"]] = pick_count.get(r["best"], 0) + 1
-    return dict(rows=rows[:300], modes=dict(XMODES), n=len(rows), chosen_ok=sum(1 for r in rows if r["ok"]),
+    return dict(rows=rows[:300], modes=dict(XMODES), n=len(rows), chosen_ok=sum(1 for r in rows if r["ok"]), x_cost=X_COST, slot=SLOT_YEN,
                 both=sum(1 for r in rows if r["both"]), pick_count=sorted(pick_count.items(), key=lambda x: -x[1]),
                 index=ix_name)
