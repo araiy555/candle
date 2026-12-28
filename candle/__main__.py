@@ -485,8 +485,31 @@ def main(argv: list[str] | None = None) -> int:
         import time as _time
         import types
         from .web import start_web
-        srv = start_web(types.SimpleNamespace(), 8765, cfg.data_dir)
-        print("検証画面を開きました： http://localhost:8765/lab （閉じるときは Ctrl+C）", flush=True)
+        srv = port = None
+        import socket
+
+        def busy(pt):                          # Windows は使用中の番号にも bind できてしまうので、先につないで確かめる
+            with socket.socket() as so:
+                so.settimeout(0.5)
+                return so.connect_ex(("127.0.0.1", pt)) == 0
+        for port in (8765, 8766, 8767):        # candle を動かしている間は 8765 が使われているので、空いている番号で開く
+            if busy(port):
+                continue
+            try:
+                srv = start_web(types.SimpleNamespace(), port, cfg.data_dir)
+                break
+            except OSError:
+                continue
+        if srv is None:
+            print("検証画面を開けませんでした（8765〜8767 が使われています）")
+            return 1
+        url = f"http://localhost:{port}/lab"
+        print(f"検証画面を開きました： {url} （閉じるときは Ctrl+C）", flush=True)
+        try:
+            import webbrowser
+            webbrowser.open(url)
+        except Exception:
+            pass
         try:
             while True:
                 _time.sleep(3600)
