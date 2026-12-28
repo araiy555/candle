@@ -179,3 +179,25 @@ def test_first_come_order_uses_only_what_is_known(monkeypatch, tmp_path):
         full = [d for d, xs in by_day.items() if sum(1 for _c, t in xs if t == 540) >= 20]
         assert all(t == 540 for d in full for _c, t in by_day[d])
         assert all(len(xs) <= 20 for xs in by_day.values())
+
+
+def test_market_take_profit_uses_next_open():
+    # 1000 で売り。541 の安値で 950 に届いたが終値は 960（成行版はまだ）。542 の終値 945 で届き、543 の始値 948 で買い戻す
+    b = [[540, 1000, 1000, 1000, 1000], [541, 1000, 1000, 950, 960], [542, 960, 960, 940, 945], [543, 948, 950, 940, 945]]
+    x = gapmin.exits(b, 0, 1000.0, 990.0)
+    assert x["tp5"] == (950.0, 541)
+    assert x["tpm5"] == (948, 543)
+    # 最後の1分で届いたら次の1分が無いので引け
+    b2 = [[540, 1000, 1000, 1000, 1000], [541, 1000, 1000, 940, 945]]
+    assert gapmin.exits(b2, 0, 1000.0, 990.0)["tpm5"] == (990.0, None)
+
+
+def test_first_come_has_market_take_profit(monkeypatch, tmp_path):
+    monkeypatch.setattr(gapmin, "short_table", lambda dd, codes: {c: [("2000-01-01", 100.0)] for c in codes})
+    monkeypatch.setattr(gapmin, "ADOPT", ("open", 20, "tp5"))
+    r = _run(monkeypatch, tmp_path, 1.0, late=True)
+    alts = r["adopt"]["alt_a"]
+    assert [(a["gap"], a["rule"]) for a in alts] == [(2.0, "tp5"), (2.0, "tpm5"), (3.0, "tp5"), (3.0, "tpm5")]
+    assert [a["mkt"] for a in alts] == [False, True, False, True]
+    for a in alts:
+        assert a["risk_slot"]["trades"] > 0 and len(a["costs"]) == 3

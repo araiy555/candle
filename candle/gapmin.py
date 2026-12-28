@@ -35,12 +35,14 @@ ENTRIES = ([("open", "寄り値で売る")]
            + [(f"up{x}", f"寄り値から{x}%上がったら売る") for x in (1, 2, 3)]
            + [(f"rb{x}", f"寄りから1%以上下げたあと、安値から{x}%戻ったら売る") for x in (1, 2, 3)]
            + [("fail", "1%以上上がったあと、前の1分の安値を割ったら売る（高値を抜けずに落ちた）")])
+TPM = (3, 5)                  # 利益確定を成行で：終値で見て次の1分の始値で買い戻す（指値を使わない）
 RULES = ([("close", "引けで買い戻す")]
          + [(f"tp{x}", f"{x}%下がったら買い戻す（利益確定・下がらなければ引け）") for x in (1, 2, 3, 5)]
          + [(f"sl{y}", f"{y}%上がったら買い戻す（損切り・上がらなければ引け）") for y in (2, 3, 5, 10)]
          + [(f"tp{x}sl{y}", f"{x}%下がったら利益確定・{y}%上がったら損切り（どちらも無ければ引け）")
             for x, y in ((2, 3), (2, 5), (3, 5), (3, 10), (5, 10))]
-         + [(f"tr{z}", f"いちばん下がったところから{z}%戻ったら買い戻す（戻らなければ引け）") for z in (1, 2, 3)])
+         + [(f"tr{z}", f"いちばん下がったところから{z}%戻ったら買い戻す（戻らなければ引け）") for z in (1, 2, 3)]
+         + [(f"tpm{x}", f"{x}%下がったのを1分足の終値で見て、次の1分に成行で買い戻す（下がらなければ引け）") for x in TPM])
 MIN_PX = 300
 MIN_FIRST = 100               # 前半で選ぶとき、売買がこの回数より少ないルールは選ばない
 MIN_TV = 3e8
@@ -96,10 +98,11 @@ def _work(args) -> str:
         return f"{type(e).__name__}: {e}"
 
 
-def _path_exit(b, i0, e, cl, up=None, dn=None, trail=None):
+def _path_exit(b, i0, e, cl, up=None, dn=None, trail=None, mkt=False):
     """売り（e で売った）を、分足 b[i0:] でどこで買い戻すか。(値段, 分) か引けまで持てば (cl, None)。
     同じ1分の中で損切りと利益確定の両方に届いたら、損切りが先だったとみなす（自分に甘くしない）。
-    戻ったら買い戻す（trail）は、その前の分までの一番下から数える。"""
+    戻ったら買い戻す（trail）は、その前の分までの一番下から数える。
+    mkt：利益確定を、その1分の終値で見て次の1分の始値（成行）で買い戻す（指値で決まった値段で買えたことにしない）。"""
     low = e
     for k in range(i0, len(b)):
         m, o, h, lo, _c = b[k]
@@ -111,7 +114,12 @@ def _path_exit(b, i0, e, cl, up=None, dn=None, trail=None):
                     return o, m
                 if h >= lv:
                     return lv, m
-        if dn:
+        if dn and mkt:
+            if _c <= e * (1 - dn):
+                if k + 1 < len(b) and b[k + 1][0] < LAST and b[k + 1][1] > 0:
+                    return b[k + 1][1], b[k + 1][0]
+                return cl, None
+        elif dn:
             lv = e * (1 - dn)
             if o <= lv:
                 return o, m
@@ -132,6 +140,8 @@ def exits(b, i0, e, cl) -> dict:
         out[f"tp{x}sl{y}"] = _path_exit(b, i0, e, cl, up=y / 100, dn=x / 100)
     for z in (1, 2, 3):
         out[f"tr{z}"] = _path_exit(b, i0, e, cl, trail=z / 100)
+    for x in TPM:
+        out[f"tpm{x}"] = _path_exit(b, i0, e, cl, dn=x / 100, mkt=True)
     return out
 
 
@@ -339,7 +349,9 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     nmax = max(NS)
     used = bad = 0
     tr9: list = []                          # 採用したルールを、9:00 に寄った株だけで：[(日, [売買], 9:00 に寄った空売りできた株の数)]
-    tra = {g_: [] for g_ in A_GAPS}         # 採用したルールを、寄った順に：[(日, [売買], 条件に合って前場に寄った株の数)]
+    ar0 = ADOPT[2]                          # 寄った順の版は、採用した買い戻し方と、それを成行にしたもの（tp5 → tpm5）の両方を出す
+    a_rules = [ar0] + ([f"tpm{ar0[2:]}"] if ar0[:2] == "tp" and ar0[2:].isdigit() and int(ar0[2:]) in TPM else [])
+    tra = {(g_, ru): [] for g_ in A_GAPS for ru in a_rules}   # 寄った順に：[(日, [売買], 条件に合って前場に寄った株の数)]
     a_short = 0                             # 寄った順の版で、読んだ株が足りなかったかもしれない日
     for d in days:
         g = _load(cache / f"{d}.json.gz")
@@ -420,7 +432,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         tr9.append((d, [(x[ar_][0], c, x[ar_][3], x[ar_][4], x[ar_][1], x[ar_][2]) for c, x in pk9 if x], len(srows9)))
         for g_, (lst_, k_) in pick_a.items():
             pk = [(r["c"], done_[id(r)].get(ae_), r["t0"]) for r in lst_]
-            tra[g_].append((d, [(x[ar_][0], c, x[ar_][3], x[ar_][4], x[ar_][1], x[ar_][2], t0_) for c, x, t0_ in pk if x], k_))
+            for ru in a_rules:
+                tra[(g_, ru)].append((d, [(x[ru][0], c, x[ru][3], x[ru][4], x[ru][1], x[ru][2], t0_) for c, x, t0_ in pk if x], k_))
     if not used:
         return dict(error="分足を読めた日がありません")
     names_e, names_r = dict(ENTRIES), dict(RULES)
@@ -485,7 +498,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     ae, an, ar = ADOPT
     base_cost = cost + lend
 
-    def adopt_of(trs, how):
+    def adopt_of(trs, how, rule=None):
+        rule = rule or ar
         lines = []
         for label, cc in [(f"今の費用（{cost * 100:g}%＋貸株料）", base_cost)] + [(f"1回 {c_:g}%（手数料・スリッページ・貸株料をまとめて）", c_ / 100)
                                                                          for c_ in ADOPT_COSTS]:
@@ -498,7 +512,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                     per_h[0 if d < mid else 1].append(vs)
                 out_[nm] = dict(first=_book(per_h[0], span[0]), second=_book(per_h[1], span[1]), all=_book(per_h[0] + per_h[1], span[0] + span[1]))
             lines.append(out_)
-        return dict(entry=ae, ename=names_e[ae], n=an, rule=ar, name=names_r[ar], costs=lines,
+        return dict(entry=ae, ename=names_e[ae], n=an, rule=rule, name=names_r[rule], costs=lines,
                     risk_split=risk_of(trs), risk_slot=risk_of(trs, 1 / an), how=how)
     base_how = (f"前の20日の平均売買代金が{MIN_TV / 1e8:g}億円以上・前の日の終値が{MIN_PX}円以上・寄りでストップ高でない株を、"
                 f"窓（寄り値÷前の日の終値−1）の大きい順に並べ、空売りできた株（その日より前に分かっていた最新の週に信用売り残があった株）")
@@ -510,14 +524,15 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     adopt9["pool"] = dict(avg=round(sum(n9) / len(n9), 1) if n9 else None, short=sum(1 for k in n9 if k < an), days=len(n9))
     adopt["alt9"] = adopt9
     alt_a = []
-    for g_ in A_GAPS:
-        a_ = adopt_of(tra[g_], f"前の20日の平均売買代金が{MIN_TV / 1e8:g}億円以上・前の日の終値が{MIN_PX}円以上・寄りでストップ高でない・"
+    for g_, ru in tra:
+        a_ = adopt_of(tra[(g_, ru)], f"前の20日の平均売買代金が{MIN_TV / 1e8:g}億円以上・前の日の終値が{MIN_PX}円以上・寄りでストップ高でない・"
                                f"空売りできた株のうち、前場（11:30 まで）に窓 +{g_ * 100:g}%以上で寄った株を、寄った時刻の順"
                                f"（同じ1分なら窓の大きい順）に上から最大{an}銘柄。その中で「{names_e[ae]}」の条件に届いた株だけを売る。"
-                               f"その時に分かっていることだけで選ぶので、本番でそのまま動かせます")
-        ks = [k for _d, _x, k in tra[g_]]
+                               f"その時に分かっていることだけで選ぶので、本番でそのまま動かせます", rule=ru)
+        ks = [k for _d, _x, k in tra[(g_, ru)]]
+        a_["mkt"] = ru.startswith("tpm")
         a_["gap"] = round(g_ * 100, 2)
-        a_["log"] = [[d, c, t0_, round(v * 100, 3), round(e, 1), round(px, 1)] for d, xs, _k in tra[g_]
+        a_["log"] = [[d, c, t0_, round(v * 100, 3), round(e, 1), round(px, 1)] for d, xs, _k in tra[(g_, ru)]
                      for v, c, e, px, _h1, _h2, t0_ in xs]          # 1回ずつ：日・銘柄・寄った分・損益%・売り値・買い戻し値
         a_["pool"] = dict(avg=round(sum(ks) / len(ks), 1) if ks else None, short=sum(1 for k in ks if k < an), days=len(ks),
                           missing=a_short)
