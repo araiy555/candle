@@ -52,6 +52,7 @@ class App:
         self.hmmlive = LiveHMM(cfg.data_dir)           # 今の相場の状態（隠れマルコフ）を出す。表示だけ
         self.gapfwd = None                             # 窓売りの前向きの検証（記録だけ）
         self.vwapfwd = None                            # 小型株のVWAP売りの前向きの検証（記録だけ）
+        self.gap3fwd = None                            # 窓売り（窓+3%版）のテスト売買（記録と通知だけ）
 
     # --- 受信側（collector）から呼ばれる ---------------------------------------
     def setup(self, store) -> None:
@@ -65,6 +66,12 @@ class App:
                                          notify=self.notify)
             except Exception:
                 log.exception("窓売りの前向きの検証を始められませんでした")
+            try:
+                from .gap3fwd import Gap3Forward
+                # 窓売り（窓+3%版）のテスト売買（記録と通知だけ・お金は動かさない）
+                self.gap3fwd = Gap3Forward(store.path, lambda: self.client, self.cfg.data_dir, notify=self.notify)
+            except Exception:
+                log.exception("窓+3%のテスト売買を始められませんでした")
             try:
                 from .vwapfwd import VwapForward
                 # 小型株のVWAP売りを、これからのデータで確かめる（記録だけ・売買はしない）
@@ -105,6 +112,11 @@ class App:
                 self.gapfwd.on_clock(now)
             except Exception:
                 log.exception("窓売りの前向きの検証でエラーが発生しました")
+        if self.gap3fwd is not None:
+            try:
+                self.gap3fwd.on_clock(now)
+            except Exception:
+                log.exception("窓+3%のテスト売買でエラーが発生しました")
         if self.vwapfwd is not None:
             try:
                 self.vwapfwd.on_clock(now)
