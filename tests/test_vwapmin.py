@@ -70,3 +70,12 @@ def test_universe_uses_previous_days_only():
     data = {"1000": ([1.0] * 30, [1.0] * 30, [5e8] * 29 + [9e15]), "1001": ([1.0] * 30, [1.0] * 30, [6e8] * 30)}
     u = V.universe([str(i) for i in range(30)], data, 29)
     assert [x[0] for x in u] == ["1001", "1000"]          # 当日の 9e15 は順位に使わない
+
+
+def test_exit_rules_for_shorts(monkeypatch, tmp_path):
+    r = _run(monkeypatch, tmp_path)
+    xt = [x for x in r["xtable"] if x["shape"] == "主な形" and not x["short_only"]]
+    rules = {x["rule"] for x in xt}
+    assert {"close", "tp2", "sl3", "tr1", "t900"} <= rules
+    close = next(x for x in xt if x["rule"] == "close")
+    assert close["second_h"]["trades"] > 0

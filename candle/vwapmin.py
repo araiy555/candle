@@ -10,6 +10,7 @@
 - 売りは空売りできた株（その週に信用売り残があった株）だけも出す
 - 相場：同じ時間のグロース250（2516。1〜50位は TOPIX 1306）の上げ下げを引いた成績も出す
 - 損切り：入ってから引けまでの高値（売り）・安値（買い）で、−3%・−5% に届いたらそこで切ったとした場合も出す
+- 買い戻し方（売りだけ）：決まった時刻・利益確定・損切り・両方・トレーリングストップ（⑤と同じ決まり）も出す
 - 株式分割：日足は分割を直した値段なので、寄りの分足の始値との比で実際の値段に戻す
 - 前半で選んで後半で試す。t は日ごと（同じ日の売買は全部同じ引けで閉じるので、日でまとめる）
 - 1回ずつの売買（日・銘柄・時刻・値段・高値安値）を日ごとに残す（あとで別の条件を試すときに読み直さない）
@@ -25,7 +26,9 @@ import time
 from .mine import limit_of
 from .s3lab import available_days, s3_dir
 
-VERSION = 1
+VERSION = 2            # 2: 売りの買い戻し方（XRULES）を1回ずつ残す
+XRULES = ("close", "t600", "t690", "t780", "t840", "t900", "tp1", "tp2", "tp3", "sl2", "sl3", "sl5",
+          "tp2sl3", "tp3sl5", "tr1", "tr2", "tr3")
 BANDS = ((0, 50), (50, 300), (300, 1000))
 BAND_NAME = ("売買代金の上位1〜50位", "51〜300位", "301〜1000位")
 SPREAD = (0.041, 0.070, 0.145)          # ⑥（2026年6月の板）で測った、入るときのスプレッドの平均（%）
@@ -47,6 +50,7 @@ def _ok(x) -> bool:
 def _work(args) -> str:
     data_dir, d, uni, path = args
     try:
+        from .gapmin import exits
         from .scan import read_day
         codes = {u[0] for u in uni} | set(INDEX)
         _v, _l, bars = read_day(data_dir, d, codes, slim=False)
@@ -72,6 +76,7 @@ def _work(args) -> str:
             cva = cv = 0.0
             seen = set()
             tr = []
+            mpath = None
             for j, m in enumerate(ms):
                 o, h, lo, cc, v, va = bm[m]
                 cva += va
@@ -97,8 +102,18 @@ def _work(args) -> str:
                             seen.add(key)
                             e = bm[nxt][0]
                             after = [bm[x] for x in ms[j + 1:]]
-                            tr.append([side, k, w, nxt, e, round(dev, 5), max(x[1] for x in after),
-                                       min(x[2] for x in after)])
+                            row = [side, k, w, nxt, e, round(dev, 5), max(x[1] for x in after),
+                                   min(x[2] for x in after)]
+                            if side == "s":
+                                if mpath is None:
+                                    mpath = [[x] + list(bm[x][:4]) for x in ms]
+                                xs = exits(mpath, j + 1, e, cl)
+                                flat = []
+                                for rr in XRULES:
+                                    px, mx = xs.get(rr, (None, None))
+                                    flat += [px, -1 if mx is None else mx] if px is not None else [None, None]
+                                row.append(flat)
+                            tr.append(row)
             if tr:
                 out.append(dict(c=c, b=band, sh=sh, cl=cl, tr=tr))
         tmp = path + ".part"
@@ -219,6 +234,7 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     mid = used[len(used) // 2]
     # (向き, k, 時間帯, 帯, 空売りだけ, 相場を引く, 損切り) → 前半・後半 → [日ごとの損益の並び]
     acc: dict = {}
+    xacc: dict = {}                 # 売りの買い戻し方：(k, 時間帯, 帯, 空売りだけ, 決まり, 相場を引く) → 前半・後半
     prim_days: dict = {}            # 主な形の日ごと（月ごと・年ごと用）
     no_ix = 0
     for d in used:
@@ -226,13 +242,35 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         h = 0 if d < mid else 1
         ixs = g.get("ix", {})
         day: dict = {}
+        xday: dict = {}
         for r in g["rows"]:
             band, cl = r["b"], r["cl"]
             sp = SPREAD[band] / 100 + extra
             ixd = ixs.get(INDEX[band]) or ixs.get("1306")
-            for side, k, w, m, e, _dev, hi, lo in r["tr"]:
+            for t_ in r["tr"]:
+                side, k, w, m, e, _dev, hi, lo = t_[:8]
                 if not _ok(e):
                     continue
+                if side == "s" and len(t_) > 8:
+                    fl = t_[8]
+                    io0 = next((ixd["o"].get(str(x)) for x in range(m, m + 3) if ixd["o"].get(str(x))), None) if ixd else None
+                    for ri, rr in enumerate(XRULES):
+                        px, mx = fl[2 * ri], fl[2 * ri + 1]
+                        if not px:
+                            continue
+                        v = -(px / e - 1) - sp - lend
+                        ivh = None
+                        if io0:
+                            i1 = ixd["c"] if mx == -1 else next((ixd["o"].get(str(x)) for x in range(mx, mx + 3)
+                                                                if ixd["o"].get(str(x))), None)
+                            if i1:
+                                ivh = v + (i1 / io0 - 1)
+                        for so in (False, True):
+                            if so and r["sh"] is not True:
+                                continue
+                            xday.setdefault((k, w, band, so, rr, False), []).append(v)
+                            if ivh is not None:
+                                xday.setdefault((k, w, band, so, rr, True), []).append(ivh)
                 raw = (e / cl - 1) if side == "s" else (cl / e - 1)
                 raw -= sp + (lend if side == "s" else 0)
                 ir = None
@@ -257,6 +295,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                             day.setdefault((side, k, w, band, so, True, st), []).append(hed)
         for key, xs in day.items():
             acc.setdefault(key, ([], []))[h].append(xs)
+        for key, xs in xday.items():
+            xacc.setdefault(key, ([], []))[h].append(xs)
         pk = PRIMARY[:3] + (PRIMARY[3], True, True, None)
         if pk in day:
             prim_days[d] = day[pk]
@@ -269,6 +309,18 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                           all=_stat(a + b), primary=key == PRIMARY[:3] + (PRIMARY[3], True, True, None)))
     table.sort(key=lambda x: (not x["primary"], x["side"], x["band"], x["k"], x["win"], not x["short_only"],
                               not x["hedge"], x["stop"] or 0))
+    from .gapmin import RULES
+    rname = dict(RULES)
+    xtable = []
+    for (k, w, band, so, rr, hd), (a, b) in xacc.items():
+        if not hd:
+            continue
+        raw = xacc.get((k, w, band, so, rr, False), ([], []))
+        xtable.append(dict(k=k, win=WIN_NAME[w], band=BAND_NAME[band], short_only=so, rule=rr, name=rname.get(rr, rr),
+                           first=_stat(raw[0]), second=_stat(raw[1]), first_h=_stat(a), second_h=_stat(b), all_h=_stat(a + b),
+                           shape="主な形" if (k, w, band) == (1, "pm", 2) else "+3%の形" if (k, w, band) == (3, "all", 2) else ""))
+    xtable.sort(key=lambda x: (x["shape"] == "", x["shape"], x["band"], x["k"], x["win"], not x["short_only"],
+                               XRULES.index(x["rule"]) if x["rule"] in XRULES else 99))
     by_month, by_year = {}, {}
     for d, xs in prim_days.items():
         by_month.setdefault(d[:7], []).append(xs)
@@ -278,5 +330,5 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     pos_months = sum(1 for x in months if (x.get("avg") or 0) > 0)
     return dict(title=f"VWAP売りを分足で確かめる{'（速い版：5日に1日）' if quick else ''} {used[0]}〜{used[-1]}（{len(used)}日）",
                 days=len(used), half=[used[0], mid, used[-1]], cost=extra * 100, spread=SPREAD, table=table,
-                months=months, years=years, pos_months=pos_months, no_ix=no_ix, quick=quick,
+                months=months, years=years, xtable=xtable, pos_months=pos_months, no_ix=no_ix, quick=quick,
                 notes="　".join(notes))
