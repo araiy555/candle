@@ -107,8 +107,9 @@ def test_run_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(bl, "_trades_day", lambda dd, d, want: {"1111": _day()[1]})
     monkeypatch.setattr(bl, "_boards_day", lambda dd, d, want: iter([("1111", _day()[0])]))
     r = bl.run(SimpleNamespace(data_dir=tmp_path), dict(workers=1))
-    assert "error" not in r and len(r["sections"]) == 12 and r["placed"] > 0
-    assert r["sections"][8]["fixed"]                      # 301〜1000位・気配に並ぶの「条件なし」
+    assert "error" not in r and len(r["sections"]) == 15 and r["placed"] > 0
+    assert r["sections"][10]["fixed"]                      # 301〜1000位・気配に並ぶの「条件なし」
+    assert any(x["key"] == "b2m|all" for x in r["sections"][12]["fixed"])   # 板が消えたら成行の「条件なし」
 
 
 def test_passive_exit_with_stop():
@@ -131,3 +132,19 @@ def test_events_and_waits_are_counted():
     assert "b1|ev:jump_up" in acc
     assert "b1w10|all" in acc and "b1w300|all" in acc
     assert acc["b1w300|all"][1] >= acc["b1w10|all"][1]           # 長く待つほど約定が多い
+
+
+def test_vanish_market_entry():
+    rows = _rows()
+    live = [True] * len(rows)
+    for r in rows:
+        r["bq5"], r["aq5"] = 5000.0, 5000.0
+    rows[1]["bq5"] = 1000.0                                       # 1秒で買い板が8割消えた（約定なし）
+    cb = [0.0] * (len(rows) + 1)
+    assert "vanish_bid_1s_cancel" in bl._vanish(rows, 1, cb, cb)
+    for r in rows[5:]:
+        r["bid"], r["ask"] = 99.0, 99.5                           # そのあと下がる
+    ok, rr = bl.simulate_mkt(rows, 1, live, 99.0, None, False)    # 売り：次の1秒の買い気配 99.5 で売る
+    assert ok
+    m = rr[1][0]                                                  # 5分後に売り気配 99.5 で買い戻す
+    assert abs(m - (-(99.5 / rows[2]["bid"] - 1) - bl.LEND)) < 1e-9

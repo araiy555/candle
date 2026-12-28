@@ -34,10 +34,12 @@ from .boardmine import (BANDS, FEATS, BINS, EVENTS, INDEX, JUMP_GAP, JUMP_MOVE, 
 from .boardread import AUCTION, END, _mid, series
 from .trade import tick_size
 
-VERSION = 1
+VERSION = 2
 HS = (60, 300, 600, 1800, 0)          # 約定してから持つ秒数。0 は引けまで
 WAIT = 60                             # 指値を置いておく秒数
 WAITS = (10, 300)                     # 置いておく秒数を変えた版（条件なしと1つの条件だけ）
+VTP, VSL, VTR = 0.005, 0.003, 0.003   # 板が消えた時の成行：利益確定 +0.5%・損切り −0.3%・トレーリング 0.3%
+VGAP = 30                             # 同じ消え方は30秒に1回だけ
 STOP = 0.003                          # 指値＋損切り：買った値段から −0.3% の気配になったら成行
 LOT = 100_000                         # 1回のお金
 LEND = 0.0115 / 365                   # 売りの貸株料（1日分）
@@ -50,6 +52,10 @@ XFEATS = {**FEATS, "wall": "1段目の壁（2〜5段目の平均の3倍以上）
           "spoof": "見せ板らしい動き（直前15秒に1段目の大きい注文が約定せずに消えた）"}
 XEVENTS = {**EVENTS, "jump_up": "急変の直後（急に上げた：1分の出来高がその日の平均の10倍以上・2%以上）",
            "jump_down": "急変の直後（急に下げた：1分の出来高がその日の平均の10倍以上・2%以上）"}
+for _sd, _nm in (("bid", "買い板"), ("ask", "売り板")):
+    for _w in (1, 3):
+        for _how, _hn in (("cancel", "取り消しで（約定は少ない）"), ("trade", "約定で食われて")):
+            XEVENTS[f"vanish_{_sd}_{_w}s_{_how}"] = f"{_nm}（5段目まで）が{_w}秒で半分以上消えた・{_hn}"
 XBINS = {**BINS, "wall": ["壁なし", "買い板に壁", "売り板に壁", "両方に壁"],
          "spoof": ["なし", "買い板の大きい注文が消えた", "売り板の大きい注文が消えた", "両方で消えた"]}
 
@@ -183,6 +189,88 @@ def simulate(rows, k, prints, live, close, hedge, buy: bool, lim=None, inside=Fa
     return True, out
 
 
+def simulate_mkt(rows, k, live, close, hedge, buy: bool, lim=None):
+    """k の時点で見て、次の1秒に成行で入る（スプレッドを全部払う）。(True, 持ち方ごとに (成行で出る, 相場込み,
+    利益確定・損切り, 相場込み, トレーリング, 相場込み)) か None。出るのはどれも反対側の気配（成行）。"""
+    n = len(rows)
+    if k + 1 >= n or not live[k + 1]:
+        return None
+    e = rows[k + 1]
+    if not (e["ask"] > 0 and e["bid"] > 0 and e["ask"] > e["bid"]):
+        return None
+    tick = tick_size(e["bid"])
+    if lim and (e["ask"] >= lim[1] - tick or e["bid"] <= lim[0] + tick):
+        return None
+    px = e["ask"] if buy else e["bid"]
+    te = e["t"]
+    sign = 1 if buy else -1
+    lend = 0 if buy else LEND
+
+    def ret(q):
+        return sign * (q / px - 1) - lend
+    out = []
+    for h in HS:
+        if h == 0:
+            if not close:
+                out.append(None)
+                continue
+            r = ret(close)
+            ir = hedge(te, None) if hedge else 0.0
+            out.append((r, r - sign * ir) * 3)
+            continue
+        j2 = k + 1 + h
+        if j2 >= n or rows[j2]["t"] >= AUCTION:
+            out.append(None)
+            continue
+        x = rows[j2]
+        if not (x["ask"] > 0 and x["bid"] > 0 and x["ask"] >= x["bid"]) or not live[j2]:
+            out.append(None)
+            continue
+        mk = x["bid"] if buy else x["ask"]
+        res = [ret(mk), ret(mk) - sign * (hedge(te, x["t"]) if hedge else 0.0)]
+        for mode in ("tpsl", "trail"):
+            got = None
+            best = px
+            for j in range(k + 2, j2):
+                y = rows[j]
+                if not live[j] or not (y["ask"] > 0 and y["bid"] > 0):
+                    continue
+                q = y["bid"] if buy else y["ask"]
+                if mode == "tpsl":
+                    if sign * (q / px - 1) >= VTP or sign * (q / px - 1) <= -VSL:
+                        got = (j, q)
+                        break
+                else:
+                    best = max(best, q) if buy else min(best, q)
+                    if sign * (q / best - 1) <= -VTR:
+                        got = (j, q)
+                        break
+            if got is None:
+                res += res[:2]
+            else:
+                j, q = got
+                res += [ret(q), ret(q) - sign * (hedge(te, rows[j]["t"]) if hedge else 0.0)]
+        out.append(tuple(res))
+    return True, out
+
+
+def _vanish(rows, k, cb, cs) -> set:
+    """板（5段目まで）が1秒・3秒で半分以上消えたか。約定で食われた（取り消しでない）かも分ける。"""
+    out = set()
+    r = rows[k]
+    for w in (1, 3):
+        if k - w < 0:
+            continue
+        p = rows[k - w]
+        for side, q, flow in (("bid", "bq5", cs), ("ask", "aq5", cb)):
+            if p[q] <= 0 or r[q] > 0.5 * p[q]:
+                continue
+            drop = p[q] - r[q]
+            traded = flow[k + 1] - flow[k - w + 1]
+            out.add(f"vanish_{side}_{w}s_{'trade' if traded >= 0.3 * drop else 'cancel'}")
+    return out
+
+
 def _blank():
     return [0.0] * (HEAD + WH * len(HS))
 
@@ -218,6 +306,7 @@ def scan(board, trades, acc: dict, meta: dict, hedge=None, recs: list | None = N
     for e in detect(board, trades):                      # アルゴの予想の形（⑥と同じ）
         evs.setdefault(int(e["t"]), set()).add(e["kind"])
     jlast: dict = {}
+    vlast: dict = {}
     prints: dict = {}
     for t, px, q in trades:
         prints.setdefault(int(t), []).append((px, q))
@@ -263,6 +352,17 @@ def scan(board, trades, acc: dict, meta: dict, hedge=None, recs: list | None = N
                         jlast[kind] = x["t"]
                         ev.add(kind)
             sample = k >= WARM and x["t"] % STEP == 0
+            vk = {v for v in _vanish(rows, k, cb, cs) if x["t"] - vlast.get(v, -10 ** 9) >= VGAP}
+            if vk or sample:                                 # 板が急に消えたら、次の1秒に成行
+                rm = {1: simulate_mkt(rows, k, live, close, hedge, True, lim),
+                      -1: simulate_mkt(rows, k, live, close, hedge, False, lim) if sok else None}
+                if rm[1] is not None or rm[-1] is not None:
+                    pm = p[:-1] + "m|"
+                    for v in vk:
+                        vlast[v] = x["t"]
+                        _add(acc, pm + "ev:" + v, rm, sok)
+                    if sample:
+                        _add(acc, pm + "all", rm, sok)
             if not ev and not sample:
                 continue
             res = {1: simulate(rows, k, prints, live, close, hedge, True, lim),
@@ -387,7 +487,8 @@ def name_of(key: str) -> str:
     return "・".join(parts)
 
 
-def evaluate(per_day: dict, days: list[str], prefix: str, min_n: int = MIN_N) -> dict:
+def evaluate(per_day: dict, days: list[str], prefix: str, min_n: int = MIN_N,
+             labels=("成行", "指値", "指値＋損切り")) -> dict:
     """前半の日で選び（プラス・t 2.5以上）、後半で試す。出方（成行・指値）ごとに別に数える。"""
     mid = len(days) // 2
     halves = (days[:mid], days[mid:])
@@ -428,7 +529,7 @@ def evaluate(per_day: dict, days: list[str], prefix: str, min_n: int = MIN_N) ->
                         and s1["days"] >= need_days
                     if not ok and not always:
                         continue
-                    row = dict(key=key, name=name_of(key), side=side, hold=h, exit=("成行", "指値", "指値＋損切り")[ex // 2],
+                    row = dict(key=key, name=name_of(key), side=side, hold=h, exit=labels[ex // 2],
                                first=s1, second=_stat(ser(key, side, hi, halves[1], ex)),
                                second_h=_stat(ser(key, side, hi, halves[1], ex + 1)),
                                fill1=fill(key, side, halves[0]), fill2=fill(key, side, halves[1]))
@@ -519,6 +620,9 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                              symbols=round(sum(u) / len(u)) if u else 0))
         sections.append(dict(evaluate(per_day, ds, f"b{b}i|"), id=f"b{b}i",
                              title=f"1ティック内側に指値（スプレッドが2ティック以上の時・先頭になる）（{label}）",
+                             symbols=round(sum(u) / len(u)) if u else 0))
+        sections.append(dict(evaluate(per_day, ds, f"b{b}m|", labels=("成行で出る", "利益確定+0.5%・損切り−0.3%", "トレーリング0.3%")),
+                             id=f"b{b}m", title=f"板が急に消えたら、次の1秒に成行で入る（{label}）",
                              symbols=round(sum(u) / len(u)) if u else 0))
         for w in WAITS:
             sections.append(dict(evaluate(per_day, ds, f"b{b}w{w}|"), id=f"b{b}w{w}",
