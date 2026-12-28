@@ -29,7 +29,7 @@ import json
 import os
 import time
 
-from .boardmine import (BANDS, FEATS, BINS, EVENTS, INDEX, MIN_T, STEP, WARM, _boards_day, _cut, _features, _roll,
+from .boardmine import (BANDS, FEATS, BINS, EVENTS, INDEX, JUMP_GAP, JUMP_MOVE, JUMP_VOL, MIN_T, STEP, WARM, _boards_day, _cut, _features, _roll,
                         _rows_of, _stat, _trades_day, close_price, hunts, make_hedge)
 from .boardread import AUCTION, END, _mid, series
 from .trade import tick_size
@@ -37,15 +37,19 @@ from .trade import tick_size
 VERSION = 1
 HS = (60, 300, 600, 1800, 0)          # 約定してから持つ秒数。0 は引けまで
 WAIT = 60                             # 指値を置いておく秒数
+WAITS = (10, 300)                     # 置いておく秒数を変えた版（条件なしと1つの条件だけ）
+STOP = 0.003                          # 指値＋損切り：買った値段から −0.3% の気配になったら成行
 LOT = 100_000                         # 1回のお金
 LEND = 0.0115 / 365                   # 売りの貸株料（1日分）
 WORKERS = 2
 MIN_N = 200
 HEAD = 4                              # [買いを置いた回数, 買いが約定, 売りを置いた回数, 売りが約定]
-WH = 10                               # 持ち方ごと：[買いの件数, 買い成行で出る, 同じ−相場, 買い指値で出る, 同じ−相場,
-#                                                 売りの件数, 売り成行で出る, 同じ＋相場, 売り指値で出る, 同じ＋相場]
+WH = 14                               # 持ち方ごと：[買いの件数, 成行で出る, 同じ−相場, 指値で出る, 同じ−相場,
+#                                     指値＋損切り, 同じ−相場] と 売りも同じ7つ
 XFEATS = {**FEATS, "wall": "1段目の壁（2〜5段目の平均の3倍以上）",
           "spoof": "見せ板らしい動き（直前15秒に1段目の大きい注文が約定せずに消えた）"}
+XEVENTS = {**EVENTS, "jump_up": "急変の直後（急に上げた：1分の出来高がその日の平均の10倍以上・2%以上）",
+           "jump_down": "急変の直後（急に下げた：1分の出来高がその日の平均の10倍以上・2%以上）"}
 XBINS = {**BINS, "wall": ["壁なし", "買い板に壁", "売り板に壁", "両方に壁"],
          "spoof": ["なし", "買い板の大きい注文が消えた", "売り板の大きい注文が消えた", "両方で消えた"]}
 
@@ -90,9 +94,32 @@ def _wait_fill(rows, prints, j0, j1, px, need, buy):
     return None
 
 
-def simulate(rows, k, prints, live, close, hedge, buy: bool, lim=None, inside=False):
-    """k の時点で指値を置く。(約定したか, 持ち方ごとに (成行で出る, 同じ相場込み, 指値で出る, 同じ相場込み) か None)。
-    inside=True：スプレッドが2ティック以上ある時だけ、1ティック内側（買いなら買い気配＋1ティック）に置く（先頭になる）。"""
+def _passive_exit(rows, prints, live, j0, j1, tgt, need, buy_back, stop=None):
+    """指値 tgt で出るのを rows[j0..j1] で待つ。buy_back＝買い戻し（売りから出る）。stop を渡すと、
+    気配がそこまで不利になったら（約定がある時）、その気配で成行。(行, 値段) か None。"""
+    vol = 0.0
+    for j in range(j0, min(j1 + 1, len(rows))):
+        for p, q in prints.get(rows[j]["t"], ()):
+            if (buy_back and p < tgt) or (not buy_back and p > tgt):
+                return j, tgt
+            if p == tgt:
+                vol += q
+                if vol >= need:
+                    return j, tgt
+        if stop is not None and live[j]:
+            x = rows[j]
+            if not buy_back and 0 < x["bid"] <= stop:
+                return j, x["bid"]
+            if buy_back and x["ask"] >= stop > 0:
+                return j, x["ask"]
+    return None
+
+
+def simulate(rows, k, prints, live, close, hedge, buy: bool, lim=None, inside=False, wait=WAIT):
+    """k の時点で指値を置く。(約定したか, 持ち方ごとに (成行で出る, 相場込み, 指値で出る, 相場込み,
+    指値＋損切りで出る, 相場込み) か None)。約定しなければ (False, None)。置けなければ None。
+    inside=True：スプレッドが2ティック以上ある時だけ、1ティック内側（買いなら買い気配＋1ティック）に置く（先頭になる）。
+    wait：指値を置いておく秒数。"""
     n = len(rows)
     if k + 1 >= n:
         return None
@@ -109,20 +136,27 @@ def simulate(rows, k, prints, live, close, hedge, buy: bool, lim=None, inside=Fa
             return None
         px, queue = (px + tick, 0.0) if buy else (px - tick, 0.0)
     sh = _shares(px)
-    jf = _wait_fill(rows, prints, k + 2, k + 1 + WAIT, px, queue + sh, buy)
+    jf = _wait_fill(rows, prints, k + 2, k + 1 + wait, px, queue + sh, buy)
     if jf is None:
         return False, None
     tf = rows[jf]["t"]
     sign = 1 if buy else -1
+    lend = 0 if buy else LEND
+    y = rows[jf]
+    tgt = y["ask"] if buy else y["bid"]
+    if (buy and tgt <= px) or (not buy and (tgt >= px or tgt <= 0)):
+        tgt = px + tick if buy else px - tick
+    q0 = (y["aq1"] if buy else y["bq1"]) if tgt == (y["ask"] if buy else y["bid"]) else 0.0
+    stop = px * (1 - STOP) if buy else px * (1 + STOP)
     out = []
     for h in HS:
         if h == 0:
             if not close:
                 out.append(None)
                 continue
-            r = sign * (close / px - 1) - (0 if buy else LEND)
+            r = sign * (close / px - 1) - lend
             ir = hedge(tf, None) if hedge else 0.0
-            out.append((r, r - sign * ir, r, r - sign * ir))
+            out.append((r, r - sign * ir) * 3)
             continue
         j2 = jf + h
         if j2 >= n or rows[j2]["t"] >= AUCTION:
@@ -133,21 +167,19 @@ def simulate(rows, k, prints, live, close, hedge, buy: bool, lim=None, inside=Fa
             out.append(None)
             continue
         mk = x["bid"] if buy else x["ask"]
-        rm = sign * (mk / px - 1) - (0 if buy else LEND)
+        rm = sign * (mk / px - 1) - lend
         irm = hedge(tf, x["t"]) if hedge else 0.0
-        # 指値で出る：約定した時の反対側の気配（自分の値段より有利な側）に置いて待つ
-        y = rows[jf]
-        tgt = y["ask"] if buy else y["bid"]
-        if (buy and tgt <= px) or (not buy and (tgt >= px or tgt <= 0)):
-            tgt = px + tick if buy else px - tick
-        q0 = (y["aq1"] if buy else y["bq1"]) if tgt == (y["ask"] if buy else y["bid"]) else 0.0
-        je = _wait_fill(rows, prints, jf + 1, j2, tgt, q0 + sh, not buy)
-        if je is None:
-            rp, irp = rm, irm
-        else:
-            rp = sign * (tgt / px - 1) - (0 if buy else LEND)
-            irp = hedge(tf, rows[je]["t"]) if hedge else 0.0
-        out.append((rm, rm - sign * irm, rp, rp - sign * irp))
+        res = [rm, rm - sign * irm]
+        for st in (None, stop):                 # 指値で出る（売れなければ成行）・それに損切りを足す
+            got = _passive_exit(rows, prints, live, jf + 1, j2, tgt, q0 + sh, not buy, st)
+            if got is None:
+                res += [rm, rm - sign * irm]
+            else:
+                je, pe = got
+                rp = sign * (pe / px - 1) - lend
+                irp = hedge(tf, rows[je]["t"]) if hedge else 0.0
+                res += [rp, rp - sign * irp]
+        out.append(tuple(res))
     return True, out
 
 
@@ -172,17 +204,20 @@ def _add(acc, key, side_res, short_ok):
         for i, x in enumerate(rr):
             if x is None:
                 continue
-            j = HEAD + WH * i + (0 if side > 0 else 5)
+            j = HEAD + WH * i + (0 if side > 0 else 7)
             a[j] += 1
-            a[j + 1] += x[0]
-            a[j + 2] += x[1]
-            a[j + 3] += x[2]
-            a[j + 4] += x[3]
+            for c in range(6):
+                a[j + 1 + c] += x[c]
 
 
 def scan(board, trades, acc: dict, meta: dict, hedge=None, recs: list | None = None, code: str = "") -> int:
-    """1銘柄・1日。acc（条件 → 合計）に足す。置いた回数を返す。recs には見せ板・ストップ狩りの1回ずつを残す。"""
+    """1銘柄・1日。acc（条件 → 合計）に足す。置いた回数を返す。recs には見せ板・アルゴの形・ストップ狩り・急変の1回ずつを残す。"""
+    from .algoread import detect
     from .mine import limit_of
+    evs: dict = {}
+    for e in detect(board, trades):                      # アルゴの予想の形（⑥と同じ）
+        evs.setdefault(int(e["t"]), set()).add(e["kind"])
+    jlast: dict = {}
     prints: dict = {}
     for t, px, q in trades:
         prints.setdefault(int(t), []).append((px, q))
@@ -218,7 +253,15 @@ def scan(board, trades, acc: dict, meta: dict, hedge=None, recs: list | None = N
             cum_v += x["vol"]
             if k < 60 or x["t"] > END or not mids[k] or not live[k]:
                 continue
-            ev = hk.get(k, ())
+            ev = set(hk.get(k, ())) | evs.get(x["t"], set())
+            if base + k >= WARM and mids[k - 60] and avg[base + k] > 0:     # 急変（⑥と同じ決め方）
+                v60 = cb[k + 1] - cb[k - 59] + cs[k + 1] - cs[k - 59]
+                mv = mids[k] / mids[k - 60] - 1
+                if v60 >= JUMP_VOL * avg[base + k] and abs(mv) >= JUMP_MOVE:
+                    kind = "jump_up" if mv > 0 else "jump_down"
+                    if x["t"] - jlast.get(kind, -10 ** 9) >= JUMP_GAP:
+                        jlast[kind] = x["t"]
+                        ev.add(kind)
             sample = k >= WARM and x["t"] % STEP == 0
             if not ev and not sample:
                 continue
@@ -229,6 +272,13 @@ def scan(board, trades, acc: dict, meta: dict, hedge=None, recs: list | None = N
             placed += 1
             for kind in ev:
                 _add(acc, p + "ev:" + kind, res, sok)
+            sp_now = _extra(rows, k, cb, cs)["spoof"] if recs is not None else 0
+            if recs is not None and (sp_now or ev):
+                for side, rr in res.items():
+                    if rr and rr[0]:
+                        x5, xc = rr[1][1], rr[1][4]
+                        recs.append([code, int(x["t"]), side, sp_now, ",".join(sorted(ev)),
+                                     round(x5[0] * 100, 4) if x5 else None, round(xc[0] * 100, 4) if xc else None])
             if not sample:
                 continue
             ctx = dict(buy60=cb[k + 1] - cb[k - 59], sell60=cs[k + 1] - cs[k - 59], avg60=avg[base + k],
@@ -243,18 +293,18 @@ def scan(board, trades, acc: dict, meta: dict, hedge=None, recs: list | None = N
                 _add(acc, pi + "all", ins, sok)
                 for a, va in f.items():
                     _add(acc, f"{pi}{a}={va}", ins, sok)
+            for w in WAITS:                                     # 置いておく秒数を変える：条件なしと1つの条件だけ
+                rw = {1: simulate(rows, k, prints, live, close, hedge, True, lim, wait=w),
+                      -1: simulate(rows, k, prints, live, close, hedge, False, lim, wait=w) if sok else None}
+                pw = p[:-1] + f"w{w}|"
+                _add(acc, pw + "all", rw, sok)
+                for a, va in f.items():
+                    _add(acc, f"{pw}{a}={va}", rw, sok)
             items = sorted(f.items())
             for i, (a, va) in enumerate(items):
                 _add(acc, f"{p}{a}={va}", res, sok)
                 for c, vc in items[i + 1:]:
                     _add(acc, f"{p}{a}={va}&{c}={vc}", res, sok)
-            if recs is not None and (f["spoof"] or ev):
-                for side, rr in res.items():
-                    if rr and rr[0]:
-                        x5 = rr[1][1]
-                        recs.append([code, int(x["t"]), side, f["spoof"], ",".join(sorted(ev)),
-                                     round(x5[0] * 100, 4) if x5 else None,
-                                     round(rr[1][4][0] * 100, 4) if rr[1][4] else None])
         base += n
     return placed
 
@@ -329,7 +379,7 @@ def name_of(key: str) -> str:
     if rest == "all":
         return "条件なし（30秒ごとにいつでも置く）"
     if rest.startswith("ev:"):
-        return EVENTS.get(rest[3:], rest[3:])
+        return XEVENTS.get(rest[3:], rest[3:])
     parts = []
     for c in rest.split("&"):
         a, v = c.split("=")
@@ -346,8 +396,8 @@ def evaluate(per_day: dict, days: list[str], prefix: str, min_n: int = MIN_N) ->
         keys |= {k for k in per_day[d] if k.startswith(prefix)}
 
     def ser(key, side, hi, ds, col):
-        """col：0 成行で出る・1 同じ（相場を引く）・2 指値で出る・3 同じ（相場を引く）。日ごとの (平均, 件数)。"""
-        j = HEAD + WH * hi + (0 if side > 0 else 5)
+        """col：0 成行で出る・2 指値で出る・4 指値＋損切り（+1 は相場を引く）。日ごとの (平均, 件数)。"""
+        j = HEAD + WH * hi + (0 if side > 0 else 7)
         out = []
         for d in ds:
             a = per_day[d].get(key)
@@ -372,13 +422,13 @@ def evaluate(per_day: dict, days: list[str], prefix: str, min_n: int = MIN_N) ->
         always = rest == "all" or rest.startswith("ev:")
         for side in (1, -1):
             for hi, h in enumerate(HS):
-                for ex in ((0,) if h == 0 else (0, 2)):
+                for ex in ((0,) if h == 0 else (0, 2, 4)):
                     s1 = _stat(ser(key, side, hi, halves[0], ex))
                     ok = s1.get("n", 0) >= min_n and (s1.get("avg") or 0) > 0 and (s1.get("t") or 0) >= MIN_T \
                         and s1["days"] >= need_days
                     if not ok and not always:
                         continue
-                    row = dict(key=key, name=name_of(key), side=side, hold=h, exit="指値" if ex else "成行",
+                    row = dict(key=key, name=name_of(key), side=side, hold=h, exit=("成行", "指値", "指値＋損切り")[ex // 2],
                                first=s1, second=_stat(ser(key, side, hi, halves[1], ex)),
                                second_h=_stat(ser(key, side, hi, halves[1], ex + 1)),
                                fill1=fill(key, side, halves[0]), fill2=fill(key, side, halves[1]))
@@ -401,7 +451,7 @@ def evaluate(per_day: dict, days: list[str], prefix: str, min_n: int = MIN_N) ->
         return _stat(out)
     fixed.sort(key=lambda r: (r["key"] != prefix + "all", r["key"], -r["side"], HS.index(r["hold"]), r["exit"]))
     return dict(picked=[r for r, _h, _e in picked[:60]], n_picked=len(picked),
-                n_tested=sum(1 for k in keys for _s in (1, -1) for h in HS for _e in ((0,) if h == 0 else (0, 2))),
+                n_tested=sum(1 for k in keys for _s in (1, -1) for h in HS for _e in ((0,) if h == 0 else (0, 2, 4))),
                 second_pos=sum(1 for r, _h, _e in picked if (r["second"].get("avg") or 0) > 0),
                 second_pos_h=sum(1 for r, _h, _e in picked if (r["second_h"].get("avg") or 0) > 0),
                 book=book(0), book_h=book(1), fixed=fixed, half=[days[0], days[mid], days[-1]])
@@ -470,6 +520,9 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
         sections.append(dict(evaluate(per_day, ds, f"b{b}i|"), id=f"b{b}i",
                              title=f"1ティック内側に指値（スプレッドが2ティック以上の時・先頭になる）（{label}）",
                              symbols=round(sum(u) / len(u)) if u else 0))
+        for w in WAITS:
+            sections.append(dict(evaluate(per_day, ds, f"b{b}w{w}|"), id=f"b{b}w{w}",
+                                 title=f"気配に指値で並ぶ・{w}秒待つ（{label}）", symbols=round(sum(u) / len(u)) if u else 0))
     spoof = [r for r in recs if r[4]]
     return dict(title=f"板・指値で待つ{'（速い版：1日おき）' if quick else ''} {ds[0]}〜{ds[-1]}（{len(ds)}日）", days=len(ds),
                 half=[ds[0], ds[len(ds) // 2], ds[-1]], sections=sections, holds=list(HS), placed=placed,

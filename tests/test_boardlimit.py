@@ -76,7 +76,7 @@ def test_scan_and_evaluate_on_synthetic_days():
     r = bl.evaluate(per, sorted(per), "b2|", min_n=10)
     base = [x for x in r["fixed"] if x["key"] == "b2|all"]
     assert base and base[0]["fill1"] is not None
-    assert {x["exit"] for x in base} == {"成行", "指値"}
+    assert {x["exit"] for x in base} == {"成行", "指値", "指値＋損切り"}
     assert "条件なし" in base[0]["name"]
     assert "見せ板" in bl.name_of("b2|spoof=1&vwap=2")
 
@@ -107,5 +107,27 @@ def test_run_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(bl, "_trades_day", lambda dd, d, want: {"1111": _day()[1]})
     monkeypatch.setattr(bl, "_boards_day", lambda dd, d, want: iter([("1111", _day()[0])]))
     r = bl.run(SimpleNamespace(data_dir=tmp_path), dict(workers=1))
-    assert "error" not in r and len(r["sections"]) == 6 and r["placed"] > 0
-    assert r["sections"][4]["fixed"]                      # 301〜1000位・気配に並ぶの「条件なし」
+    assert "error" not in r and len(r["sections"]) == 12 and r["placed"] > 0
+    assert r["sections"][8]["fixed"]                      # 301〜1000位・気配に並ぶの「条件なし」
+
+
+def test_passive_exit_with_stop():
+    rows = _rows()
+    live = [True] * len(rows)
+    for r in rows[10:]:
+        r["bid"], r["ask"] = 99.0, 100.0                         # 買ったあと −1% に下がる
+    ok, rr = bl.simulate(rows, 0, {rows[3]["t"]: [(99.5, 10)]}, live, 99.0, None, True)
+    assert ok
+    m, p_, s_ = rr[1][0], rr[1][2], rr[1][4]                      # 5分持つ
+    assert abs(m - (-0.01)) < 1e-9 and abs(p_ - (-0.01)) < 1e-9   # 指値で売れず、5分後に成行
+    assert abs(s_ - (-0.01)) < 1e-9                               # 損切り：−0.3% を割った時の気配 99 で成行
+
+
+def test_events_and_waits_are_counted():
+    random.seed(0)
+    board, trades = _day(jump_at=10 * 3600 + 600)
+    acc = {}
+    bl.scan(board, trades, acc, dict(prev=1000.0, band=1, short=True), None, [], "1111")
+    assert "b1|ev:jump_up" in acc
+    assert "b1w10|all" in acc and "b1w300|all" in acc
+    assert acc["b1w300|all"][1] >= acc["b1w10|all"][1]           # 長く待つほど約定が多い
