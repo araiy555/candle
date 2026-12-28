@@ -19,8 +19,9 @@ def _run(monkeypatch, tmp_path, scale, late=False):
             cl = op * (1 - g / 2)              # 窓の半分が引けまでに戻る
             o.append(op)
             c.append(cl)
-            mins.setdefault(cal[i], {})[str(2000 + k)] = {540 + t: (op * (1 - g / 2 * t / 330), 0, 1) for t in range(20 if late and k % 3 == 0 else 0, 331)}
+            mins.setdefault(cal[i], {})[str(2000 + k)] = {540 + t: (lambda q: (q, q * 1.001, q * 0.999, q, 1, q))(op * (1 - g / 2 * t / 330)) for t in range(20 if late and k % 3 == 0 else 0, 331)}
             px = cl
+            mins[cal[i]]["1306"] = {540 + t: (2000 - t, 2000 - t, 2000 - t, 2000 - t, 1, 1) for t in range(331)}   # 相場は1日下げる
         data[str(2000 + k)] = ([x * scale for x in o], [x * scale for x in c], [1e9] * n)   # 日足は分割を直した値段
     import candle.mine as mine
     import candle.fundamental as fu
@@ -29,7 +30,7 @@ def _run(monkeypatch, tmp_path, scale, late=False):
     monkeypatch.setattr(gapmin, "available_days", lambda k: cal)
     monkeypatch.setattr(gapmin, "s3_dir", lambda d: tmp_path)
     monkeypatch.setattr(fu, "_avg_tv", lambda t, i: 1e9)
-    monkeypatch.setattr(scan, "read_day", lambda d, day, uni, slim=True: ({}, {}, {c: mins[day][c] for c in uni}))
+    monkeypatch.setattr(scan, "read_day", lambda d, day, uni, slim=True: ({}, {}, {c: mins[day][c] for c in uni if c in mins[day]}))
     r = gapmin.run(type("C", (), {"data_dir": "x"})(), {"cost": 0.05, "workers": 1})
     assert "error" not in r, r
     return r
@@ -83,3 +84,30 @@ def test_risk_section(monkeypatch, tmp_path):
     assert k["days"] > 0 and k["trades"] > 0 and k["worst_days"] and k["worst_trades"]
     assert k["worst_days"][0]["yen"] <= k["worst_days"][-1]["yen"]
     assert k["worst_trades"][0]["pct"] <= k["worst_trades"][-1]["pct"]
+
+
+def test_exits_trailing_and_stops():
+    # 1000 で売り、950 まで下がって 990 に戻り、引け 1000
+    b = [[540, 1000, 1000, 1000, 1000], [541, 1000, 1000, 950, 950], [542, 950, 990, 950, 990], [543, 990, 1000, 990, 1000]]
+    x = gapmin.exits(b, 0, 1000.0, 1000.0)
+    assert x["close"] == (1000.0, None)
+    assert x["tp3"] == (970.0, 541)                       # 3% 下がったら利益確定
+    assert x["tr2"] == (950 * 1.02, 542)                  # 一番下 950 から 2% 戻ったら
+    assert x["sl3"] == (1000.0, None)                     # 3% 上がらないので引け
+    # 同じ1分で両方に届いたら損切りが先
+    b2 = [[540, 1000, 1000, 1000, 1000], [541, 1000, 1060, 940, 1000]]
+    assert gapmin.exits(b2, 0, 1000.0, 1000.0)["tp5sl10"] == (950.0, 541)
+    assert gapmin.exits(b2, 0, 1000.0, 1000.0)["tp2sl5"] == (1050.0, 541)
+
+
+def test_exit_table_and_hedge(monkeypatch, tmp_path):
+    monkeypatch.setattr(gapmin, "short_table", lambda dd, codes: {c: [("2000-01-01", 100.0)] for c in codes})
+    r = _run(monkeypatch, tmp_path, 1.0)
+    rules = {x["rule"] for x in r["exits"]}
+    assert {"close", "t600", "tp3", "sl5", "tr2", "tp3sl5"} <= rules
+    close = next(x for x in r["exits"] if x["rule"] == "close")
+    assert close["raw"]["second"]["trades"] > 0
+    assert [x["n"] for x in r["ns"]] == list(gapmin.NS)
+    assert r["grid"]
+    h = close["h1306"]["all"]
+    assert h["trades"] > 0 and h["avg"] < close["raw"]["all"]["avg"]     # 相場が下げた分を引くと減る

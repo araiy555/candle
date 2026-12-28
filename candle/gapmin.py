@@ -22,9 +22,22 @@ import time
 from .mine import limit_of
 from .s3lab import available_days, s3_dir
 
-VERSION = 2            # 2: 寄りが遅れた株も入れる（売る時刻は、その株が寄った時刻から数える）
+VERSION = 3            # 2: 寄りが遅れた株も入れる（売る時刻は、その株が寄った時刻から数える）
+#                        3: 分足の高値・安値を残す（買い戻し方を比べる）・相場（1306・2516）・銘柄の数
 N = 10
-CAND = 30                     # 窓の大きい順にこの数だけ分足を読む（分足の無い銘柄があっても10銘柄そろうように）
+NS = (3, 5, 10, 15, 20)       # 売る銘柄の数をくらべる
+CAND = 40                     # 窓の大きい順にこの数だけ分足を読む（分足の無い銘柄があっても20銘柄そろうように）
+INDEXES = ("1306", "2516")    # 相場の上げ下げを引く：TOPIX・グロース250
+EDELAYS = (0, 3)              # 買い戻し方をくらべる時の売る時刻（寄り値・寄りから3分後＝テスト売買と同じ）
+LAST = 15 * 60 + 25           # 15:25 からは引けの板寄せ（分足の買い戻しはその前まで）
+TIMES = (570, 600, 630, 690, 780, 840, 900)
+RULES = ([("close", "引けで買い戻す（今の決まり）")]
+         + [(f"t{t}", f"{t // 60}:{t % 60:02d}に買い戻す") for t in TIMES]
+         + [(f"tp{x}", f"{x}%下がったら買い戻す（利益確定・下がらなければ引け）") for x in (1, 2, 3, 5)]
+         + [(f"sl{y}", f"{y}%上がったら買い戻す（損切り・上がらなければ引け）") for y in (2, 3, 5, 10)]
+         + [(f"tp{x}sl{y}", f"{x}%下がったら利益確定・{y}%上がったら損切り（どちらも無ければ引け）")
+            for x, y in ((2, 3), (2, 5), (3, 5), (3, 10), (5, 10))]
+         + [(f"tr{z}", f"いちばん下がったところから{z}%戻ったら買い戻す（戻らなければ引け）") for z in (1, 2, 3)])
 MIN_PX = 300
 MIN_TV = 3e8
 DELAYS = (0, 1, 3, 5, 10, 15, 30)
@@ -46,7 +59,7 @@ def _work(args) -> str:
     data_dir, d, cands, path = args
     try:
         from .scan import read_day as read_all
-        _v, _l, bars = read_all(data_dir, d, {c for c, *_ in cands}, slim=True)
+        _v, _l, bars = read_all(data_dir, d, {c for c, *_ in cands} | set(INDEXES), slim=False)
         out = []
         for c, gap, op, cl, pc in cands:
             bm = bars.get(c)
@@ -61,14 +74,76 @@ def _work(args) -> str:
                 e = bm[first][0] if dl == 0 else _entry(bm, first + dl)
                 if e and e > 0:
                     ent[str(dl)] = e
-            out.append(dict(c=c, gap=gap, op=op, cl=cl, pc=pc, m0=bm[first][0], t0=first, ent=ent))
+            path_ = [[m] + list(bm[m][:4]) for m in sorted(bm) if m < 15 * 60 + 31]
+            out.append(dict(c=c, gap=gap, op=op, cl=cl, pc=pc, m0=bm[first][0], t0=first, ent=ent, b=path_))
+        ix = {c: [[m, bars[c][m][0], bars[c][m][3]] for m in sorted(bars[c])] for c in INDEXES if bars.get(c)}
         tmp = path + ".part"
         with gzip.open(tmp, "wt", encoding="utf-8") as f:
-            json.dump(dict(v=VERSION, rows=out), f)
+            json.dump(dict(v=VERSION, rows=out, ix=ix), f)
         os.replace(tmp, path)
         return ""
     except Exception as e:
         return f"{type(e).__name__}: {e}"
+
+
+def _path_exit(b, i0, e, cl, up=None, dn=None, trail=None):
+    """売り（e で売った）を、分足 b[i0:] でどこで買い戻すか。(値段, 分) か引けまで持てば (cl, None)。
+    同じ1分の中で損切りと利益確定の両方に届いたら、損切りが先だったとみなす（自分に甘くしない）。
+    戻ったら買い戻す（trail）は、その前の分までの一番下から数える。"""
+    low = e
+    for k in range(i0, len(b)):
+        m, o, h, lo, _c = b[k]
+        if m >= LAST:
+            break
+        for lv in ((e * (1 + up)) if up else None, (low * (1 + trail)) if trail else None):
+            if lv is not None:
+                if o >= lv:
+                    return o, m
+                if h >= lv:
+                    return lv, m
+        if dn:
+            lv = e * (1 - dn)
+            if o <= lv:
+                return o, m
+            if lo <= lv:
+                return lv, m
+        low = min(low, lo)
+    return cl, None
+
+
+def exits(b, i0, e, cl) -> dict:
+    """RULES ごとの (買い戻しの値段, 分 か None＝引け)。使えない決まり（売る前の時刻など）は入れない。"""
+    out = {"close": (cl, None)}
+    m0 = b[i0][0]
+    for t in TIMES:
+        if m0 >= t:
+            continue
+        j = next((k for k in range(i0 + 1, len(b)) if b[k][0] >= t), None)
+        out[f"t{t}"] = (b[j][1], b[j][0]) if j is not None and b[j][0] < LAST else (cl, None)
+    for x in (1, 2, 3, 5):
+        out[f"tp{x}"] = _path_exit(b, i0, e, cl, dn=x / 100)
+    for y in (2, 3, 5, 10):
+        out[f"sl{y}"] = _path_exit(b, i0, e, cl, up=y / 100)
+    for x, y in ((2, 3), (2, 5), (3, 5), (3, 10), (5, 10)):
+        out[f"tp{x}sl{y}"] = _path_exit(b, i0, e, cl, up=y / 100, dn=x / 100)
+    for z in (1, 2, 3):
+        out[f"tr{z}"] = _path_exit(b, i0, e, cl, trail=z / 100)
+    return out
+
+
+def _ix_ret(ix, m0, m1):
+    """相場（[分, 始, 終] の並び）の m0 の分から m1 の分（None＝引け）までの上げ下げ。無ければ None。"""
+    if not ix:
+        return None
+
+    def at(m):
+        for x in ix:
+            if x[0] >= m:
+                return x[1]
+        return None
+    a = at(m0)
+    b = ix[-1][2] if m1 is None else at(m1)
+    return b / a - 1 if a and b else None
 
 
 def _load(path):
@@ -213,6 +288,8 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
     openband: dict = {}
     check = []
     risk_days, risk_trades = [], []         # 空売りできた株・寄りから3分後（フォワードテストと同じ）の1日・1回
+    ex: dict = {}                           # (株, 売る時刻, 銘柄の数, 決まり, 前半/後半, 0 そのまま・1 1306を引く・2 2516を引く) → [日ごとの並び]
+    nmax = max(NS)
     used = bad = 0
     for d in days:
         g = _load(cache / f"{d}.json.gz")
@@ -233,13 +310,43 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 bad += len(rows) < N           # 値幅制限より外に動いた＝日足か分足がおかしい
                 continue
             ok = shortable(stab, r["c"], d)
-            if len(rows) < N:
-                rows.append(dict(r, pc=pc, cl=cl))
-                sh["yes" if ok else "unk" if ok is None else "no"] += 1
-            if ok and len(srows) < N:
-                srows.append(dict(r, pc=pc, cl=cl))
-            if len(rows) >= N and len(srows) >= N:
+            if len(rows) < nmax:
+                if len(rows) < N:
+                    sh["yes" if ok else "unk" if ok is None else "no"] += 1
+                rows.append(dict(r, pc=pc, cl=cl, f=f))
+            if ok and len(srows) < nmax:
+                srows.append(dict(r, pc=pc, cl=cl, f=f))
+            if len(rows) >= nmax and len(srows) >= nmax:
                 break
+        # 買い戻し方・相場を引く・銘柄の数
+        ixs = g.get("ix", {})
+        done_: dict = {}
+        for r in {id(x): x for x in rows + srows}.values():
+            b = r.get("b") or []
+            res_r = {}
+            for dl in EDELAYS:
+                t = r["t0"] + dl
+                i0 = next((k for k in range(len(b)) if t <= b[k][0] <= t + 2), None)
+                if i0 is None:
+                    continue
+                e = b[i0][1]
+                per = {}
+                for rule, (px, mx) in exits(b, i0, e, r["cl"]).items():
+                    v = -(px / e - 1) - cost - lend
+                    hs = [_ix_ret(ixs.get(c), b[i0][0], mx) for c in INDEXES]
+                    per[rule] = (v, v + hs[0] if hs[0] is not None else None, v + hs[1] if hs[1] is not None else None)
+                res_r[dl] = per
+            done_[r["c"]] = res_r
+        for sel, lst in (("all", rows), ("s", srows)):
+            for dl in EDELAYS:
+                for n in NS:
+                    pick_ = [done_[r["c"]].get(dl) for r in lst[:n]]
+                    pick_ = [x for x in pick_ if x]
+                    for rule, _nm in RULES:
+                        for vi in range(3):
+                            xs = [x[rule][vi] for x in pick_ if rule in x and x[rule][vi] is not None]
+                            ex.setdefault((sel, dl, n, rule, h, vi), []).append(xs)
+        rows, srows = rows[:N], srows[:N]
         for band, lo, sel in (("all", MIN_PX, rows), ("k1", 1000, rows), ("k3", 3000, rows),
                               ("s_all", MIN_PX, srows), ("s_k1", 1000, srows)):
             for dl in DELAYS:
@@ -288,7 +395,22 @@ def run(cfg, p: dict, progress=lambda m: None) -> dict:
                 lose2=sum(1 for v in dm if v <= -0.02), lose5=sum(1 for v in dm if v <= -0.05),
                 trade10=sum(1 for v, *_ in risk_trades if v <= -0.10), trade20=sum(1 for v, *_ in risk_trades if v <= -0.20),
                 best_day=round(max(dm) * 1_000_000) if dm else None)
-    return dict(short=sh, openband=ob, risk=risk, title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,
+    def bk(sel, dl, n, rule, vi):
+        f_ = _book(ex.get((sel, dl, n, rule, 0, vi), []), span[0])
+        s_ = _book(ex.get((sel, dl, n, rule, 1, vi), []), span[1])
+        a_ = _book(ex.get((sel, dl, n, rule, 0, vi), []) + ex.get((sel, dl, n, rule, 1, vi), []), span[0] + span[1])
+        return dict(first=f_, second=s_, all=a_)
+    names_r = dict(RULES)
+    prim = [dict(rule=k, name=names_r[k], raw=bk("s", 3, N, k, 0), h1306=bk("s", 3, N, k, 1), h2516=bk("s", 3, N, k, 2))
+            for k, _n in RULES]
+    best = max(prim, key=lambda x: x["raw"]["first"].get("t") or -99)
+    nsr = [dict(n=n, raw=bk("s", 3, n, "close", 0), h1306=bk("s", 3, n, "close", 1), h2516=bk("s", 3, n, "close", 2))
+           for n in NS]
+    grid = [dict(sel=sel, delay=dl, n=n, rule=k, name=names_r[k],
+                 first=_book(ex.get((sel, dl, n, k, 0, 0), []), span[0]), second=_book(ex.get((sel, dl, n, k, 1, 0), []), span[1]),
+                 second_h=_book(ex.get((sel, dl, n, k, 1, 1), []), span[1]))
+            for sel in ("s", "all") for dl in EDELAYS for n in NS for k, _n in RULES]
+    return dict(exits=prim, best_rule=best["rule"], ns=nsr, grid=grid, short=sh, openband=ob, risk=risk, title=f"窓売りを分足で確かめる {days[0]}〜{days[-1]}", cost=cost * 100, days=len(days), used=used,
                 half=[days[0], mid, days[-1]], table=table, gapband=gb, mismatch=len(check), bad=bad,
                 mismatch_ex=[dict(day=a, code=b, daily=c, minute=e) for a, b, c, e in check[:10]],
                 notes="　".join(notes))
