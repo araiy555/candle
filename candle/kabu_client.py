@@ -102,6 +102,11 @@ class KabuClient:
     def symbol_info(self, symbol: str, exchange: int = 1) -> dict:
         return self._request("GET", f"/symbol/{symbol}@{exchange}")
 
+    def regulations(self, symbol: str, exchange: int = 1) -> list[dict]:
+        """規制情報（新規売りの停止・増担保など）。"""
+        res = self._request("GET", f"/regulations/{symbol}@{exchange}") or {}
+        return res.get("RegulationsInfo") or []
+
     # --- 発注系（実際のお金が動く） -------------------------------------------
     def send_order(self, body: dict) -> str:
         """注文を送り、受付注文番号を返す。受け付けられなかった場合は例外。"""

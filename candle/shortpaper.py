@@ -1,4 +1,4 @@
-"""空売りのテスト売買（窓売り・窓+3%・VWAP売り）を管理画面に出す。中身は gapfwd・gap3fwd・vwapfwd の記録そのもの。売買はしない。
+"""空売りのテスト売買（窓売り・窓+3%・ストップ高の翌日・VWAP売り）を管理画面に出す。中身は gapfwd・gap3fwd・stopfwd・vwapfwd の記録そのもの。売買はしない。
 1銘柄 LOT 円ずつ空売りしたとして、含み損益・確定損益を円で出す。今の値段は prices（記録が引け待ちの間に読む）から。"""
 from __future__ import annotations
 
@@ -17,14 +17,16 @@ def rows(db_path, prices: dict, days: int = 5) -> dict:
     from .gapfwd import COST, LEND, SCHEMA as GS
     from .vwapfwd import SCHEMA as VS
     from . import gap3fwd as G3
+    from . import stopfwd as SF
     out = []
     c = sqlite3.connect(str(db_path), timeout=5)
     try:
         c.executescript(GS)
         c.executescript(VS)
         c.executescript(G3.SCHEMA)
+        c.executescript(SF.SCHEMA)
         ds = [r[0] for r in c.execute(
-            "SELECT day FROM (SELECT day FROM gapfwd UNION SELECT day FROM vwapfwd UNION SELECT day FROM gap3fwd) "
+            "SELECT day FROM (SELECT day FROM gapfwd UNION SELECT day FROM vwapfwd UNION SELECT day FROM gap3fwd UNION SELECT day FROM stopfwd) "
             "ORDER BY day DESC LIMIT ?", (days,))]
         if ds:
             q = ",".join("?" * len(ds))
@@ -49,9 +51,26 @@ def rows(db_path, prices: dict, days: int = 5) -> dict:
                                     shortable=r["kshort"] if r["kshort"] is not None else r["s3short"],
                                     exit=("利確 " + (r["exit_time"] or "")) if r["exit_kind"] == "tp" else
                                     "引け" if r["exit_kind"] == "close" else "", lot=G3.LOT, cost=G3.COST))
+            c.row_factory = sqlite3.Row
+            sf = [dict(r) for r in c.execute(f"SELECT * FROM stopfwd WHERE day IN ({q})", ds)]
+            c.row_factory = None
+            top = {d: {x["symbol"] for x in SF.picked([r for r in sf if r["day"] == d])} for d in {r["day"] for r in sf}}
+            for r in sf:                     # 売らなかった株も出す（口座で空売りできたかの印を付けるため）
+                sold = r.get("entry_time") and r["symbol"] in top[r["day"]]
+                note = r.get("skip") or ("" if sold else "売る条件に届かず" if r.get("open") else "まだ寄っていない")
+                if r.get("kreg") == 1 and r.get("regs"):
+                    note = (note + "・" if note else "") + "規制：" + r["regs"]
+                out.append(dict(kind="ストップ高の翌日", day=r["day"], symbol=r["symbol"], name=r["name"],
+                                time=r["entry_time"] if sold else None,
+                                entry=(r["entry_bid"] or r["entry_last"]) if sold else None,
+                                close=SF.exit_px(r) if sold else None,
+                                shortable=r["kshort"] if r["kshort"] is not None else r["s3short"], reg=r.get("kreg") == 1,
+                                mcheck=r.get("mcheck"), note=note,
+                                exit=("利確 " + (r["exit_time"] or "")) if sold and r["exit_kind"] == "tp" else
+                                "引け" if sold and r["exit_kind"] == "close" else "", lot=SF.LOT, cost=SF.COST))
         st = {}
-        for tb, k in (("gapfwd_days", "窓売り"), ("gap3fwd_days", "窓+3%"), ("vwapfwd_days", "VWAP売り")):
-            r = c.execute(f"SELECT day,status,note FROM {tb} ORDER BY day DESC LIMIT 1").fetchone()
+        for tb, k in (("gapfwd_days", "窓売り"), ("gap3fwd_days", "窓+3%"), ("stopfwd_days", "ストップ高の翌日"), ("vwapfwd_days", "VWAP売り")):
+            r = c.execute(f"SELECT day,status,note FROM {tb} WHERE day NOT LIKE 'eve:%' ORDER BY day DESC LIMIT 1").fetchone()
             st[k] = dict(day=r[0], status=r[1], note=r[2]) if r else None
     finally:
         c.close()
@@ -64,8 +83,8 @@ def rows(db_path, prices: dict, days: int = 5) -> dict:
     out.sort(key=lambda x: (x["day"], x["time"] or ""), reverse=True)
     today = out[0]["day"] if out else None
     tot = {}
-    for k in ("窓売り", "窓+3%", "VWAP売り"):
-        xs = [x for x in out if x["kind"] == k and x["day"] == today]
+    for k in ("窓売り", "窓+3%", "ストップ高の翌日", "VWAP売り"):
+        xs = [x for x in out if x["kind"] == k and x["day"] == today and (x["entry"] or k != "ストップ高の翌日")]
         tot[k] = dict(n=len(xs), pnl=sum(x["pnl"] or 0 for x in xs), unreal=sum(x["unreal"] or 0 for x in xs),
                       win=sum(1 for x in xs if (x["pnl"] or 0) > 0), done=sum(1 for x in xs if x["pnl"] is not None))
     return dict(lot=LOT, today=today, total=tot, status=st, rows=out[:300])
