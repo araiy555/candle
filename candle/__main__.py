@@ -211,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cost", type=float, default=0.05)
     p.add_argument("--quick", action="store_true", help="速い版（⑥板：VWAPと寄り前の板だけ・⑦VWAP：5日に1日・⑨窓買い：1日おき）")
     p.add_argument("--workers", type=int, default=3, help="同時に読む日の数（小さな偏りさがし ①。メモリが少ないPCは 1 か 2）")
+    sub.add_parser("lab-export", help="これまでの検証の結果を1つのファイル（data/lab_matome.json）にまとめる（読むだけ）")
     sub.add_parser("lab-page", help="検証画面だけを開く（kabuステーションが無くても・受付時間外でも見られる。止めるのは Ctrl+C）")
     p = sub.add_parser("lab-run", help="検証の計算（管理画面の「検証」から呼ばれる。別プロセス用）")
     p.add_argument("job")
@@ -481,6 +482,21 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "lab":
         from .lab import run_here
         return run_here(cfg, args.kind, dict(cost=args.cost, workers=args.workers, quick=args.quick))
+    elif args.cmd == "lab-export":
+        import json
+        from .labexport import export
+        out = export(cfg.data_dir)
+        n = len(json.loads(out.read_text(encoding="utf-8")))
+        print(f"{n}種類の検証の結果をまとめました： {out.resolve()}（{out.stat().st_size // 1024} KB）")
+        if n:
+            print("このファイルを、チャットに貼り付けて（ドラッグして）送ってください")
+        try:
+            if sys.platform == "win32":
+                import subprocess as _sp
+                _sp.Popen(["explorer", "/select,", str(out.resolve())])
+        except Exception:
+            pass
+        return 0
     elif args.cmd == "lab-page":
         import time as _time
         import types
