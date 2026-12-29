@@ -60,13 +60,8 @@ class App:
         self.store = store
         self.engine = self._build("watch", None)
         if getattr(store, "path", None) is not None and self.cfg.fetch_history and not os.environ.get("CANDLE_NO_HISTORY"):
-            try:
-                from .gapfwd import GapForward
-                # 窓売りを、これからのデータで確かめる（記録だけ・売買はしない）
-                self.gapfwd = GapForward(store.path, lambda: self.client, exchange=self.cfg.exchange_division,
-                                         notify=self.notify)
-            except Exception:
-                log.exception("窓売りの前向きの検証を始められませんでした")
+            # 窓売り（9:05すぎに売って引けまで持つ）のテストは止めた（引けまで持つやり方は使わないため）。
+            # 今までの記録は管理画面にそのまま出る。
             try:
                 from .gap3fwd import Gap3Forward
                 # 窓売り（窓+3%版）のテスト売買（記録と通知だけ・お金は動かさない）
