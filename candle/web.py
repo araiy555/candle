@@ -292,6 +292,15 @@ function draw(data){
     const right=x(i)+140>W-R;place(x(i)+(right?-10:10),py+17,right?'end':'start','var(--fg)',false,`${m.strategy} ${fmt(m.pattern_low)}`)}
   const bi=t=>{const v=Date.parse(t);return bars.findIndex(b=>v>=Date.parse(b.t)&&v<Date.parse(b.t)+ms)};
   const halo={stroke:'var(--card)','stroke-width':4,'paint-order':'stroke'};
+  // 空売りのテスト売買（窓+3%・ストップ高の翌日など）の、売ったところと買い戻したところ（その日の足だけ）
+  if(LY.sig&&!many)for(const q of (spData?.rows||[]).filter(q=>q.symbol===data.symbol&&q.day===bday&&q.time&&q.entry)){
+    const i=bi(`${q.day}T${q.time}+09:00`);if(i<0)continue;const ey=y(q.entry),oc='#d97706';
+    svg.appendChild(el('path',{d:`M${x(i)},${ey-6} l6,-10 h-12 z`,fill:oc}));
+    svg.appendChild(el('text',{x:x(i)+8,y:ey-12,'text-anchor':'start',fill:oc,'font-size':12,'font-weight':700,...halo},`売 ${q.kind} ${fmt(q.entry)}`));
+    if(q.close&&q.xt){let j=bi(`${q.day}T${q.xt}+09:00`);if(j<0)j=bars.length-1;const xy=y(q.close);
+      svg.appendChild(el('line',{x1:x(i),x2:x(j),y1:ey,y2:xy,stroke:oc,'stroke-width':2,'stroke-dasharray':'5 3'}));
+      svg.appendChild(el('circle',{cx:x(j),cy:xy,r:4,fill:oc}));
+      svg.appendChild(el('text',{x:x(j)-8,y:xy+16,'text-anchor':'end',fill:oc,'font-size':12,'font-weight':700,...halo},`買戻 ${fmt(q.close)}${q.pnl!=null?'（'+(q.pnl>=0?'+':'')+q.pnl.toLocaleString()+'円）':''}`))}}
   for(const t of trs){const i=bi(t.entry_time),j=t.exit_time?bi(t.exit_time):-1;if(i<0)continue;const sel=t===selT,done=t.exit_time&&j>=0;
     const col=done?(t.pnl>0?'var(--up)':'var(--down)'):'var(--acc)',ey=y(t.entry_price);
     if(sel&&t.initial_stop>lo){const sy=y(t.initial_stop),sx=done?x(j)+bw:W-R;svg.appendChild(el('line',{x1:x(i)-bw/2,x2:sx,y1:sy,y2:sy,stroke:'var(--warn)','stroke-width':1.5,'stroke-dasharray':'5 4'}));
@@ -373,7 +382,8 @@ function zoom(factor,px){if(!lastData||!geom)return;const all=lastData.bars.leng
     if(v!==zEnd){zEnd=v;draw(lastData)}});
   window.addEventListener('mouseup',()=>{drag=null;svg.style.cursor=''});
   $('zin').onclick=()=>zoom(0.6);$('zout').onclick=()=>zoom(1.6);$('zall').onclick=()=>{zN=null;zEnd=0;if(lastData)draw(lastData)}})();
-async function loadSp(){let d;try{d=await (await fetch('/api/shortpaper')).json()}catch(e){return}
+let spData=null;
+async function loadSp(){let d;try{d=await (await fetch('/api/shortpaper')).json()}catch(e){return}spData=d;
   const T=d.total||{},S=d.status||{},stl={none:'対象なし',done:'引けで決済した',skip:'休み（前の日に日経が上げた）',holding:'引け待ち',picking:'選んでいる',watching:'見ている',missed:'記録できず',error:'エラー',incomplete:'引けが一部取れず'};
   $('spSum').innerHTML=['窓売り','窓+3%','ストップ高の翌日','VWAP売り'].map(k=>{const t=T[k]||{},s=S[k];return `<div><b>${k}</b>（${s?esc(s.day)+' '+esc(stl[s.status]||s.status)+(s.note?'・'+esc(s.note):''):'まだ記録なし'}）　${d.today?esc(d.today)+'：':''}${t.n||0}銘柄・含み損益 ${yen(t.unreal)}円・決済後の損益 ${yen(t.pnl)}円（勝ち ${t.win||0}/${t.done||0}）</div>`}).join('');
   table('shortpaper',['日付','手法','銘柄','売った時刻','売った値段','現在値','買い戻し','空売り','含み損益','決済後の損益'],

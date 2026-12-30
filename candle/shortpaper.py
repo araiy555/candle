@@ -32,10 +32,10 @@ def rows(db_path, prices: dict, days: int = 5) -> dict:
             q = ",".join("?" * len(ds))
             for d, s, nm, tm, bid, last, cl, sh in c.execute(
                     f"SELECT day,symbol,name,entry_time,entry_bid,entry_last,close,shortable FROM gapfwd WHERE day IN ({q})", ds):
-                out.append(dict(kind="窓売り", day=d, symbol=s, name=nm, time=tm, entry=bid or last, close=cl, shortable=sh))
+                out.append(dict(kind="窓売り", day=d, symbol=s, name=nm, time=tm, entry=bid or last, close=cl, shortable=sh, xt="15:30:00"))
             for d, s, nm, tm, bid, last, cl, sh in c.execute(
                     f"SELECT day,symbol,name,time,bid,last,close,shortable FROM vwapfwd WHERE day IN ({q})", ds):
-                out.append(dict(kind="VWAP売り", day=d, symbol=s, name=nm, time=tm, entry=bid or last, close=cl, shortable=sh))
+                out.append(dict(kind="VWAP売り", day=d, symbol=s, name=nm, time=tm, entry=bid or last, close=cl, shortable=sh, xt="15:30:00"))
             c.row_factory = sqlite3.Row
             g3 = [dict(r) for r in c.execute(f"SELECT * FROM gap3fwd WHERE day IN ({q})", ds)]
             c.row_factory = None
@@ -50,7 +50,8 @@ def rows(db_path, prices: dict, days: int = 5) -> dict:
                                     entry=r["entry_bid"] or r["entry_last"], close=G3.exit_px(r),
                                     shortable=r["kshort"] if r["kshort"] is not None else r["s3short"],
                                     exit=("利確 " + (r["exit_time"] or "")) if r["exit_kind"] == "tp" else
-                                    "引け" if r["exit_kind"] == "close" else "", lot=G3.LOT, cost=G3.COST))
+                                    "引け" if r["exit_kind"] == "close" else "", lot=G3.LOT, cost=G3.COST,
+                                    xt=r["exit_time"] if r["exit_kind"] == "tp" else "15:30:00"))
             c.row_factory = sqlite3.Row
             sf = [dict(r) for r in c.execute(f"SELECT * FROM stopfwd WHERE day IN ({q})", ds)]
             c.row_factory = None
@@ -65,7 +66,8 @@ def rows(db_path, prices: dict, days: int = 5) -> dict:
                                 shortable=r["kshort"] if r["kshort"] is not None else r["s3short"], reg=r.get("kreg") == 1,
                                 note=note,
                                 exit=("利確 " + (r["exit_time"] or "")) if sold and r["exit_kind"] == "tp" else
-                                "引け" if sold and r["exit_kind"] == "close" else "", lot=SF.LOT, cost=SF.COST))
+                                "引け" if sold and r["exit_kind"] == "close" else "", lot=SF.LOT, cost=SF.COST,
+                                xt=(r["exit_time"] if r["exit_kind"] == "tp" else "15:30:00") if sold else None))
         st = {}
         for tb, k in (("gapfwd_days", "窓売り"), ("gap3fwd_days", "窓+3%"), ("stopfwd_days", "ストップ高の翌日"), ("vwapfwd_days", "VWAP売り")):
             r = c.execute(f"SELECT day,status,note FROM {tb} WHERE day NOT LIKE 'eve:%' ORDER BY day DESC LIMIT 1").fetchone()
