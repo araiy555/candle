@@ -24,7 +24,7 @@ main{padding:16px;display:grid;gap:16px;max-width:1400px;margin:auto}
 section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 th,td{padding:5px 8px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--line)}
-th{color:var(--mut);font-weight:500;font-size:12px}th:first-child,td:first-child,.l{text-align:left}
+th{color:var(--mut);font-weight:500;font-size:12px}th:first-child,td:first-child,.l{text-align:left}#shortpaper th:nth-child(-n+3),#shortpaper td:nth-child(-n+3){text-align:left}
 tr:last-child td{border-bottom:0}.pos{color:var(--up)}.neg{color:var(--down)}.mut{color:var(--mut)}
 button{font:inherit;white-space:nowrap;padding:6px 14px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 button.stop{background:#c0392b;border-color:#c0392b;color:#fff;font-weight:600}
@@ -97,7 +97,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 <div><div class="row" style="align-items:center"><button id="save">設定を保存</button><span class="mut" id="savemsg" style="font-size:12px"></span></div></div>
 </div><div id="example" style="margin-top:12px;font-size:13px"></div><div class="note" style="padding:10px 0 0">損切り・トレーリング・金額の上限は、テストと本番の売買に使います（次の買いから適用。保有中の分は買った時点の設定のまま）。寄り付き後に待つ時間は、通知のみのモードでも効きます。</div></section>
 <section data-trade><h2>保有ポジション</h2><div id="positions"></div></section>
-<section><h2>空売りのテスト売買（窓売り・窓+3%・ストップ高の翌日・VWAP売り）</h2><div class="note" style="padding:0 0 8px">お金は動きません。窓売り・VWAP売りは1銘柄10万円、窓+3%は1銘柄5万円ずつ空売りしたとして数えます（費用0.05%と貸株料は決済後の損益で引きます）。窓売りは前の日に日経が下げた日の9:05すぎに売り、VWAP売りは14:00〜15:20にVWAPより1%以上高くなった小型株を売り、引け（15:30）で買い戻します。<b>窓+3%</b>は前の日に日経が下げた日、前場に窓+3%以上で寄った株を寄った順に20銘柄まで見て、寄り値から+3%上がったら売り、5%下がったら買い戻し（利確）、下がらなければ引けで買い戻します。損切りはありません。<b>ストップ高の翌日</b>は、前の日にストップ高で引けた株（売買代金3億円以上・空売りできる）を寄った順に3銘柄まで見て、寄り値から+3%上がったら売り、5%下がったら買い戻し、下がらなければ引けで買い戻します（1銘柄5万円）。前の日の15:35すぎと当日の朝に、見る銘柄を通知します。「口座で」の欄は、その日に証券口座で新規の空売りができたかを手で残す印です。売った時・利確した時・引けのあとに通知します。</div><div id="spSum" style="margin-bottom:8px"></div><div id="shortpaper"></div></section>
+<section><h2>空売りのテスト売買（窓売り・窓+3%・ストップ高の翌日・VWAP売り）</h2><div class="note" style="padding:0 0 8px">お金は動きません。窓売り・VWAP売りは1銘柄10万円、窓+3%は1銘柄5万円ずつ空売りしたとして数えます（費用0.05%と貸株料は決済後の損益で引きます）。窓売りは前の日に日経が下げた日の9:05すぎに売り、VWAP売りは14:00〜15:20にVWAPより1%以上高くなった小型株を売り、引け（15:30）で買い戻します。<b>窓+3%</b>は前の日に日経が下げた日、前場に窓+3%以上で寄った株を寄った順に20銘柄まで見て、寄り値から+3%上がったら売り、5%下がったら買い戻し（利確）、下がらなければ引けで買い戻します。損切りはありません。<b>ストップ高の翌日</b>は、前の日にストップ高で引けた株（売買代金3億円以上・空売りできる）を寄った順に3銘柄まで見て、寄り値から+3%上がったら売り、5%下がったら買い戻し、下がらなければ引けで買い戻します（1銘柄5万円）。前の日の15:35すぎと当日の朝に、見る銘柄を通知します。売った時・利確した時・引けのあとに通知します。</div><div id="spSum" style="margin-bottom:8px"></div><div id="shortpaper"></div></section>
 <section data-trade><h2>戦略別成績</h2><div id="stats"></div></section>
 <section><h2>検出されたサイン</h2><div id="signals"></div></section>
 <section data-trade><h2>取引履歴</h2><div id="history"></div></section>
@@ -376,10 +376,8 @@ function zoom(factor,px){if(!lastData||!geom)return;const all=lastData.bars.leng
 async function loadSp(){let d;try{d=await (await fetch('/api/shortpaper')).json()}catch(e){return}
   const T=d.total||{},S=d.status||{},stl={none:'対象なし',done:'引けで決済した',skip:'休み（前の日に日経が上げた）',holding:'引け待ち',picking:'選んでいる',watching:'見ている',missed:'記録できず',error:'エラー',incomplete:'引けが一部取れず'};
   $('spSum').innerHTML=['窓売り','窓+3%','ストップ高の翌日','VWAP売り'].map(k=>{const t=T[k]||{},s=S[k];return `<div><b>${k}</b>（${s?esc(s.day)+' '+esc(stl[s.status]||s.status)+(s.note?'・'+esc(s.note):''):'まだ記録なし'}）　${d.today?esc(d.today)+'：':''}${t.n||0}銘柄・含み損益 ${yen(t.unreal)}円・決済後の損益 ${yen(t.pnl)}円（勝ち ${t.win||0}/${t.done||0}）</div>`}).join('');
-  const mc=x=>x.kind!=='ストップ高の翌日'?'':`<button onclick="spCheck('${esc(x.day)}','${esc(x.symbol)}',1)"${x.mcheck==1?' style="font-weight:bold;background:#cfc"':''}>売れた</button> <button onclick="spCheck('${esc(x.day)}','${esc(x.symbol)}',0)"${x.mcheck==0?' style="font-weight:bold;background:#fcc"':''}>売れない</button>`;
-  table('shortpaper',['日付','手法','銘柄','売った時刻','売った値段','現在値','買い戻し','空売り','口座で','含み損益','決済後の損益'],
-    (d.rows||[]).map(x=>[esc(x.day),esc(x.kind),`${esc(x.symbol)} ${esc(x.name||'')}`+(x.note?`<br><span class="note">${esc(x.note)}</span>`:''),esc(x.time||''),n(x.entry,1),n(x.price,1),x.close?n(x.close,1)+(x.exit?' '+esc(x.exit):''):'-',(x.shortable==1?'できる':x.shortable==0?'<span class="neg">できない</span>':'-')+(x.reg?'<br><span class="neg">規制あり</span>':''),mc(x),x.close?'-':yen(x.unreal),yen(x.pnl)]),'まだありません');}
-async function spCheck(d,s,v){await fetch(`/api/stopfwd/check?day=${encodeURIComponent(d)}&symbol=${encodeURIComponent(s)}&v=${v}`,{method:'POST'});loadSp()}
+  table('shortpaper',['日付','手法','銘柄','売った時刻','売った値段','現在値','買い戻し','空売り','含み損益','決済後の損益'],
+    (d.rows||[]).map(x=>[esc(x.day),esc(x.kind),`${esc(x.symbol)} ${esc(x.name||'')}`+(x.note?`<br><span class="mut" style="font-size:12px">${esc(x.note)}</span>`:''),esc(x.time||''),n(x.entry,1),n(x.price,1),x.close?n(x.close,1)+(x.exit?' '+esc(x.exit):''):'-',(x.shortable==1?'できる':x.shortable==0?'<span class="neg">できない</span>':'-')+(x.reg?'<br><span class="neg">規制あり</span>':''),x.close?'-':yen(x.unreal),yen(x.pnl)]),'まだありません');}
 load();setInterval(load,2000);loadSp();setInterval(loadSp,30000);setInterval(chart,5000);
 </script></body></html>"""
 
@@ -757,15 +755,6 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                     res = {"ok": ok, "message": message}
                 return self._send(json.dumps(res, ensure_ascii=False).encode("utf-8"),
                                   "application/json")
-            if self.path.startswith("/api/stopfwd/check?"):
-                from urllib.parse import parse_qs, urlparse
-                from .stopfwd import set_check
-                q = parse_qs(urlparse(self.path).query)
-                v = (q.get("v") or [""])[0]
-                dbp = db_path or (getattr(getattr(app, "store", None), "path", None) if app else None)
-                ok = bool(dbp) and set_check(dbp, (q.get("day") or [""])[0], (q.get("symbol") or [""])[0],
-                                             1 if v == "1" else 0 if v == "0" else None)
-                return self._send(json.dumps({"ok": ok}).encode("utf-8"), "application/json")
             if self.path == "/api/lab/predict/adopt":
                 from .predict import adopt
                 res = adopt(data_dir or "data")

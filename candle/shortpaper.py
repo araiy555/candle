@@ -55,17 +55,15 @@ def rows(db_path, prices: dict, days: int = 5) -> dict:
             sf = [dict(r) for r in c.execute(f"SELECT * FROM stopfwd WHERE day IN ({q})", ds)]
             c.row_factory = None
             top = {d: {x["symbol"] for x in SF.picked([r for r in sf if r["day"] == d])} for d in {r["day"] for r in sf}}
-            for r in sf:                     # 売らなかった株も出す（口座で空売りできたかの印を付けるため）
+            for r in sf:                     # 売らなかった株も出す（今日見ている株が分かるように）
                 sold = r.get("entry_time") and r["symbol"] in top[r["day"]]
                 note = r.get("skip") or ("" if sold else "売る条件に届かず" if r.get("open") else "まだ寄っていない")
-                if r.get("kreg") == 1 and r.get("regs"):
-                    note = (note + "・" if note else "") + "規制：" + r["regs"]
                 out.append(dict(kind="ストップ高の翌日", day=r["day"], symbol=r["symbol"], name=r["name"],
                                 time=r["entry_time"] if sold else None,
                                 entry=(r["entry_bid"] or r["entry_last"]) if sold else None,
                                 close=SF.exit_px(r) if sold else None,
                                 shortable=r["kshort"] if r["kshort"] is not None else r["s3short"], reg=r.get("kreg") == 1,
-                                mcheck=r.get("mcheck"), note=note,
+                                note=note,
                                 exit=("利確 " + (r["exit_time"] or "")) if sold and r["exit_kind"] == "tp" else
                                 "引け" if sold and r["exit_kind"] == "close" else "", lot=SF.LOT, cost=SF.COST))
         st = {}

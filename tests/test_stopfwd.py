@@ -134,18 +134,12 @@ def test_board_scan_when_s3_old(tmp_path):
     assert set(rows) == {"A", "B", "C", "F", "G"} and rows["A"].startswith("板")
 
 
-def test_none_and_check(tmp_path):
+def test_none(tmp_path):
     f, _clk, said = make(tmp_path, "2026-12-28")
     f.uni = lambda d: ({"E": (5e8, True, (1000, 1250))}, "2026-12-28", [])
     f.run_day()
     s = F.summary(sqlite3.connect(tmp_path / "x.db"))
     assert s["days"][0]["status"] == "none" and "対象なし" in said[-1][0]
-    db = tmp_path / "y.db"
-    f3 = F.StopForward(db, lambda: None, tmp_path, daily=daily, sleep=lambda s: None, clock=lambda: datetime(2026, 12, 29, 9, tzinfo=JST))
-    with f3._conn() as c:
-        c.execute("INSERT INTO stopfwd (day,symbol) VALUES ('2026-12-29','A')")
-    assert F.set_check(db, "2026-12-29", "A", 1)
-    assert F.summary(sqlite3.connect(db))["short"]["myes"] == 1
 
 
 def test_regs():

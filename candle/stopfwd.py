@@ -15,7 +15,7 @@
   - 相場（1306・2516）の同じ時間の上げ下げも記録し、引いた成績も出す
 
 前の日の 15:35 すぎ（値上がり率ランキング）と、当日の 8:30 すぎ（S3の日足）に「今日見る銘柄」を作って通知する。
-その銘柄が口座で空売りできるか（kabu の銘柄情報と規制情報）を朝に確かめて残す。管理画面で手でも印を付けられる。
+その銘柄が口座で空売りできるか（kabu の銘柄情報と規制情報）を朝に確かめて残す。
 """
 from __future__ import annotations
 
@@ -369,8 +369,7 @@ class StopForward:
                 return f"{r['symbol']} {r['name']} 前の日 {r['prev']:g}円（+{(r['up'] or 0) * 100:.1f}%）・口座で空売り{k}{g}"
             self._say("【テスト・空売り】今日見るストップ高銘柄",
                       "\n".join(mark(r) for r in cands)
-                      + "\n寄り値から+3%上がったら売り、5%下がったら買い戻し、届かなければ引け（記録だけ・1日3銘柄まで）"
-                      + "\n口座で売れるか、管理画面で印を付けられます")
+                      + "\n寄り値から+3%上がったら売り、5%下がったら買い戻し、届かなければ引け（記録だけ・1日3銘柄まで）")
         self.watch(day)
         self._wait_until(CLOSE_AT)
         self.record_close(day)
@@ -493,18 +492,6 @@ class StopForward:
                   + "\n1銘柄5万円・費用と貸株料を引いて（記録だけ）")
 
 
-def set_check(db_path, day: str, symbol: str, v) -> bool:
-    """管理画面から：口座で空売りできたか（1 できる・0 できない・None 消す）を手で残す。"""
-    c = sqlite3.connect(str(db_path), timeout=5)
-    try:
-        c.executescript(SCHEMA)
-        cur = c.execute("UPDATE stopfwd SET mcheck=? WHERE day=? AND symbol=?", (v, day, symbol))
-        c.commit()
-        return cur.rowcount > 0
-    finally:
-        c.close()
-
-
 def trade_rets(r: dict) -> dict:
     e = r.get("entry_bid") or r.get("entry_last")
     x = exit_px(r)
@@ -543,8 +530,7 @@ def summary(conn) -> dict:
     for k, v in books.items():
         res[k]["yen"] = round(sum(sum(x) for x in v) * LOT)
     sh = dict(n=len(allr), kyes=sum(1 for r in allr if r["kshort"] == 1), kno=sum(1 for r in allr if r["kshort"] == 0),
-              reg=sum(1 for r in allr if r["kreg"] == 1), myes=sum(1 for r in allr if r["mcheck"] == 1),
-              mno=sum(1 for r in allr if r["mcheck"] == 0))
+              reg=sum(1 for r in allr if r["kreg"] == 1))
     nd = res["main"].get("days", 0)
     if nd < MIN_DAYS:
         verdict = f"まだ {nd}日。{MIN_DAYS}日たまるまで判断しない（対象が無い日もあるので、だいたい3〜4か月）"
