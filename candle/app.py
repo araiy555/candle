@@ -54,6 +54,7 @@ class App:
         self.vwapfwd = None                            # 小型株のVWAP売りの前向きの検証（記録だけ）
         self.gap3fwd = None                            # 窓売り（窓+3%版）のテスト売買（記録と通知だけ）
         self.stopfwd = None                            # 前日ストップ高の翌日売りのテスト売買（記録と通知だけ）
+        self.aifwd = None                              # 開示AIの判定で買うテスト売買（記録と通知だけ）
 
     # --- 受信側（collector）から呼ばれる ---------------------------------------
     def setup(self, store) -> None:
@@ -74,6 +75,12 @@ class App:
                 self.stopfwd = StopForward(store.path, lambda: self.client, self.cfg.data_dir, notify=self.notify)
             except Exception:
                 log.exception("ストップ高の翌日売りのテスト売買を始められませんでした")
+            try:
+                from .aifwd import AiForward
+                # 開示AIの判定で買うテスト売買（記録と通知だけ・お金は動かさない）
+                self.aifwd = AiForward(store.path, self.cfg.data_dir, notify=self.notify)
+            except Exception:
+                log.exception("開示AIのテスト売買を始められませんでした")
             # VWAP売りのテストは止めた（14:00〜15:20に板を読み続けて、売買の問い合わせを遅らせるため）。
             # 今までの記録は管理画面にそのまま出る。
 
@@ -120,6 +127,11 @@ class App:
                 self.stopfwd.on_clock(now)
             except Exception:
                 log.exception("ストップ高の翌日売りのテスト売買でエラーが発生しました")
+        if self.aifwd is not None:
+            try:
+                self.aifwd.on_clock(now)
+            except Exception:
+                log.exception("開示AIのテスト売買でエラーが発生しました")
         if self.vwapfwd is not None:
             try:
                 self.vwapfwd.on_clock(now)

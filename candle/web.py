@@ -608,6 +608,15 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                         res = sfsummary(conn)
                     finally:
                         conn.close()
+                elif u.path == "/api/lab/aifwd" and db_path:
+                    import sqlite3
+                    from .aifwd import SCHEMA as AISCHEMA, summary as aisummary
+                    conn = sqlite3.connect(str(db_path), timeout=5)
+                    try:
+                        conn.executescript(AISCHEMA)
+                        res = aisummary(conn)
+                    finally:
+                        conn.close()
                 elif u.path == "/api/lab/gap3fwd" and db_path:
                     import sqlite3
                     from .gap3fwd import summary as g3summary
