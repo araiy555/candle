@@ -137,7 +137,8 @@ def picked(rows: list[dict]) -> list[dict]:
 class StopForward:
     """candle を動かしている間、朝からの1日の流れと、夕方の銘柄さがしを別スレッドで1日1回ずつ動かす。"""
 
-    def __init__(self, db_path, client, data_dir, daily=None, sleep=_time.sleep, clock=None, uni=None, notify=None):
+    def __init__(self, db_path, client, data_dir, daily=None, sleep=_time.sleep, clock=None, uni=None, notify=None,
+                 live=None):
         from .yahoo import fetch_history
         self.db_path = str(db_path)
         self.client = client
@@ -150,6 +151,7 @@ class StopForward:
         self._eve = None
         self.prices: dict = {}
         self.notify = notify
+        self.live = live               # 本番の空売り（liveshort.LiveShort）。同じ判断で本物の注文を出す
         with self._conn() as c:
             c.executescript(SCHEMA)
 
@@ -427,6 +429,11 @@ class StopForward:
                     with self._conn() as c:
                         c.execute("UPDATE stopfwd SET entry_time=?,entry_last=?,entry_bid=?,e1=?,e2=? WHERE day=? AND symbol=?",
                                   (r["entry_time"], px, bid, e1, e2, day, s))
+                    if self.live is not None:          # 本番：同じ判断で本物の空売り（上限は liveshort が確かめる）
+                        try:
+                            self.live.enter("stop", s, r.get("name") or "", bid or px, TP)
+                        except Exception:
+                            log.exception("本番の空売りを始められませんでした %s", s)
                     e = bid or px
                     self._say(f"【テスト・空売り】ストップ高の翌日 {s} {r['name']} を売り（記録だけ）",
                               f"{now:%H:%M} {e:g}円で売り（寄り {r['open']:g}円から+{(px / r['open'] - 1) * 100:.1f}%）\n"

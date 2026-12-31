@@ -123,7 +123,8 @@ def exit_px(r: dict):
 class Gap3Forward:
     """candle を動かしている間、1日1回だけ別スレッドで動く。client() は kabu の窓口（無ければ None）。"""
 
-    def __init__(self, db_path, client, data_dir, daily=None, sleep=_time.sleep, clock=None, uni=None, notify=None):
+    def __init__(self, db_path, client, data_dir, daily=None, sleep=_time.sleep, clock=None, uni=None, notify=None,
+                 live=None):
         from .yahoo import fetch_history
         self.db_path = str(db_path)
         self.client = client
@@ -135,6 +136,7 @@ class Gap3Forward:
         self._day = None
         self.prices: dict = {}                     # 持っている株の今の値段（管理画面の含み損益用）
         self.notify = notify
+        self.live = live               # 本番の空売り（liveshort.LiveShort）。同じ判断で本物の注文を出す
         with self._conn() as c:
             c.executescript(SCHEMA)
 
@@ -353,6 +355,11 @@ class Gap3Forward:
                 with self._conn() as c:
                     c.execute("UPDATE gap3fwd SET entry_time=?,entry_last=?,entry_bid=?,e1=?,e2=? WHERE day=? AND symbol=?",
                               (r["entry_time"], px, bid, e1, e2, day, s))
+                if self.live is not None:          # 本番：同じ判断で本物の空売り（上限は liveshort が確かめる）
+                    try:
+                        self.live.enter("gap3", s, r.get("name") or "", bid or px, TP)
+                    except Exception:
+                        log.exception("本番の空売りを始められませんでした %s", s)
                 e = bid or px
                 self._say(f"【テスト・空売り】窓+3% {s} {r['name']} を売り（記録だけ）",
                           f"{now:%H:%M} {e:g}円で売り（寄り {r['open']:g}円・窓+{r['gap'] * 100:.1f}%・寄りから"

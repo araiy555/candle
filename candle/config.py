@@ -34,6 +34,7 @@ class Config:
     webhook_url: str = ""
     notify_copy_code: bool = True
     live: LiveConfig = field(default_factory=LiveConfig)
+    live_short: "ShortConfig" = None   # テスト売買と同じ判断で本物の空売り（[live_short]）
     market_future: str = "NK225"     # 地合いの判定に使う先物（空なら使わない）
     market_future_exchange: int = 2  # 2=日通し, 23=日中
     market_topix: str = "151"        # TOPIXの銘柄コード（空なら使わない）
@@ -94,6 +95,7 @@ def load_config(path: str | Path | None = None) -> Config:
         fetch_history=bool(raw.get("data", {}).get("fetch_history", True)),
         tdnet_ai_limit=int(raw.get("tdnet", {}).get("ai_daily_limit", 30)),
         live=LiveConfig(**raw.get("live", {})),
+        live_short=_short(raw.get("live_short", {})),
         market_future=str(raw.get("market", {}).get("future", "NK225")),
         market_future_exchange=int(raw.get("market", {}).get("future_exchange", 2)),
         market_topix=str(raw.get("market", {}).get("topix", "151")),
@@ -102,3 +104,9 @@ def load_config(path: str | Path | None = None) -> Config:
     if not 1 <= cfg.universe_size <= 50:
         raise ValueError("universe.size は 1〜50 で指定してください（API登録上限は50銘柄）")
     return cfg
+
+
+def _short(d: dict):
+    from .liveshort import ShortConfig
+    known = set(ShortConfig.__dataclass_fields__)
+    return ShortConfig(**{k: v for k, v in (d or {}).items() if k in known})

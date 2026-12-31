@@ -135,3 +135,20 @@ def test_universe(monkeypatch, tmp_path):
     monkeypatch.setattr(GM, "short_table", lambda d, codes: {"1001": [("2026-11-20", 100)], "1003": [("2026-11-20", 0)]})
     out, basis = G.universe(tmp_path, "2026-11-27")
     assert basis == "2026-11-26" and out == {"1001": (5e8, True), "1004": (5e8, None)}
+
+
+def test_live_hook_called(tmp_path, monkeypatch):
+    calls = []
+
+    class L:
+        def enter(self, *a):
+            calls.append(a)
+            return True
+    orig = G.Gap3Forward.__init__
+
+    def init(self, *a, **kw):
+        orig(self, *a, **kw)
+        self.live = L()
+    monkeypatch.setattr(G.Gap3Forward, "__init__", init)
+    run(tmp_path)
+    assert [(k, s, px, tp) for k, s, _n, px, tp in calls] == [("gap3", "A", 1074, 0.05), ("gap3", "B", 1084, 0.05)]

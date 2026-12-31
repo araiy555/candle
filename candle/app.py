@@ -55,6 +55,8 @@ class App:
         self.gap3fwd = None                            # 窓売り（窓+3%版）のテスト売買（記録と通知だけ）
         self.stopfwd = None                            # 前日ストップ高の翌日売りのテスト売買（記録と通知だけ）
         self.aifwd = None                              # 開示AIの判定で買うテスト売買（記録と通知だけ）
+        self.liveshort = None                          # 本番の空売り（[live_short] enabled のときだけ）
+        self._ls_resumed = False
 
     # --- 受信側（collector）から呼ばれる ---------------------------------------
     def setup(self, store) -> None:
@@ -63,16 +65,31 @@ class App:
         if getattr(store, "path", None) is not None and self.cfg.fetch_history and not os.environ.get("CANDLE_NO_HISTORY"):
             # 窓売り（9:05すぎに売って引けまで持つ）のテストは止めた（引けまで持つやり方は使わないため）。
             # 今までの記録は管理画面にそのまま出る。
+            self.liveshort = None
+            if self.cfg.live_short is not None and self.cfg.live_short.enabled:
+                try:
+                    from .liveshort import LiveShort
+                    # 本番の空売り（テスト売買と同じ判断で、本物の注文を出す。実際のお金が動く）
+                    self.liveshort = LiveShort(store.path, lambda: self.client, self.cfg.live_short,
+                                               exchange=self.cfg.live.exchange, account_type=self.cfg.live.account_type,
+                                               port=self.cfg.port, notify=self.notify)
+                    log.info("本番の空売りを有効にしました（%s・1回 %s円まで・同時に %s銘柄まで）",
+                             "・".join(self.cfg.live_short.kinds), f"{self.cfg.live_short.per_trade_yen:,.0f}",
+                             self.cfg.live_short.max_positions)
+                except Exception:
+                    log.exception("本番の空売りを始められませんでした")
             try:
                 from .gap3fwd import Gap3Forward
                 # 窓売り（窓+3%版）のテスト売買（記録と通知だけ・お金は動かさない）
-                self.gap3fwd = Gap3Forward(store.path, lambda: self.client, self.cfg.data_dir, notify=self.notify)
+                self.gap3fwd = Gap3Forward(store.path, lambda: self.client, self.cfg.data_dir, notify=self.notify,
+                                           live=self.liveshort)
             except Exception:
                 log.exception("窓+3%のテスト売買を始められませんでした")
             try:
                 from .stopfwd import StopForward
                 # 前日ストップ高の翌日売りのテスト売買（記録と通知だけ・お金は動かさない）
-                self.stopfwd = StopForward(store.path, lambda: self.client, self.cfg.data_dir, notify=self.notify)
+                self.stopfwd = StopForward(store.path, lambda: self.client, self.cfg.data_dir, notify=self.notify,
+                                           live=self.liveshort)
             except Exception:
                 log.exception("ストップ高の翌日売りのテスト売買を始められませんでした")
             try:
@@ -127,6 +144,12 @@ class App:
                 self.stopfwd.on_clock(now)
             except Exception:
                 log.exception("ストップ高の翌日売りのテスト売買でエラーが発生しました")
+        if self.liveshort is not None and not self._ls_resumed and self.client is not None:
+            self._ls_resumed = True
+            try:
+                self.liveshort.resume()            # 起動し直したときは、今日持っている分の見張りを続ける
+            except Exception:
+                log.exception("本番の空売りの見張りを続けられませんでした")
         if self.aifwd is not None:
             try:
                 self.aifwd.on_clock(now)

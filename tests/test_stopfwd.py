@@ -161,3 +161,16 @@ def test_shortpaper(tmp_path):
     g = [x for x in xs if x["symbol"] == "G"][0]
     assert g["entry"] is None and g["note"] == "売る条件に届かず"
     assert r["total"]["ストップ高の翌日"]["n"] == 2 and r["status"]["ストップ高の翌日"]["status"] == "done"
+
+
+def test_live_hook_called(tmp_path):
+    f, _clk, said = make(tmp_path, "2026-12-28")
+    calls = []
+
+    class L:
+        def enter(self, *a):
+            calls.append(a)
+            return True
+    f.live = L()
+    f.run_day()
+    assert [(k, s, round(px), tp) for k, s, _n, px, tp in calls] == [("stop", "A", 1329, 0.05), ("stop", "B", calls[1][3] and round(calls[1][3]), 0.05)]
