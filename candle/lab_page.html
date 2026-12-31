@@ -180,7 +180,7 @@ th:first-child,td:first-child,td.l,th.l{text-align:left}tr.row{cursor:pointer}tr
 <section><h2>前日ストップ高の翌日売りのテスト売買 <button id="sfLoad">結果を見る</button></h2>
 <p class="mut" style="margin:0 0 6px">⑩で残ったルールを、<b>条件を変えずに</b>毎日記録して通知します（お金は動きません。candle を 8:30〜15:31 に動かしている必要があります。前の日の 15:35 すぎにも動いていると、見る銘柄を前の日に通知します）。前の日にストップ高で引けた株・前の20日の売買代金3億円以上・前の日の終値300円以上・空売りできる株。寄りが −10%以下やストップ高安の株は外します。寄った順に3銘柄まで見て、寄り値から+3%上がったら最良買い気配で売り、5%下がったら指値で買い戻し、下がらなければ引けで買い戻します。損切りはありません。1銘柄5万円・費用0.05%と貸株料を引きます。口座で空売りできたか（kabu の銘柄情報・規制情報）も残します。</p>
 <div id="sfBox"></div></section>
-<section><h2>開示AI「有望」で買うテスト売買 <button id="aiLoad">結果を見る</button></h2>
+<section><h2>開示AI「有望」で買うテスト売買 <button id="aiLoad">結果を見る</button> <button id="aiRun">今すぐ計算する</button> <span id="aiRunMsg" class="mut" style="font-size:13px;font-weight:400"></span></h2>
 <p class="mut" style="margin:0 0 6px">開示AIが判定を付けた開示を、<b>判定が分かった後の最初の寄り</b>で買ったことにして記録します（お金は動きません。毎日 16:30 すぎに candle が動いていると計算します。今までにAIが読んだ開示もさかのぼって数えます）。寄りでストップ高なら買えないとして外します。売り方は、利確・損切り・両方・トレーリングストップ・持ち続ける をいくつも同時に記録してくらべ、どれにも当たらなければ買ってから60取引日目の引けで売ります。日足（分割を直した値段）で数え、同じ日に利確と損切りの両方に届いたら損切りが先とします。費用0.1%を引き、1銘柄10万円で数えます。相場（1306・2516）を引いた成績と、様子見・見送りの株の成績も出して、判定で差があるかを見ます。</p>
 <div id="aiBox"></div></section>
 <section><h2>これからのデータで確かめる（小型株のVWAP売り） <button id="vfLoad">結果を見る</button></h2>
@@ -1288,6 +1288,10 @@ ${row('利確を成行で（その時の最良売り気配）',bk.mkt,'—')}${r
 <p>口座で空売りできたか（見た株 ${sh.n||0}）：kabu の銘柄情報で できる ${sh.kyes||0}・できない ${sh.kno||0}・規制あり ${sh.reg||0}</p>
 ${r.days.length?'<div class="scroll"><table><tr><th class="l">日付</th><th class="l">状態</th><th>対象</th><th>売った</th><th>利確</th><th>その日の合計（5万円）</th><th class="l"></th></tr>'+r.days.map(x=>`<tr><td class="l">${esc(x.day)}</td><td class="l">${esc(st[x.status]||x.status)}</td><td>${x.n}</td><td>${x.sold}</td><td>${x.tp}</td><td class="${cls(x.yen)}">${x.yen==null?'—':x.yen.toLocaleString()+'円'}</td><td class="l">${esc(x.note)}</td></tr>`).join('')+'</table></div>':'<p class="mut">まだ記録がありません。candle を動かした取引日から記録されます。</p>'}
 ${r.trades.length?'<details><summary>売った株（新しい順）</summary><div class="scroll" style="max-height:300px"><table><tr><th class="l">日付</th><th class="l">銘柄</th><th>寄り</th><th>売った時刻</th><th>その時の値段</th><th>最良買い気配</th><th>買い戻し</th><th>値段</th><th>1回</th><th>円（5万円）</th><th>TOPIXを引いて</th></tr>'+r.trades.map(t=>`<tr><td class="l">${esc(t.day)}</td><td class="l">${esc(t.symbol)} ${esc(t.name||'')}</td><td>${t.open??''}</td><td>${esc(t.time||'')}</td><td>${t.last??'—'}</td><td>${t.bid??'—'}</td><td>${t.exit_kind=='tp'?'利確 '+esc(t.exit_time||''):'引け'}</td><td>${t.exit==null?'—':(+t.exit).toFixed(1)}</td><td class="${cls(t.ret)}">${t.ret==null?'—':(t.ret*100).toFixed(2)+'%'}</td><td class="${cls(t.yen)}">${t.yen==null?'—':t.yen.toLocaleString()+'円'}</td><td class="${cls(t.ret_h)}">${t.ret_h==null?'—':(t.ret_h*100).toFixed(2)+'%'}</td></tr>`).join('')+'</table></div></details>':''}`};
+$('aiRun').onclick=async()=>{const m=$('aiRunMsg');m.textContent='計算しています（日足を取るので1〜数分）…';let r;
+try{r=await (await fetch('/api/lab/aifwd/run',{method:'POST'})).json()}catch(e){m.textContent='始められませんでした（candle を最新にして起動し直してください）';return}
+const wait=async()=>{let x;try{x=await (await fetch('/api/lab/aifwd')).json()}catch(e){setTimeout(wait,3000);return}
+if(x.job&&x.job.running){setTimeout(wait,3000);return}m.textContent=(x.job&&x.job.note)||'計算しました';$('aiLoad').click()};setTimeout(wait,2000)};
 $('aiLoad').onclick=async()=>{const b=$('aiBox');b.textContent='読み込み中…';let r;try{r=await (await fetch('/api/lab/aifwd')).json()}catch(e){b.textContent='読み込めませんでした（candle を最新にして起動し直してください）';return}
 const pc=x=>x==null?'—':(x>=0?'+':'')+x+'%',st=x=>`<td class="${cls(x.avg)}">${pc(x.avg)}</td><td>${x.t??'—'}</td>`;
 const groups=[...new Set(r.table.map(x=>x.group))],ex=[...new Set(r.table.map(x=>x.exit))],T=(g,e)=>r.table.find(x=>x.group===g&&x.exit===e)||{all:{}};

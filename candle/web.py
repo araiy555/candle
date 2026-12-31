@@ -520,6 +520,9 @@ def trade_info(db_path, trade_id: int) -> dict | None:
         return None
 
 
+AIRUN: dict = {}     # 開示AIのテスト売買を「今すぐ計算」したときの状態
+
+
 def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> ThreadingHTTPServer:
     """target はエンジン、またはモードを切り替えられる App。"""
     app = target if hasattr(target, "request_mode") else None
@@ -615,6 +618,7 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
                     try:
                         conn.executescript(AISCHEMA)
                         res = aisummary(conn)
+                        res["job"] = dict(AIRUN)
                     finally:
                         conn.close()
                 elif u.path == "/api/lab/gap3fwd" and db_path:
@@ -753,6 +757,23 @@ def start_web(target, port: int = 8765, data_dir=None, db_path=None) -> Threadin
             origin = self.headers.get("Origin")
             if origin and origin not in (f"http://localhost:{port}", f"http://127.0.0.1:{port}"):
                 return self._send(b"forbidden", "text/plain", 403)
+            if self.path == "/api/lab/aifwd/run" and db_path:
+                # 開示AIのテスト売買を今すぐ計算する（16:30 を待たない。別スレッド。通知はしない）
+                import threading
+                from .aifwd import AiForward
+                if not AIRUN.get("running"):
+                    AIRUN.update(running=True, note="")
+
+                    def go():
+                        try:
+                            r = AiForward(db_path, data_dir or "data").update()
+                            AIRUN["note"] = f"計算しました（開示 {r['n']}件）"
+                        except Exception as e:
+                            AIRUN["note"] = f"計算できませんでした：{str(e)[:200]}"
+                        finally:
+                            AIRUN["running"] = False
+                    threading.Thread(target=go, daemon=True).start()
+                return self._send(json.dumps(dict(AIRUN), ensure_ascii=False).encode("utf-8"), "application/json")
             if self.path.startswith("/api/kabu-chart?symbol="):
                 from .kabuwin import show_chart
                 ok, message = show_chart(self.path.split("=", 1)[1][:10])
