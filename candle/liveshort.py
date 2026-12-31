@@ -2,11 +2,12 @@
 
 流れ（1銘柄ずつ別スレッド）
   1. テスト売買が「売った」と判断した瞬間に enter() が呼ばれる
-  2. 上限を確かめる（1回の金額・同時に持つ数・合計の金額・信用新規可能額・同じ日に同じ銘柄は1回だけ）
+  2. 上限を確かめる（1単元15万円まで・同時に15銘柄・合計150万円・信用新規可能額・同じ日に同じ銘柄は1回だけ）
+     株数は1銘柄だいたい10万円になるように決める。見送った分も記録と通知に残す
   3. 信用新規売り・成行を出し、約定を待つ（60秒で約定しなければ取り消す）
   4. 約定したら、約定値の 5%下に返済買いの「不成（後場）」を出す
      （場中は指値＝利確、引けまで約定しなければ引けで成行＝テスト売買の「引けで買い戻し」と同じ）
-     不成を受け付けない場合は指値にして、15:20 に取り消して引成を出す
+     不成を受け付けない場合は指値にして、15:25 に取り消して成行（引けの板寄せ＝引けの値段）で買い戻す
   5. 約定したら結果を通知する。15:24 になっても返済の注文が生きていなければ、成行で返済する
 
 config.toml の [live_short] で enabled = true にしたときだけ動く。本番用ポート（18080）でないと動かない。
@@ -46,13 +47,13 @@ OPEN_STATES = ("sending", "entered", "closing")
 class ShortConfig:
     enabled: bool = False
     kinds: list = field(default_factory=lambda: ["stop", "gap3"])   # stop=ストップ高の翌日, gap3=窓+3%
-    per_trade_yen: float = 300_000     # 1回の上限。1単元がこれを超える株は見送る
-    max_positions: int = 3             # 同時に持つ上限（全部の手法で）
-    max_total_yen: float = 1_000_000   # 同時に持つ金額の合計の上限
-    units: int = 1                     # 1回に売る単元の数
+    target_yen: float = 100_000        # 1銘柄の目安。これに近くなるように株数を決める（最低1単元）
+    per_trade_yen: float = 150_000     # 1回の上限。1単元がこれを超える株は見送る
+    max_positions: int = 15            # 同時に持つ上限（全部の手法で）
+    max_total_yen: float = 1_500_000   # 同時に持つ金額の合計の上限（追証を防ぐ）
     margin_trade_type: int = 1         # 1=制度信用, 3=一般信用（デイトレ）
-    entry_last: str = "15:15"          # これより後は新しく売らない
-    close_at: str = "15:20"            # 不成が使えなかったとき、指値を取り消して引成を出す時刻
+    entry_last: str = "15:25"          # これより後は新しく売らない（テスト売買と同じ）
+    close_at: str = "15:25"            # 不成が使えなかったとき、指値を取り消して引けで買い戻す時刻（テスト売買と同じ）
 
 
 def _t(s: str) -> time:
@@ -158,7 +159,15 @@ class LiveShort:
         label = KIND_NAMES.get(kind, kind)
         why, qty = self._check(day, now, symbol, signal_px)
         if why:
-            self._say(f"【本番】{label} {symbol} {name} は売りません", why, symbol)
+            if not why.startswith("今日はもう"):
+                try:                          # 見送った分も残す（テスト売買とどれだけずれたかを後で数える）
+                    with self._conn() as c:
+                        c.execute("INSERT INTO live_short (day, symbol, kind, name, qty, signal_px, tp_rate, state, note, entry_time) "
+                                  "VALUES (?,?,?,?,0,?,?,'skipped',?,?)",
+                                  (day, symbol, kind, name, signal_px, tp_rate, why, now.strftime("%H:%M:%S")))
+                except sqlite3.IntegrityError:
+                    pass
+            self._say(f"【本番】{label} {symbol} {name} は見送り（テスト売買では売り）", why, symbol)
             return False
         with self._lock:
             try:
@@ -192,10 +201,10 @@ class LiveShort:
         except Exception as e:
             return f"銘柄情報を取れませんでした：{e}"
         unit = int(info.get("TradingUnit") or 100)
-        qty = unit * max(1, int(self.cfg.units))
+        if unit * px > self.cfg.per_trade_yen:
+            return f"1単元（{unit}株）で {unit * px:,.0f}円 になり、上限 {self.cfg.per_trade_yen:,.0f}円 を超えます"
+        qty = unit * max(1, int(self.cfg.target_yen // (unit * px)))
         yen = qty * px
-        if yen > self.cfg.per_trade_yen:
-            return f"1回の金額 {yen:,.0f}円 が上限 {self.cfg.per_trade_yen:,.0f}円 を超えます"
         open_rows = [r for r in self.rows(day) if r["state"] in OPEN_STATES]
         if len(open_rows) >= self.cfg.max_positions:
             return f"同時に持つ上限（{self.cfg.max_positions}銘柄）です"
@@ -285,7 +294,6 @@ class LiveShort:
         label = KIND_NAMES.get(r["kind"], r["kind"])
         nm = f"{symbol} {r['name'] or ''}"
         close_at = _t(self.cfg.close_at)
-        last_chance = time(15, 24)
         oid = r.get("close_order_id") or r["tp_order_id"]
         switched = bool(r.get("close_order_id"))
         need = r["qty"]
@@ -303,7 +311,7 @@ class LiveShort:
             if st.done and st.cum_qty < need:
                 # 取消・失効した。残りを引成か成行で返済する
                 left = need - st.cum_qty
-                t = 16 if now.time() < last_chance else 10
+                t = 16 if now.time() < time(15, 25) else 10
                 oid = self._send(self.cover_body(symbol, left, t, 0, holds))
                 switched, need = True, left
                 self._set(day, symbol, state="closing", close_order_id=oid, note="返済の注文が終わっていたので出し直した")
@@ -318,7 +326,8 @@ class LiveShort:
                 if st.done and st.cum_qty >= need:
                     continue                      # 取り消す前に利確した
                 left = need - st.cum_qty
-                oid = self._send(self.cover_body(symbol, left, 16, 0, holds))
+                t = 10 if now.time() >= time(15, 25) else 16     # 15:25 からは引けの板寄せ。成行は引けの値段で約定
+                oid = self._send(self.cover_body(symbol, left, t, 0, holds))
                 switched, need = True, left
                 self._set(day, symbol, state="closing", close_order_id=oid)
             elif now.time() >= time(15, 45):

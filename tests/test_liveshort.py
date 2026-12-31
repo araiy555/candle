@@ -80,10 +80,11 @@ def test_refuses(tmp_path):
     ls, fk, clk, said = make(tmp_path / "b", port=18081)
     assert ls.enter("stop", "1111", "A", 1000, 0.05) is False and "本番用ポート" in said[-1][1]
     ls, fk, clk, said = make(tmp_path / "c")
-    assert ls.enter("stop", "1111", "A", 4000, 0.05) is False and "上限" in said[-1][1]       # 100株×4000円＝40万円
+    assert ls.enter("stop", "1111", "A", 1600, 0.05) is False and "上限" in said[-1][1]       # 100株×1600円＝16万円
+    assert ls.rows("2027-01-04")[0]["state"] == "skipped" and "見送り" in said[-1][0]
     ls, fk, clk, said = make(tmp_path / "d", room=50_000)
     assert ls.enter("stop", "1111", "A", 1000, 0.05) is False and "信用新規可能額" in said[-1][1]
-    ls, fk, clk, said = make(tmp_path / "e", at="15:16")
+    ls, fk, clk, said = make(tmp_path / "e", at="15:26")
     assert ls.enter("stop", "1111", "A", 1000, 0.05) is False
     ls, fk, clk, said = make(tmp_path / "f", cfg=ShortConfig(enabled=True, kinds=["stop"]))
     assert ls.enter("gap3", "1111", "A", 1000, 0.05) is False and not fk.sent
@@ -91,6 +92,9 @@ def test_refuses(tmp_path):
 
 def test_limits_and_duplicates(tmp_path):
     ls, fk, clk, said = make(tmp_path, cfg=ShortConfig(enabled=True, max_positions=2))
+    ls0, *_ = make(tmp_path / "q")
+    assert ls0.enter("stop", "9", "Q", 300, 0.05) and ls0._row("2027-01-04", "9")["qty"] == 300      # 300円なら300株＝9万円
+    assert ls0.enter("stop", "8", "R", 1500, 0.05) and ls0._row("2027-01-04", "8")["qty"] == 100     # 1500円は100株
     assert ls.enter("stop", "1111", "A", 1000, 0.05)
     assert ls.enter("gap3", "1111", "A", 1000, 0.05) is False        # 同じ日に同じ銘柄は1回
     assert ls.enter("gap3", "2222", "B", 1000, 0.05)
@@ -126,13 +130,13 @@ def test_flow_limit_then_close(tmp_path):
 
     def send(body):
         oid = orig(body)
-        if body["FrontOrderType"] == 16:
+        if body["FrontOrderType"] == 10 and body["CashMargin"] == 3:
             fk.fill(oid, clk().replace(hour=15, minute=30), 990.0)
         return oid
     fk.send_order = send
     ls._run("2027-01-04", "1111")
     types = [b["FrontOrderType"] for _o, b in fk.sent]
-    assert types == [10, 20, 16] and fk.cancelled == ["O2"]
+    assert types == [10, 20, 10] and fk.cancelled == ["O2"] and clk().time() >= __import__('datetime').time(15, 25)
     r = ls.rows("2027-01-04")[0]
     assert r["state"] == "done" and r["exit_kind"] == "close" and r["exit_px"] == 990
     assert "引けで買い戻し +1,000円" in said[-1][0]
@@ -163,6 +167,10 @@ def test_config_parse():
     from candle.config import _short
     c = _short({"enabled": True, "kinds": ["stop"], "per_trade_yen": 200000, "unknown": 1})
     assert c.enabled and c.kinds == ["stop"] and c.per_trade_yen == 200000
+    import tomllib
+    ex = _short(tomllib.load(open("config.example.toml", "rb"))["live_short"])
+    assert (ex.target_yen, ex.per_trade_yen, ex.max_positions, ex.max_total_yen, ex.entry_last, ex.close_at) == \
+        (100000, 150000, 15, 1500000, "15:25", "15:25")
     assert _short({}).enabled is False
 
 
