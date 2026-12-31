@@ -116,4 +116,7 @@ def test_update_notify_and_summary(tmp_path):
     assert row["n"] == 1 and row["holding"] == 0 and row["all"]["avg"] == round((45 / 50 - 1 - 0.001) * 100, 2)
     ta = next(t for t in s["trades"] if t["symbol"] == "A")
     assert ta["holding"] and next(t for t in s["trades"] if t["symbol"] == "C")["skip"]
+    pf = s["portfolio"]["有望"]
+    assert pf["n"] == 1 and pf["holding"] == 1 and pf["paid"] == 100_000 and pf["max_open"] == 1
+    assert pf["pnl"] == round(100_000 * (102 / 101 - 1 - 0.001)) and pf["topix_pnl"] == 0
     json.dumps(s, ensure_ascii=False)

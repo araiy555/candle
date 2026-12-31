@@ -289,6 +289,30 @@ def _stat(xs: list[float]) -> dict:
                 win=round(sum(1 for x in xs if x > 0) / n * 100), yen=round(sum(xs) * LOT))
 
 
+def portfolio(rs: list[dict]) -> dict:
+    """全部を1銘柄10万円ずつ買って持ち続けた場合（売り方「持ち続ける」）。同じお金で TOPIX（1306）を買った場合もくらべる。"""
+    xs = [(r, r["exits"].get("hold")) for r in rs if r["exits"].get("hold")]
+    if not xs:
+        return dict(n=0)
+    paid = LOT * len(xs)
+    val = sum(LOT * (1 + x["ret"]) for _r, x in xs)
+    ixv = [LOT * (1 + x["ret"] - x["h1"]) for _r, x in xs if x.get("h1") is not None]
+    ev = sorted([(r["entry_day"], 1) for r, _x in xs] + [(x["day"], -1) for _r, x in xs if not x["open"]],
+                key=lambda z: (z[0], -z[1]))
+    cur = mx = 0
+    for _d, k in ev:
+        cur += k
+        mx = max(mx, cur)
+    best = max(xs, key=lambda z: z[1]["ret"])
+    worst = min(xs, key=lambda z: z[1]["ret"])
+    return dict(n=len(xs), holding=sum(1 for _r, x in xs if x["open"]), paid=paid, value=round(val),
+                pnl=round(val - paid), pct=round((val / paid - 1) * 100, 2),
+                topix_pnl=round(sum(ixv) - LOT * len(ixv)) if ixv else None,
+                win=round(sum(1 for _r, x in xs if x["ret"] > 0) / len(xs) * 100), max_open=mx, capital=mx * LOT,
+                best=dict(symbol=best[0]["symbol"], name=best[0]["name"], ret=round(best[1]["ret"] * 100, 1)),
+                worst=dict(symbol=worst[0]["symbol"], name=worst[0]["name"], ret=round(worst[1]["ret"] * 100, 1)))
+
+
 def summary(conn) -> dict:
     conn.row_factory = sqlite3.Row
     rows = [dict(r) for r in conn.execute("SELECT * FROM aifwd ORDER BY day DESC, time DESC")]
@@ -316,6 +340,7 @@ def summary(conn) -> dict:
                            last=r["last"], exit_day=m.get("day"), exit_px=m.get("px"), why=m.get("why"),
                            ret=m.get("ret"), holding=m.get("open")))
     runs = [dict(day=d, at=a, note=n) for d, a, n in conn.execute("SELECT day, at, note FROM aifwd_runs ORDER BY day DESC LIMIT 10")]
-    return dict(fixed_since=FIXED_SINCE, main=MAIN, main_label=LABEL[MAIN], max_days=MAX_DAYS, lot=LOT,
+    pf = {g: portfolio([r for r in bought if f(r)]) for g, f in groups[:2]}
+    return dict(portfolio=pf, fixed_since=FIXED_SINCE, main=MAIN, main_label=LABEL[MAIN], max_days=MAX_DAYS, lot=LOT,
                 counts={v: sum(1 for r in rows if r["verdict"] == v) for v in VERDICTS},
                 bought=len(bought), table=table, trades=trades, runs=runs)
