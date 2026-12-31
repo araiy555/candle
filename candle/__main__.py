@@ -512,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
             if busy(port):
                 continue
             try:
-                srv = start_web(types.SimpleNamespace(), port, cfg.data_dir)
+                srv = start_web(types.SimpleNamespace(), port, cfg.data_dir, cfg.db_path)   # テスト売買の結果も見られるように
                 break
             except OSError:
                 continue
