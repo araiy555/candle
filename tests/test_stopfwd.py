@@ -75,6 +75,15 @@ def uni_of(basis_fresh=True):
     return out
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _n3(monkeypatch, request):
+    if "n10" not in request.node.name:
+        monkeypatch.setattr(F, "N", 3)          # 下の合成データは3銘柄で作ってある
+
+
 def make(tmp_path, basis, fresh=True, start=(8, 35)):
     clk = Clock(datetime(2026, 12, 29, *start, tzinfo=JST))
     said = []
@@ -174,3 +183,12 @@ def test_live_hook_called(tmp_path):
     f.live = L()
     f.run_day()
     assert [(k, s, round(px), tp) for k, s, _n, px, tp in calls] == [("stop", "A", 1329, 0.05), ("stop", "B", calls[1][3] and round(calls[1][3]), 0.05)]
+
+
+def test_n10_sees_more(tmp_path):
+    assert F.N == 10
+    f, _clk, said = make(tmp_path, "2026-12-28")
+    f.run_day()
+    c = sqlite3.connect(tmp_path / "x.db")
+    sold = {r[0] for r in c.execute("SELECT symbol FROM stopfwd WHERE entry_time IS NOT NULL")}
+    assert {"A", "B"} <= sold and len(sold) > 2           # 3銘柄では見なかった株も売る
